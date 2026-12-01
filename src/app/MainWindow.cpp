@@ -60,6 +60,7 @@
 #include "scene/WallTools.h"
 #include <QJsonDocument>
 #include "ui/DockPanel.h"
+#include "ui/I18n.h"
 #include "ui/Keymap.h"
 #include "ui/Pie.h"
 #include "ui/Theme.h"
@@ -476,7 +477,10 @@ QWidget* MainWindow::buildTopBar() {
   dispTopo_ = makeTopoDisplay(this, viewport_, &scene_, [this] { return scene_.fileRaw.value("settings").toObject().value("view").toObject(); }, [this](const QString& k, const QJsonValue& v) { setViewSetting(k, v); });
   // (the interface size: its own popup under the button, in place of Display)
   { auto* pop = new QFrame(this, Qt::Popup); pop->setObjectName("ifBar"); pop->setStyleSheet("#ifBar{background:#262626;border:1px solid #555;border-radius:6px}");
-    auto* ph = new QHBoxLayout(pop); ph->setContentsMargins(10, 6, 10, 6); ph->addWidget(uiScaleControl()); pop->hide();
+    auto* ph = new QVBoxLayout(pop); ph->setContentsMargins(10, 6, 10, 6); ph->setSpacing(6);
+    ph->addWidget(uiScaleControl());
+    ph->addWidget(uiLanguageControl());
+    pop->hide();
     connect(dispBtn_, &QPushButton::clicked, this, [this, pop] { if (pop->isVisible()) { pop->hide(); return; } pop->adjustSize(); pop->move(dispBtn_->mapToGlobal(QPoint(0, dispBtn_->height() + 4))); pop->show(); }); }
   return bar;
 }
@@ -1228,6 +1232,31 @@ QWidget* MainWindow::uiScaleControl() {
   connect(s, &QSlider::valueChanged, w, [s, show] { QSettings().setValue("ui/scale", s->value() / 20.0); show(); });
   connect(ap, &QPushButton::clicked, this, [this] { reloadApp(); });
   h->addWidget(l); h->addWidget(s); h->addWidget(v); h->addWidget(ap);
+  return w;
+}
+
+// ⚙ Interface: the language. .po texts are read at startup, so a change restarts the program
+// (⟳ Reload: the project stays as it is). Plain text files in i18n/ can be edited by hand.
+QWidget* MainWindow::uiLanguageControl() {
+  auto* w = new QWidget; auto* h = new QHBoxLayout(w); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(4);
+  auto* l = new QLabel(tr("Language")); l->setProperty("mut", true);
+  l->setToolTip(tr("The interface language. A change restarts the program (⟳ Reload: the project stays as it is)"));
+  auto* cb = new QComboBox;
+  cb->setToolTip(l->toolTip());
+  const QString now = hm::ui::currentLanguage();
+  for (int i = 0; i < hm::ui::languageCount(); ++i) {
+    const auto& lang = hm::ui::languages()[i];
+    cb->addItem(QString::fromUtf8(lang.name), QString::fromUtf8(lang.code));
+    if (now == QLatin1String(lang.code)) cb->setCurrentIndex(i);
+  }
+  connect(cb, QOverload<int>::of(&QComboBox::currentIndexChanged), w, [this, cb](int idx) {
+    if (idx < 0) return;
+    const QString code = cb->currentData().toString();
+    if (code == hm::ui::currentLanguage()) return;
+    QSettings().setValue("i18n/language", code); QSettings().sync();
+    reloadApp();
+  });
+  h->addWidget(l); h->addWidget(cb); h->addStretch(1);
   return w;
 }
 

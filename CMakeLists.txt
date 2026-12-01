@@ -140,6 +140,12 @@ file(GLOB HM_COLL CONFIGURE_DEPENDS resources/collision/*)
 qt_add_resources(HairHarpy collision PREFIX /coll BASE resources/collision FILES ${HM_COLL})
 # the FAQ (its sections, the search's synonyms and stop words — taken from the HTML version)
 qt_add_resources(HairHarpy faq PREFIX /faq BASE resources/faq FILES resources/faq/faq.json)
+# translations: plain-text .po files (edit in Notepad, restart to apply). Compiled in as a fallback;
+# a copy is also placed next to the exe so the user can edit it there.
+file(GLOB HM_I18N CONFIGURE_DEPENDS i18n/*.po)
+if(HM_I18N)
+  qt_add_resources(HairHarpy i18n PREFIX /i18n BASE ${CMAKE_CURRENT_SOURCE_DIR}/i18n FILES ${HM_I18N})
+endif()
 
 # windeployqt next to the exe after every build (Qt DLLs + platform plugin). Vulkan only: no D3D / OpenGL fallbacks,
 # no network (TLS, network information) — build.ps1 -Package uses the same flags
@@ -150,6 +156,13 @@ if(WIN32)   # (Linux: the system's Qt, or the one installer/linux/build-linux.sh
   get_filename_component(QT_BIN_DIR ${QMAKE_EXE} DIRECTORY)
   add_custom_command(TARGET HairHarpy POST_BUILD
     COMMAND ${QT_BIN_DIR}/windeployqt.exe ${HM_DEPLOY_FLAGS} $<TARGET_FILE:HairHarpy>
+    VERBATIM)
+endif()
+# copy the editable .po files next to the exe: hm::ui::PoTranslator reads i18n/<code>.po there first
+if(HM_I18N)
+  add_custom_command(TARGET HairHarpy POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:HairHarpy>/i18n"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HM_I18N} "$<TARGET_FILE_DIR:HairHarpy>/i18n/"
     VERBATIM)
 endif()
 

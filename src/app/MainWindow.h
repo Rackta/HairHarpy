@@ -109,7 +109,9 @@ private:
   void applyRoom(const QString& room);
   void goRoom(const QString& room);                        // (the room switched and the window brought to it — once)
   int roomApplies_ = 0;
-  QWidget* uiScaleControl();                             // (👁 Display: the interface size — applied by a restart)                   // (the room switched: its panels, tools, the outliner's one tree)
+  QWidget* uiScaleControl();                             // (👁 Display: the interface size — applied by a restart)
+  QWidget* uiLanguageControl();                          // (⚙ Interface: the language — applied by a restart)
+  // (the room switched: its panels, tools, the outliner's one tree)
 
   QHash<QString, std::function<void()>> actions_;
   int savedChanges_ = 0;
