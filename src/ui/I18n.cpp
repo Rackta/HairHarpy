@@ -33,7 +33,7 @@ public:
             if (!msgid.isEmpty() && !msgstr.isEmpty()) entries_.insert(msgid, msgstr);
             msgid.clear(); msgstr.clear();
         };
-        const QRegularExpression quoted(r"(^\s*"((?:[^"\\]|\\.)*)"\s*$)");
+        const QRegularExpression quoted(R"(^\s*"((?:[^"\\]|\\.)*)"\s*$)");
         while (!f.atEnd()) {
             QString line = QString::fromUtf8(f.readLine()).trimmed();
             if (line.isEmpty() || line.startsWith('#')) continue;
