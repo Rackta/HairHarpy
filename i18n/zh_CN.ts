@@ -6957,7 +6957,7 @@ Rooms: each one a scene of its own — its outliner, tools, undo history; the he
     <name>QObject</name>
     <message>
       <source>Apply</source>
-      <translation type="finished">申请</translation>
+      <translation type="finished">应用</translation>
     </message>
   </context>
   <context>
