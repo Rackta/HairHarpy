@@ -33,18 +33,20 @@ public:
             if (!msgid.isEmpty() && !msgstr.isEmpty()) entries_.insert(msgid, msgstr);
             msgid.clear(); msgstr.clear();
         };
-        const QRegularExpression quoted(R"(^\s*"((?:[^"\\]|\\.)*)"\s*$)");
+        // Custom delimiter "PO": the pattern itself contains a )" sequence (a closing
+        // group followed by a quote), which would end a plain R"(...)" literal early.
+        const QRegularExpression quoted(R"PO(^\s*"((?:[^"\\]|\\.)*)"\s*$)PO");
         while (!f.atEnd()) {
             QString line = QString::fromUtf8(f.readLine()).trimmed();
             if (line.isEmpty() || line.startsWith('#')) continue;
             if (line.startsWith("msgid ")) {
                 flush();
                 state = State::Id;
-                auto m = quoted.match(line);
+                auto m = quoted.match(line.mid(6));   // strip "msgid "
                 if (m.hasMatch()) msgid = unescape(m.captured(1));
             } else if (line.startsWith("msgstr ")) {
                 state = State::Str;
-                auto m = quoted.match(line);
+                auto m = quoted.match(line.mid(7));   // strip "msgstr "
                 if (m.hasMatch()) msgstr = unescape(m.captured(1));
             } else if (line.startsWith('"')) {
                 auto m = quoted.match(line);
