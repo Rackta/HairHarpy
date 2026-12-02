@@ -1,4 +1,5 @@
 #include "app/MainWindow.h"
+#include "ui/I18n.h"
 #include "ui/Theme.h"
 #include <QApplication>
 #include <QFile>
@@ -43,6 +44,7 @@ int main(int argc, char** argv) {
   QApplication::setOrganizationName("Catarackta");
   // (checks run from the command line — --shot — keep their settings apart: recent projects, autosave, folders)
   QApplication::setApplicationName(app.arguments().contains("--shot") ? "HairHarpyCheck" : "HairHarpy");
+  hm::ui::installTranslator();   // (language from QSettings; tr() texts build after this point)
   hm::ui::applyTheme(app);
   // (Qt refuses a picture over 256 MB once decoded — an 8K map at 16 bits a channel is 512 MB, and it would come up as a texture
   // "that could not be read": the limit lifted to what such sets need)

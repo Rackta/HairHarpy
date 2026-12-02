@@ -67,8 +67,8 @@ ToolBox::ToolBox(QWidget* parent) : QFrame(parent) {
 
 // (the tools: in a widget of their own — the Hair room floats it as a window, as the Topology room's tools are)
   rows_ = new QWidget; auto* rl = new QVBoxLayout(rows_); rl->setContentsMargins(0, 0, 0, 0); rl->setSpacing(4); v->addWidget(rows_);
-  auto row = [&](const Def* defs, int n, const char* label, bool withCocoon) {
-    if (label) { auto* l = new QLabel(label); l->setStyleSheet("font-size:10px;color:#8a8f96;letter-spacing:1px;margin:3px 0 0 2px"); rl->addWidget(l); }
+  auto row = [&](const Def* defs, int n, const QString& label, bool withCocoon) {
+    if (!label.isEmpty()) { auto* l = new QLabel(label); l->setStyleSheet("font-size:10px;color:#8a8f96;letter-spacing:1px;margin:3px 0 0 2px"); rl->addWidget(l); }
     auto* h = new QHBoxLayout; h->setSpacing(3);
     auto tbtn = [&](const QString& icon, const QString& tip) {
       auto* b = new QPushButton; b->setProperty("tool", true); b->setFixedSize(40, 40); b->setIcon(ui::icon(icon)); b->setIconSize(QSize(34, 34));
@@ -87,11 +87,11 @@ ToolBox::ToolBox(QWidget* parent) : QFrame(parent) {
     }
     h->addStretch(1); rl->addLayout(h);
   };
-  row(TOP, int(std::size(TOP)), nullptr, false);
-  row(CURVES, int(std::size(CURVES)), "Curves", false);   // (every tool of the list — a count by hand dropped the last one added)
-  row(&SHELL, 1, "Cocoons", true);
+  row(TOP, int(std::size(TOP)), QString(), false);
+  row(CURVES, int(std::size(CURVES)), tr("Curves"), false);   // (every tool of the list — a count by hand dropped the last one added)
+  row(&SHELL, 1, tr("Cocoons"), true);
   // Snap: the anchors being dragged stick to the reference meshes' surface
-  { auto* l = new QLabel("Snapping · Symmetry"); l->setStyleSheet("font-size:10px;color:#8a8f96;letter-spacing:1px;margin:3px 0 0 2px"); rl->addWidget(l);
+  { auto* l = new QLabel(tr("Snapping · Symmetry")); l->setStyleSheet("font-size:10px;color:#8a8f96;letter-spacing:1px;margin:3px 0 0 2px"); rl->addWidget(l);
     auto* h = new QHBoxLayout; h->setSpacing(3);
     snap_ = new QPushButton; snap_->setProperty("tool", true); snap_->setFixedSize(40, 40); snap_->setIcon(ui::icon("topo_snap")); snap_->setIconSize(QSize(34, 34)); snap_->setCheckable(true); snap_->setFocusPolicy(Qt::NoFocus);
     snap_->setToolTip(tr("Snap: the anchors being dragged stick to the surface of the reference meshes (a mesh's settings → Snapping → Reference; its snap mask, if on, limits where)"));

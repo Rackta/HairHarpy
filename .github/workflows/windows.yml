@@ -1,0 +1,52 @@
+# The Windows release: built here on GitHub (windows-latest, MSVC + Qt 6.8.3) for every tag v*,
+# and by hand (Actions → Windows release → Run workflow). A tag puts the Setup.exe, the portable zip and
+# SHA256SUMS.txt into a draft release of that tag (the Linux job adds its files to the same draft).
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # install Qt with the MSVC architecture — the build scripts depend on the MSVC runtime
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      # build + package: build-installer.ps1 -Publish builds the program, the installer, the portable zip
+      # and the hashes (build.ps1 resolves the Qt dir from CMakeCache when it is not at the default path)
+      - name: Build
+        shell: pwsh
+        run: |
+          cd installer
+          ./build-installer.ps1 -Publish
+
+      # the installer and the release files land in the repository root's dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HairHarpy-windows
+          path: |
+            dist/*Setup.exe
+            dist/*-portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            dist/*Setup.exe
+            dist/*-portable.zip
+            dist/SHA256SUMS.txt
