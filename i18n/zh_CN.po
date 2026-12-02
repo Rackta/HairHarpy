@@ -791,7 +791,7 @@ msgstr "＋ 新建当前显示内容集合"
 
 #: src/app/CameraMenu.cpp
 msgid "What the Paint room shows now (its lists' eyes, the parts hidden with H) kept as a visibility set of the project"
-msgstr "现在 Paint 房间显示的内容（列表眼睛和用 H 隐藏的部分）保留为项目的可见性集合"
+msgstr "现在 Paint 工作室显示的内容（列表眼睛和用 H 隐藏的部分）保留为项目的可见性集合"
 
 #: src/app/CameraMenu.cpp
 msgid "Visibility set %1 made"
@@ -1063,19 +1063,19 @@ msgstr "自动 (%1)"
 
 #: src/app/CrownPanels.cpp
 msgid "◠ Crown"
-msgstr "◠ 冠"
+msgstr "◠ 冠部"
 
 #: src/app/CrownPanels.cpp
 msgid "Click on the head where the whorl (the back end of the parting) should be — a crown is built there from the reference. Create fits it on the top of the head."
-msgstr "点击头部，也就是分缝的后端（漩涡）——从参考点到这里会有一个皇冠。Create 会把它装在头顶上。"
+msgstr "点击头部，也就是分缝的后端（漩涡）——从参考点到这里会有一个发冠。Create 会把它装在头顶上。"
 
 #: src/app/CrownPanels.cpp
 msgid "Crown"
-msgstr "皇冠"
+msgstr "冠部"
 
 #: src/app/CrownPanels.cpp src/app/MaterialWindow.cpp
 msgid "Bangs"
-msgstr "Bangs"
+msgstr "刘海"
 
 #: src/app/CrownPanels.cpp
 msgid "Crown: the reference on the top of the head. Bangs: the same shape turned round and shorter front to back — on the front of the head, its open chamfered edge towards the crown"
@@ -1091,7 +1091,7 @@ msgstr "对称"
 
 #: src/app/CrownPanels.cpp
 msgid "New crowns are symmetric across the head's centre (X): either side drives the other"
-msgstr "新冠在头部中心（X）上对称排列：任一侧驱动另一侧"
+msgstr "新发冠在头部中心（X）上对称排列：任一侧驱动另一侧"
 
 #: src/app/CrownPanels.cpp src/app/ShellPanels.cpp
 msgid "With a continuation"
@@ -1099,7 +1099,7 @@ msgstr "续篇"
 
 #: src/app/CrownPanels.cpp
 msgid "The new crown comes with its continuation: curves down from every anchor of the lower connector and walls between them — a skirt round the head to cut into locks (Scissors → NURBS surface)"
-msgstr "新冠的延续：从下方连接处的每个锚点向下弯曲，并有墙壁连接——头部有裙带，用于剪锁（NURBS表面→剪刀）"
+msgstr "新发冠的延续：从下方连接处的每个锚点向下弯曲，并有墙壁连接——头部有裙带，用于剪锁（NURBS表面→剪刀）"
 
 #: src/app/CrownPanels.cpp
 msgid "＋ Create"
@@ -1107,7 +1107,7 @@ msgstr "+ 创建"
 
 #: src/app/CrownPanels.cpp
 msgid "A crown fitted on the top of the head"
-msgstr "头顶上戴着一顶王冠"
+msgstr "头顶上的一顶发冠"
 
 #: src/app/CrownPanels.cpp
 msgid "Vertical loops: %1 · rings: %2 · parting vertices: %3"
@@ -1655,15 +1655,15 @@ msgstr "搜索帮助——例如“camera”、“如何改变视图”、“焊
 
 #: src/app/Extras.cpp
 msgid "Search the Paint room's help — e.g. \"through\", \"line\", \"controls\", \"isolate\"…"
-msgstr "搜索 Paint 房间的帮助——例如“through”“line”“controls”“isolate”…"
+msgstr "搜索 Paint 工作室的帮助——例如“through”“line”“controls”“isolate”…"
 
 #: src/app/Extras.cpp
 msgid "Search the Topology room's help — e.g. \"camera\", \"rooms\", \"references\"…"
-msgstr "搜索 Topology 房间的帮助——例如“camera”“rooms”“references”…"
+msgstr "搜索 Topology 工作室的帮助——例如“camera”“rooms”“references”…"
 
 #: src/app/Extras.cpp
 msgid "✂ Hair room"
-msgstr "✂ Hair 房间"
+msgstr "✂ Hair 工作室"
 
 #: src/app/Extras.cpp
 msgid "🖌 Paint room"
@@ -1675,7 +1675,7 @@ msgstr "⬢ 拓扑室"
 
 #: src/app/Extras.cpp
 msgid "The help of the room you are in — the other room has its own (switch rooms next to ⌨ Hotkeys)"
-msgstr "你所在房间的帮助 —— 另一个房间有自己的帮助（在 ⌨ 快捷键旁切换房间）"
+msgstr "你所在工作室的帮助 —— 另一个工作室有自己的帮助（在 ⌨ 快捷键旁切换工作室）"
 
 #: src/app/Extras.cpp
 msgid "🏆 Achievements"
@@ -1731,11 +1731,11 @@ msgstr "文件"
 
 #: src/app/FileWindow.cpp
 msgid "New project — choose the room to start in"
-msgstr "新建项目 —— 选择要开始的房间"
+msgstr "新建项目 —— 选择要开始的工作室"
 
 #: src/app/FileWindow.cpp
 msgid "All rooms are in every project — switch between them any time from the top bar"
-msgstr "所有房间在每个项目中都有 —— 随时可通过顶部栏切换"
+msgstr "所有工作室在每个项目中都有 —— 随时可通过顶部栏切换"
 
 #: src/app/FileWindow.cpp
 msgid "Hair Room"
@@ -1743,11 +1743,11 @@ msgstr "发型室"
 
 #: src/app/FileWindow.cpp
 msgid "Curves, walls, cocoons and crowns — stylized hair built over the head and converted to geometry"
-msgstr "曲线、墙体、茧和皇冠——在头上构建的风格化发型并转换为几何形状"
+msgstr "曲线、墙体、茧和头冠——在头上构建的风格化发型并转换为几何形状"
 
 #: src/app/FileWindow.cpp
 msgid "Topology Room"
-msgstr "拓扑室"
+msgstr "拓扑工作室"
 
 #: src/app/FileWindow.cpp
 msgid "Meshes: retopology over a high-poly model, vertex normals, topology clean-up, UV"
@@ -1807,7 +1807,7 @@ msgstr "将文件已消失（移动或删除）的项目从列表中移除"
 
 #: src/app/FileWindow.cpp
 msgid "Finished hairstyles made in the program — open one to see how it is built (curves, walls, crown, guides, conversion settings). It opens as a copy: Save asks where to keep yours."
-msgstr "在程序中完成的发型——打开一个看看它是如何构建的（曲线、墙体、皇冠、引导、转换设置）。它会作为副本打开：保存时会询问保存位置。"
+msgstr "在程序中完成的发型——打开一个看看它是如何构建的（曲线、墙体、头冠、引导、转换设置）。它会作为副本打开：保存时会询问保存位置。"
 
 #: src/app/FileWindow.cpp
 msgid "⏱ Autosave settings…"
@@ -2107,7 +2107,7 @@ msgstr "检查器报告：发现曲线"
 
 #: src/app/ImportMesh.cpp
 msgid "%1 holds curves that can only be imported into the Hair room. Skip importing them, or load them into the Hair room?"
-msgstr "%1 包含只能导入到毛发房间的曲线。跳过导入，还是导入到毛发房间？"
+msgstr "%1 包含只能导入到毛发工作室的曲线。跳过导入，还是导入到毛发工作室？"
 
 #: src/app/ImportMesh.cpp
 msgid "Skip"
@@ -2115,7 +2115,7 @@ msgstr "跳过"
 
 #: src/app/ImportMesh.cpp
 msgid "Load into the Hair room"
-msgstr "导入到毛发房间"
+msgstr "导入到毛发工作室"
 
 #: src/app/ImportMesh.cpp src/app/MainWindowFiles.cpp src/app/TopoPanels.cpp
 msgid "Decimate %1?"
@@ -2479,7 +2479,7 @@ msgstr "关"
 
 #: src/app/InspectorWindow.cpp
 msgid "The numbers in the viewport — in the Hair room what Convert would make of the selected cocoons: %1 — a click: in a column → in a row → off"
-msgstr "视口中的数字 — 在 Hair 房间中，Convert 会对选中的茧进行操作：%1 — 点击：列排列 → 行排列 → 关闭"
+msgstr "视口中的数字 — 在 Hair 工作室中，Convert 会对选中的茧进行操作：%1 — 点击：列排列 → 行排列 → 关闭"
 
 #: src/app/InspectorWindow.cpp
 msgid "The model's numbers in the viewport: %1 — a click: in a column → in a row → off"
@@ -2523,7 +2523,7 @@ msgstr "◎ 仅 %1 (Ctrl+Shift+H)"
 
 #: src/app/MainPie.cpp
 msgid "⊘ NoPainted: leave %1 out of the Paint room"
-msgstr "⊘ NoPainted：在绘制房间中排除 %1"
+msgstr "⊘ NoPainted：在绘制工作室中排除 %1"
 
 #: src/app/MainPie.cpp src/app/ToolPanels.cpp src/app/TopoPanels.cpp src/view/ViewportTopoSel.cpp
 msgid "👁 Show everything (Ctrl+X)"
@@ -3071,7 +3071,7 @@ msgstr "未上漆"
 
 #: src/app/MainPie.cpp
 msgid "The selected objects are left out of the Paint room: not shown there, not in its lists"
-msgstr "选中的对象被排除在绘图房间之外：那里不显示，也不在它的列表中"
+msgstr "选中的对象被排除在绘图工作室之外：那里不显示，也不在它的列表中"
 
 #: src/app/MainPie.cpp
 msgid "Soft Selection (B): Object only — only what is joined to the selection moves, the parts near it don't; Radius — everything of the mesh within the radius"
@@ -3523,7 +3523,7 @@ msgstr "网格：Maya / Blender / 文件夹…"
 
 #: src/app/MainWindow.cpp
 msgid "The meshes' bridge — as in the other rooms"
-msgstr "网格桥接 — 就像其他房间一样"
+msgstr "网格桥接 — 就像其他工作室一样"
 
 #: src/app/MainWindow.cpp src/app/PaintBar.cpp src/app/PaintLeft.cpp src/app/PaintPanels.cpp src/app/PropsPanel.cpp src/app/RefCanvasUi.cpp
 msgid "X-ray"
@@ -3539,7 +3539,7 @@ msgstr "不透明度"
 
 #: src/app/MainWindow.cpp
 msgid "One colour: the walls, crowns, caps, meshes and imported meshes all in the colour on the right — the groups' colours are ignored (the head stays as it is). Off — the colour is for the imported meshes and for whatever is outside the coloured groups"
-msgstr "一种颜色：墙面、皇冠、帽子、网格和导入的网格都使用右侧的颜色 — 忽略群组颜色（头部保持原样）。关闭 — 颜色适用于导入的网格以及群组外的部分"
+msgstr "一种颜色：墙面、头冠、帽子、网格和导入的网格都使用右侧的颜色 — 忽略群组颜色（头部保持原样）。关闭 — 颜色适用于导入的网格以及群组外的部分"
 
 #: src/app/MainWindow.cpp
 msgid "The model colour (off: the imported meshes and whatever is outside the coloured groups)"
@@ -3559,7 +3559,7 @@ msgstr "添加：导入参考头部或网格（OBJ / GLB / GLTF / FBX），或�
 
 #: src/app/MainWindow.cpp
 msgid "Wireframe: the head and the imported meshes in the Hair room; in the Topology room — every mesh that isn't a reference"
-msgstr "线框模式：在头发房间显示头部和导入的网格；在拓扑房间 — 显示所有非参考的网格"
+msgstr "线框模式：在头发工作室显示头部和导入的网格；在拓扑工作室 — 显示所有非参考的网格"
 
 #: src/app/MainWindow.cpp
 msgid "Smart Rename (Shift+F2): tidy names and numbers, prefixes, find & replace, sort by connections"
@@ -3615,7 +3615,7 @@ msgstr "参考：参考板窗口（类似 PureRef）以及视图中带有图像�
 
 #: src/app/MainWindow.cpp
 msgid "Solo: only the group you work in is shown (like Ctrl+Shift+H) — select something in another group and it switches to that one. Ctrl+H / Shift+H / Ctrl+Shift+H switch it off. The Topology room: only the selected object — RMB: its folder, or the object with its high-poly"
-msgstr "单独：只显示你所在的组（比如 Ctrl+Shift+H）——选择另一个组中的某个，它会切换到该组。按 Ctrl+H / Shift+H / Ctrl+Shift+H 关闭该组。拓扑房间：仅显示所选对象——RMB：其文件夹，或具有高多边形的对象"
+msgstr "单独：只显示你所在的组（比如 Ctrl+Shift+H）——选择另一个组中的某个，它会切换到该组。按 Ctrl+H / Shift+H / Ctrl+Shift+H 关闭该组。拓扑工作室：仅显示所选对象——RMB：其文件夹，或具有高多边形的对象"
 
 #: src/app/MainWindow.cpp
 msgid "Only the selected object"
@@ -3651,11 +3651,11 @@ msgstr "拓扑室：重拓扑——自带大纲视图，选择模式（物体/�
 
 #: src/app/MainWindow.cpp
 msgid "Paint room: textures — layers, masks, fill and adjustment layers, brushes (ABR), bump / flow painting, baking a high-poly, the bridge to Photoshop and 3D-Coat, lighting and the toon shader"
-msgstr "绘制房间：材质——图层、蒙版、填充和调整图层、画笔（ABR）、凹凸/流动画、烘焙高多边形、与 Photoshop 和 3D-Coat 的桥接、灯光和卡通着色器"
+msgstr "绘制工作室：材质——图层、蒙版、填充和调整图层、画笔（ABR）、凹凸/流动画、烘焙高多边形、与 Photoshop 和 3D-Coat 的桥接、灯光和卡通着色器"
 
 #: src/app/MainWindow.cpp
 msgid "\nRooms: each one a scene of its own — its outliner, tools, undo history; the head and the camera are shared"
-msgstr "房间：每个都是一个独立的场景——有它的轮廓、工具、撤销历史；头部和相机是共享的"
+msgstr "工作室：每个都是一个独立的场景——有它的轮廓、工具、撤销历史；头部和相机是共享的"
 
 #: src/app/MainWindow.cpp
 msgid "Hotkey manager"
@@ -5199,7 +5199,7 @@ msgstr "🔗 %1 获取 %2 交叉处的循环 Alt + 点击 — 断开链接"
 
 #: src/app/Outliner.cpp
 msgid "NoPainted: this object (a folder — everything in it) is left out of the Paint room — not shown there, not in its lists. RMB in the outliner — take the label off"
-msgstr "NoPainted：这个对象（一个文件夹——里面的所有东西）会被排除在Paint房间之外——不会显示在那里，也不会出现在它的列表中。在大纲视图里右键——取消标签"
+msgstr "NoPainted：这个对象（一个文件夹——里面的所有东西）会被排除在Paint工作室之外——不会显示在那里，也不会出现在它的列表中。在大纲视图里右键——取消标签"
 
 #: src/app/Outliner.cpp
 msgid "Service curve — shown only while selected"
@@ -5391,7 +5391,7 @@ msgstr "头部"
 
 #: src/app/Outliner.cpp
 msgid "The head: %1 — the meshes marked ☺ Head (Meshes › Imported in the Topology room; the mark — in a mesh's properties)"
-msgstr "头部：%1 — 标记为 ☺ Head 的网格（在拓扑房间中的网格 › 已导入；标记在网格属性里）"
+msgstr "头部：%1 — 标记为 ☺ Head 的网格（在拓扑工作室中的网格 › 已导入；标记在网格属性里）"
 
 #: src/app/Outliner.cpp
 msgid "Hide / show the head (all its meshes)"
@@ -5407,15 +5407,15 @@ msgstr "以方案显示此组"
 
 #: src/app/Outliner.cpp
 msgid "Crowns (%1)"
-msgstr "花冠 (%1)"
+msgstr "头冠 (%1)"
 
 #: src/app/Outliner.cpp
 msgid "The crowns (Crown tool, S) — click: fold / unfold · double-click: select them all"
-msgstr "花冠（Crown 工具，S）— 点击：折叠 / 展开 · 双击：全选"
+msgstr "头冠（Crown 工具，S）— 点击：折叠 / 展开 · 双击：全选"
 
 #: src/app/Outliner.cpp
 msgid "Hide / show all the crowns"
-msgstr "隐藏 / 显示所有花冠"
+msgstr "隐藏 / 显示所有头冠"
 
 #: src/app/Outliner.cpp
 msgid "Braids (%1)"
@@ -5563,7 +5563,7 @@ msgstr "发型预览"
 
 #: src/app/Outliner.cpp
 msgid "The Hair room's hair, not yet turned into meshes: the folders and lock folders as they are there. A lock folder is one object — pick it, hide it, move it with the gizmo, deform it with the brush; the changes are the Hair room's too. Nothing goes in or out"
-msgstr "Hair 房间的头发，还没有变成网格：文件夹和锁定文件夹保持原样。锁定文件夹是一个对象——选中它、隐藏它、用小工具移动它、用刷子变形它；这些变化也会反映在 Hair 房间里。没有任何东西进出"
+msgstr "Hair工作室的头发，还没有变成网格：文件夹和锁定文件夹保持原样。锁定文件夹是一个对象——选中它、隐藏它、用小工具移动它、用刷子变形它；这些变化也会反映在 Hair 工作室里。没有任何东西进出"
 
 #: src/app/Outliner.cpp
 msgid "Hide / show all the hair"
@@ -5776,7 +5776,7 @@ msgstr "将要写入的法线贴图：在烘焙遮罩上已绘制的地方烘焙
 
 #: src/app/PaintBar.cpp src/app/PaintPanels.cpp
 msgid "The map being painted — the room's mode: each map has its own layers, and the brush writes what that map holds (colour, a gray mask, the bump's relief, the flow's direction)"
-msgstr "正在绘制的贴图 — 房间模式：每个贴图都有自己的图层，画笔写入该贴图所包含的内容（颜色、灰度遮罩、凹凸细节、流向）"
+msgstr "正在绘制的贴图 — 工作室模式：每个贴图都有自己的图层，画笔写入该贴图所包含的内容（颜色、灰度遮罩、凹凸细节、流向）"
 
 #: src/app/PaintBar.cpp
 msgid "Display"
@@ -6000,11 +6000,11 @@ msgstr "纹理"
 
 #: src/app/PaintCanvas.cpp
 msgid "This window paints with a brush by hand — use this tool or drawing mode on the model or in the room's texture view"
-msgstr "这个窗口可以手动用画笔绘制——在模型或房间的纹理视图中使用这个工具或绘图模式"
+msgstr "这个窗口可以手动用画笔绘制——在模型或工作室的纹理视图中使用这个工具或绘图模式"
 
 #: src/app/PaintCanvas.cpp
 msgid "The map being painted — the room's mode: each map has its own layers, and the brush writes what that map holds. The Bake's maps show once baked"
-msgstr "正在绘制的贴图——房间模式：每个贴图都有自己的图层，画笔会写入该贴图的内容。烘焙后的贴图在烘焙后显示"
+msgstr "正在绘制的贴图——工作室模式：每个贴图都有自己的图层，画笔会写入该贴图的内容。烘焙后的贴图在烘焙后显示"
 
 #: src/app/PaintCanvas.cpp
 msgid "The normal map as it will be written: the baked normals where the Bake mask is painted, the painted bump over them"
@@ -6028,11 +6028,11 @@ msgstr "在模型上"
 
 #: src/app/PaintLeft.cpp
 msgid "The map shown on the meshes in the viewport, and the brush paints right on them: the left button over a mesh of the UV set (Ctrl — erase; Alt and the other buttons move the camera). A mesh needs UVs — unfold it in the Topology room"
-msgstr "在视口中显示的网格贴图，画笔可以直接在其上绘制：在 UV 集的网格上使用左键（Ctrl — 擦除；Alt 和其他按钮移动摄像机）。网格需要 UV — 在拓扑房间展开"
+msgstr "在视口中显示的网格贴图，画笔可以直接在其上绘制：在 UV 集的网格上使用左键（Ctrl — 擦除；Alt 和其他按钮移动摄像机）。网格需要 UV — 在拓扑工作室展开"
 
 #: src/app/PaintLeft.cpp src/app/PaintPanels.cpp
 msgid "Shown / hidden in the Paint room (the other rooms don't see it). Drag over the eyes — the same for every row passed · Alt + click — only this one shown; again — all"
-msgstr "在绘画房间显示/隐藏（其他房间看不到）。拖动在眼睛上——每经过一行都一样 · Alt + 点击 — 仅显示这一行；再次点击 — 全部显示"
+msgstr "在绘画工作室显示/隐藏（其他工作室看不到）。拖动在眼睛上——每经过一行都一样 · Alt + 点击 — 仅显示这一行；再次点击 — 全部显示"
 
 #: src/app/PaintLeft.cpp
 msgid "Locked: the brush leaves it alone. Drag over the locks — the same for every row passed · Alt + click — only this one free, the rest locked; again — all free"
@@ -6236,7 +6236,7 @@ msgstr "没有选择对象：画笔会在所有对象上绘制（锁定的除外
 
 #: src/app/PaintLeft.cpp
 msgid "The objects left out of the Paint room by the NoPainted label (RMB on a mesh or in the outliner) — pick one to bring it back"
-msgstr "被“NoPainted”标签（在网格上或在大纲视图中为RMB）排除在绘图房间之外的对象——选一个把它拿回来"
+msgstr "被“NoPainted”标签（在网格上或在大纲视图中为RMB）排除在绘图工作室之外的对象——选一个把它拿回来"
 
 #: src/app/PaintLeft.cpp
 msgid "Bring back: %1"
@@ -6252,7 +6252,7 @@ msgstr "＋ 设置"
 
 #: src/app/PaintLeft.cpp
 msgid "A new visibility set of what is shown now (the objects and polygons hidden in this room stay hidden in it). A click on a set's name — only it shown"
-msgstr "当前显示内容的新可见性集（本房间中隐藏的对象和多边形仍然保持隐藏）。点击一个集合的名称——只显示它"
+msgstr "当前显示内容的新可见性集（本工作室中隐藏的对象和多边形仍然保持隐藏）。点击一个集合的名称——只显示它"
 
 #: src/app/PaintLeft.cpp
 msgid "NoPainted — leave out of the Paint room"
@@ -7128,7 +7128,7 @@ msgstr "能看见的地方没有什么可以拿回去的"
 
 #: src/app/PaintLeft.cpp
 msgid "\nHidden in the scene (the outliner's eye in the other rooms) — its eye here shows it"
-msgstr "隐藏在场景中（其他房间里大纲者的眼睛）——它的眼睛在这里显示了它"
+msgstr "隐藏在场景中（其他工作室里大纲者的眼睛）——它的眼睛在这里显示了它"
 
 #: src/app/PaintLeft.cpp
 msgid "\nClick — select (Ctrl / Shift — more): only the selected objects are painted · RMB — NoPainted, isolate"
@@ -7156,7 +7156,7 @@ msgstr "我的集合"
 
 #: src/app/PaintLeft.cpp
 msgid "Default: everything of the room. Click — everything shown"
-msgstr "默认：房间中的所有内容。点击 — 显示所有"
+msgstr "默认：工作室中的所有内容。点击 — 显示所有"
 
 #: src/app/PaintLeft.cpp
 msgid "The polygons of the UV set %1. Click — only them shown"
@@ -7228,7 +7228,7 @@ msgstr "UV 集"
 
 #: src/app/PaintPanels.cpp
 msgid "The map being painted — the room's mode: each map has its own layers, and the brush writes what that map holds.\n\n%1"
-msgstr "正在绘制的地图——房间的模式：每张地图都有自己的层次，画笔描绘出那张地图包含的内容。%1"
+msgstr "正在绘制的地图——工作室的模式：每张地图都有自己的层次，画笔描绘出那张地图包含的内容。%1"
 
 #: src/app/PaintPanels.cpp
 msgid "A baked map is shown: pick a map to paint."
@@ -8280,7 +8280,7 @@ msgstr "投射光线：地图会到画布的拾取器里，可以保存或放到
 
 #: src/app/PaintPanels.cpp
 msgid "Pick the high-poly and the low-poly (with UVs) among the room's meshes. To bake only a part — the folds of the cloth — paint it white in the Bake mask map first: only that is cast and used.\nID colours (polypaint): the high-poly's vertex colours (import it with Polypaint on) baked into an ID map. The baked maps ▾ → ID map → a hidden layer; then Fill → Similar colour, source — the active layer, ❄ on: a click on a part gives the mask of its colour."
-msgstr "在房间的网格中选出高模和低模（带 UV 的）。如果只想烘焙一部分——比如布料的褶皱——先在烘焙遮罩图上把它涂成白色：只有白色部分会被投射和使用。ID 颜色（多边形涂色）：把高模的顶点颜色（导入时开启多边形涂色）烘焙到 ID 图。烘焙好的图 ▾ → ID 图 → 隐藏图层；然后填充 → 相似颜色，来源 —— 当前图层，❄ 开启：点击某部分就能得到它的颜色遮罩。"
+msgstr "在工作室的网格中选出高模和低模（带 UV 的）。如果只想烘焙一部分——比如布料的褶皱——先在烘焙遮罩图上把它涂成白色：只有白色部分会被投射和使用。ID 颜色（多边形涂色）：把高模的顶点颜色（导入时开启多边形涂色）烘焙到 ID 图。烘焙好的图 ▾ → ID 图 → 隐藏图层；然后填充 → 相似颜色，来源 —— 当前图层，❄ 开启：点击某部分就能得到它的颜色遮罩。"
 
 #: src/app/PaintPanels.cpp
 msgid "Pick both meshes"
@@ -8292,7 +8292,7 @@ msgstr "高模和低模是同一个网格"
 
 #: src/app/PaintPanels.cpp
 msgid "The low-poly has no UVs: unfold it in the Topology room first"
-msgstr "低多边形没有 UV：先在拓扑房间展开它"
+msgstr "低多边形没有 UV：先在拓扑工作室展开它"
 
 #: src/app/PaintPanels.cpp
 msgid "Stop"
@@ -9284,7 +9284,7 @@ msgstr "下连接的锐角"
 
 #: src/app/PropsPanel.cpp
 msgid "The crown's lower connector breaks at these anchors. A lock attached there keeps its smooth start — no hard step between the crown and the lock. A symmetric crown gets it on both sides"
-msgstr "皇冠的下连接在这些锚点断开。一把锁附着在那里保持它的平滑起点——皇冠和锁之间没有硬步骤。对称皇冠两侧都有"
+msgstr "头冠的下连接在这些锚点断开。一把锁附着在那里保持它的平滑起点——头冠和锁之间没有硬步骤。对称头冠两侧都有"
 
 #: src/app/PropsPanel.cpp
 msgid "B + LMB drag does the same in the viewport. Curves through the last anchor: %1"
@@ -12632,7 +12632,7 @@ msgstr "着色器模式"
 
 #: src/app/ToonUi.cpp
 msgid "The shader mode draws the model with HairHarpy Toon — the toon shader that goes into Unreal, the website and Unity, so what is painted is seen as it will be there.\n\nA material holds every parameter; an instance wears its material and changes only some of them (shown bold, ↺ — back to the material's). An object's UV set wears an instance — two objects on one texture (the face and the eyes) can wear two. Where nothing is assigned the default (★) is worn.\n\nThe maps come from the Paint room's layers of each UV set — Base colour, Shade colour, Shadow mask, Highlight mask, Rim mask, Emission. A map not painted is not needed: its module takes its plain value (the shade made from the base colour, the masks everywhere). The normal map is the Paint room's Normal (the painted bump, the bake through its mask); the hair's band runs along the Flow map or the UV.\n\nRoles (the table): Hair; Over the hair — brows, lashes, the eyes: seen through the hair, fading from the side and the back by the head locator (paint the Over hair map for where and how much). The head locator also turns the face SDF.\n\nExport writes the maps, hh_toon.json, the shading core and the import scripts for Unreal, the website (three.js) and Unity into a folder — its README.md says how.\n\nThe light follows the camera."
-msgstr "着色器模式使用 HairHarpy Toon 绘制模型——这是一个适用于 Unreal、网站和 Unity 的卡通着色器，所以所画的内容在最终效果中会如你所见。每种材质包含所有参数；其实例会使用该材质，只改变其中部分参数（用粗体显示，↺ 表示回到材质默认）。一个物体的 UV 集会使用一个实例——如果在同一纹理上有两个物体（比如脸和眼睛），可以分别使用两个实例。未分配的部分会使用默认值（★）。贴图来自 Paint 房间中每个 UV 集的图层——基础颜色、阴影颜色、阴影蒙版、高光蒙版、边缘蒙版、发光。未绘制的贴图不需要：对应模块将使用其基础值（从基础颜色生成的阴影，蒙版覆盖全局）。法线贴图是 Paint 房间的法线（绘制的凹凸，通过蒙版烘焙的）；头发的带状图沿着流动图或 UV 流向排列。角色表（表格）：头发； 覆盖在头发上的——眉毛、睫毛、眼睛：通过头发看过去，从侧面和背面由头部定位器逐渐消失（绘制覆盖头发的地图，标明位置和数量）。头部定位器还会把脸部变成 SDF。导出会把各种地图、hh_toon.json、阴影核心以及用于 Unreal、网站（three.js）和 Unity 的导入脚本写入一个文件夹——它的 README.md 上有说明。光源会跟随相机。"
+msgstr "着色器模式使用 HairHarpy Toon 绘制模型——这是一个适用于 Unreal、网站和 Unity 的卡通着色器，所以所画的内容在最终效果中会如你所见。每种材质包含所有参数；其实例会使用该材质，只改变其中部分参数（用粗体显示，↺ 表示回到材质默认）。一个物体的 UV 集会使用一个实例——如果在同一纹理上有两个物体（比如脸和眼睛），可以分别使用两个实例。未分配的部分会使用默认值（★）。贴图来自 Paint 工作室中每个 UV 集的图层——基础颜色、阴影颜色、阴影蒙版、高光蒙版、边缘蒙版、发光。未绘制的贴图不需要：对应模块将使用其基础值（从基础颜色生成的阴影，蒙版覆盖全局）。法线贴图是 Paint 工作室的法线（绘制的凹凸，通过蒙版烘焙的）；头发的带状图沿着流动图或 UV 流向排列。角色表（表格）：头发； 覆盖在头发上的——眉毛、睫毛、眼睛：通过头发看过去，从侧面和背面由头部定位器逐渐消失（绘制覆盖头发的地图，标明位置和数量）。头部定位器还会把脸部变成 SDF。导出会把各种地图、hh_toon.json、阴影核心以及用于 Unreal、网站（three.js）和 Unity 的导入脚本写入一个文件夹——它的 README.md 上有说明。光源会跟随相机。"
 
 #: src/app/ToonUi.cpp
 msgid "Select the objects first (in the view or the list)"
@@ -12868,7 +12868,7 @@ msgstr "⌨ UV 快捷键"
 
 #: src/app/TopoPanels.cpp
 msgid "<b>The hotkeys switched to the UV</b> (the Topology room's selection, view and gizmo keys stay: Ctrl+A / D / I, F, H, B, E / R / T, Shift+S)<br><b>Seams</b> — C seam (polygons: cut off into a shell of their own) · Shift+C off · Alt+C Auto (the closed shells) · W sew · Shift+W snap together<br><b>Unfold</b> — U the selected · Shift+U all · Alt+U symmetric (mirror pairs too) · O Optimize<br><b>Face</b> — L lips / lids open · Shift+L shut · Alt+L off<br><b>Shape</b> — J grid · N line · I by edge · Shift+I upright · M / Shift+M mirror in U / V · [ / ] turn ±90° · K / Shift+K stack / unstack<br><b>Move</b> — arrows a texel (Shift: 10) · Alt+arrows align · Alt+Shift+arrows space out<br><b>Symmetry</b> — Shift+S on / off · Shift+Y Symmetrize · Alt+Y the axis from the selection<br><b>Density</b> — Alt+D take · Shift+D give to the selected<br><b>Pack</b> — Shift+B all · Alt+B the selected · Alt+H lock · G / Shift+G group / ungroup<br><b>Pins</b> — Alt+V / Alt+T the edges straightened up / across (kept straight, not held) · Alt+Shift+C the pins off<br><b>Brushes</b> — Alt+R Relax (Shift: the border too) · Alt+P Pin (Ctrl: unpin) · [ ] size · Shift+[ ] strength · Esc off<br><b>View</b> — V in turn: plain → stretch by area → by angles → the problems<br>With the UV Editor open, the shell under the pointer in 3D shows unfolded in it"
-msgstr "<b>快捷键切换到 UV</b>（拓扑房间的选择、视图和小工具键保持不变：Ctrl+A / D / I, F, H, B, E / R / T, Shift+S）<br><b>缝线</b> — C 缝（多边形：切成独立的壳）· Shift+C 关闭 · Alt+C 自动（闭合的壳）· W 缝合 · Shift+W 对齐<br><b>展开</b> — U 展开选中 · Shift+U 展开全部 · Alt+U 对称（镜像对也展开）· O 优化<br><b>面</b> — L 嘴唇/眼睑打开 · Shift+L 关闭 · Alt+L 关闭<br><b>形状</b> — J 网格 · N 线 · I 按边 · Shift+I 竖直 · M / Shift+M 在 U / V 镜像 · [ / ] 旋转 ±90° · K / Shift+K 堆叠 / 取消堆叠<br><b>移动</b> — 箭头 移动一个像素 (Shift: 10) · Alt+箭头 对齐 · Alt+Shift+箭头 间距<br><b>对称</b> — Shift+S 开 / 关 · Shift+Y 对称化 · Alt+Y 从选区生成轴<br><b>密度</b> — Alt+D 获取 · Shift+D 给选中的<br><b>排列</b> — Shift+B 全部 · Alt+B 选中的 · Alt+H 锁定 · G / Shift+G 分组 / 取消分组<br><b>固定点</b> — Alt+V / Alt+T 将边拉直 / 横跨"
+msgstr "<b>快捷键切换到 UV</b>（拓扑工作室的选择、视图和小工具键保持不变：Ctrl+A / D / I, F, H, B, E / R / T, Shift+S）<br><b>缝线</b> — C 缝（多边形：切成独立的壳）· Shift+C 关闭 · Alt+C 自动（闭合的壳）· W 缝合 · Shift+W 对齐<br><b>展开</b> — U 展开选中 · Shift+U 展开全部 · Alt+U 对称（镜像对也展开）· O 优化<br><b>面</b> — L 嘴唇/眼睑打开 · Shift+L 关闭 · Alt+L 关闭<br><b>形状</b> — J 网格 · N 线 · I 按边 · Shift+I 竖直 · M / Shift+M 在 U / V 镜像 · [ / ] 旋转 ±90° · K / Shift+K 堆叠 / 取消堆叠<br><b>移动</b> — 箭头 移动一个像素 (Shift: 10) · Alt+箭头 对齐 · Alt+Shift+箭头 间距<br><b>对称</b> — Shift+S 开 / 关 · Shift+Y 对称化 · Alt+Y 从选区生成轴<br><b>密度</b> — Alt+D 获取 · Shift+D 给选中的<br><b>排列</b> — Shift+B 全部 · Alt+B 选中的 · Alt+H 锁定 · G / Shift+G 分组 / 取消分组<br><b>固定点</b> — Alt+V / Alt+T 将边拉直 / 横跨"
 
 #: src/app/TopoPanels.cpp
 msgid "Click — fold / unfold this block"
@@ -15120,7 +15120,7 @@ msgstr "制造流形（选择的网格）"
 
 #: src/app/TopoPanels.cpp
 msgid "Every selected mesh made manifold, as the Hair room's conversion leaves it: an edge of three polygons or more split into pairs that carry on into each other, a vertex where parts only touch split, doubled polygons out — nothing else changes"
-msgstr "每个选择的网格都被制作成流形，就像Hair房间的转换那样：三个或更多边的多边形边分成成对并相互延续，顶点仅在部分接触的地方分开，重复的多边形移出——其他不变"
+msgstr "每个选择的网格都被制作成流形，就像Hair工作室的转换那样：三个或更多边的多边形边分成成对并相互延续，顶点仅在部分接触的地方分开，重复的多边形移出——其他不变"
 
 #: src/app/TopoPanels.cpp
 msgid "%1 mesh%2 made manifold"
@@ -15980,7 +15980,7 @@ msgstr "透明度"
 
 #: src/app/TopoPanels.cpp
 msgid "See through this mesh (the Topology room) — up to 90%, so it never disappears; with its wireframe on — all the way: only the wire stays"
-msgstr "透过这个网格看（拓扑房间）——最多 90%，这样它不会完全消失；显示线框时 — 完全可见：只有线框还在"
+msgstr "透过这个网格看（拓扑工作室）——最多 90%，这样它不会完全消失；显示线框时 — 完全可见：只有线框还在"
 
 #: src/app/TopoPanels.cpp
 msgid "Wireframe: the mesh's edges over it (👁 Display → Wire switches all of them)"
@@ -16052,7 +16052,7 @@ msgstr "清理"
 
 #: src/app/TopoPanels.cpp
 msgid "Make the mesh manifold, as the Hair room's conversion now leaves it: an edge of three polygons or more split into pairs that carry on into each other, a vertex where parts only touch split, doubled polygons out — nothing else changes. All the selected meshes"
-msgstr "使网格成为流形，就像 Hair 房间的转换剩下的那样：被三角或更多多边形共享的边分为相互延续的成对，部分只接触的顶点被拆分，重复的多边形删除——其他都不变。所有选中的网格"
+msgstr "使网格成为流形，就像 Hair 工作室的转换剩下的那样：被三角或更多多边形共享的边分为相互延续的成对，部分只接触的顶点被拆分，重复的多边形删除——其他都不变。所有选中的网格"
 
 #: src/app/TopoPanels.cpp
 msgid "Clean geometry: already manifold — nothing to clean"
@@ -16176,7 +16176,7 @@ msgstr "这个视图的世界坐标轴：点击——开/关；按住拖动上�
 
 #: src/app/ViewFrame.cpp
 msgid "What this window shows (the Paint room): the scene as it is, or a visibility set — a part alone, to paint it with nothing in the way; its camera with the main view's. The sets are made in the camera menu (Tab)"
-msgstr "这个窗口显示的内容（绘画房间）：场景本身，或可见性集合——单独部分，以便绘画时不受干扰；它的摄像机跟随主视图。集合在摄像机菜单（Tab）中创建"
+msgstr "这个窗口显示的内容（绘画工作室）：场景本身，或可见性集合——单独部分，以便绘画时不受干扰；它的摄像机跟随主视图。集合在摄像机菜单（Tab）中创建"
 
 #: src/app/ViewFrame.cpp src/app/ViewWindow.cpp
 msgid "As the scene (the main view)"
@@ -16308,7 +16308,7 @@ msgstr "此视图的摄像机与主视图同步移动——旋转任意一个，
 
 #: src/app/ViewWindow.cpp
 msgid "No visibility sets yet: hide what is in the way in the Paint room (its lists' eyes, H over the model), then ＋ Set under the Visibility sets list."
-msgstr "尚无可见性集：隐藏 Paint 房间中挡住的内容（其列表的眼睛，模型上的 H），然后在可见性集列表下＋设置。"
+msgstr "尚无可见性集：隐藏 Paint 工作室中挡住的内容（其列表的眼睛，模型上的 H），然后在可见性集列表下＋设置。"
 
 #: src/app/ViewWindow.cpp
 msgid "The window"
@@ -18281,7 +18281,7 @@ msgstr "%1 不在选中对象中——仅绘制了这些对象（取消选择所
 
 #: src/view/ViewportPaint.cpp
 msgid "%1 has no UVs — it can't be painted. Unfold it in the Topology room (UV Editor), or import it with UVs on"
-msgstr "%1 没有 UV——无法绘制。在拓扑房间（UV 编辑器）中展开它，或在 UV 开启的情况下导入"
+msgstr "%1 没有 UV——无法绘制。在拓扑工作室（UV 编辑器）中展开它，或在 UV 开启的情况下导入"
 
 #: src/view/ViewportPaint.cpp
 msgid "This polygon is not in the UV set %1 — pick its set over the texture, in the left column"
@@ -18289,7 +18289,7 @@ msgstr "这个多边形不在 UV 集合 %1 中——请在纹理的左侧列选�
 
 #: src/view/ViewportPaint.cpp
 msgid "NoPainted: %1 object%2 left out of the Paint room"
-msgstr "NoPainted：%1 个对象%2被遗漏在“绘画”房间之外"
+msgstr "NoPainted：%1 个对象%2被遗漏在“绘画”工作室之外"
 
 #: src/view/ViewportPaint.cpp
 msgid "NoPainted taken off %1 object%2"
@@ -19017,15 +19017,15 @@ msgstr "切割：沿切割路径的 %1 (%2 锚点)，墙分为两段"
 
 #: src/view/ViewportTopo.cpp
 msgid "Topology room"
-msgstr "拓扑房间"
+msgstr "拓扑工作室"
 
 #: src/view/ViewportTopo.cpp
 msgid "Paint room"
-msgstr "绘画房间"
+msgstr "绘画工作室"
 
 #: src/view/ViewportTopo.cpp
 msgid "Hair room"
-msgstr "头发房间"
+msgstr "头发工作室"
 
 #: src/view/ViewportTopo.cpp
 msgid "Select a mesh first — its %1 are picked then"
