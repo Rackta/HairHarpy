@@ -1235,8 +1235,9 @@ QWidget* MainWindow::uiScaleControl() {
   return w;
 }
 
-// ⚙ Interface: the language. .po texts are read at startup, so a change restarts the program
-// (⟳ Reload: the project stays as it is). Plain text files in i18n/ can be edited by hand.
+// ⚙ Interface: the language. The list comes from the .po files beside the exe; adding one
+// there (and restarting) offers a new language. Selection/.po edits are read at startup, so
+// a change restarts the program (⟳ Reload: the project stays as it is).
 QWidget* MainWindow::uiLanguageControl() {
   auto* w = new QWidget; auto* h = new QHBoxLayout(w); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(4);
   auto* l = new QLabel(tr("Language")); l->setProperty("mut", true);
@@ -1244,10 +1245,10 @@ QWidget* MainWindow::uiLanguageControl() {
   auto* cb = new QComboBox;
   cb->setToolTip(l->toolTip());
   const QString now = hm::ui::currentLanguage();
-  for (int i = 0; i < hm::ui::languageCount(); ++i) {
-    const auto& lang = hm::ui::languages()[i];
-    cb->addItem(QString::fromUtf8(lang.name), QString::fromUtf8(lang.code));
-    if (now == QLatin1String(lang.code)) cb->setCurrentIndex(i);
+  const auto& langs = hm::ui::languages();
+  for (int i = 0; i < langs.size(); ++i) {
+    cb->addItem(langs[i].name, langs[i].code);
+    if (now == langs[i].code) cb->setCurrentIndex(i);
   }
   connect(cb, QOverload<int>::of(&QComboBox::currentIndexChanged), w, [this, cb](int idx) {
     if (idx < 0) return;

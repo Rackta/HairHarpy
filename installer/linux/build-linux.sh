@@ -31,6 +31,14 @@ export PATH="$tools:$PATH"
 # the AppDir: the program, Qt (xcb only: Vulkan through X11 / XWayland), the licence and the notices beside it
 rm -rf "$app"; mkdir -p "$app/usr/bin" "$app/usr/share/doc/hairharpy"
 cp "$bld/HairHarpy" "$app/usr/bin/"
+# the editable translations: the program reads i18n/<code>.po beside the exe first, so ship that folder
+# (otherwise only the built-in resource is available and the user cannot fix a wrong translation)
+if [ -d "$bld/i18n" ] && ls "$bld/i18n/"*.po >/dev/null 2>&1; then
+  mkdir -p "$app/usr/bin/i18n"
+  cp "$bld/i18n/"*.po "$app/usr/bin/i18n/"
+else
+  echo "warning: no i18n/*.po in $bld (translations fall back to the built-in resource)"
+fi
 for f in LICENSE.md THIRD_PARTY_NOTICES.md TRUST.md; do
   for p in "$root/public/$f" "$root/$f"; do [ -f "$p" ] && { cp "$p" "$app/usr/share/doc/hairharpy/"; break; }; done
 done

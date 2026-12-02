@@ -2,6 +2,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QRegularExpression>
 #include <QSettings>
@@ -11,11 +12,6 @@
 namespace hm::ui {
 
 namespace {
-
-const Language LANGUAGES[] = {
-    {"en",    "English"},
-    {"zh_CN", "中文 (简体)"},
-};
 
 // A QTranslator that reads gettext .po files directly. Qt calls translate() for every
 // tr("...") at widget construction; we answer from the msgid -> msgstr map.
@@ -94,28 +90,79 @@ PoTranslator* theTranslator() {
     return &t;
 }
 
-}  // namespace
-
-QString currentLanguage() {
-    QSettings s("Catarackta", "HairHarpy");
-    QString code = s.value("i18n/language", "en").toString();
-    if (code != "zh_CN") code = "en";
-    return code;
+// A name for a language code we know. Anything else shows its code, which is still
+// enough for a user who added the .po themselves.
+QString knownName(const QString& code) {
+    static QHash<QString, QString> names;
+    if (names.isEmpty()) {
+        names.insert(QStringLiteral("zh_CN"), QStringLiteral("中文 (简体)"));
+        names.insert(QStringLiteral("zh_TW"), QStringLiteral("中文 (繁體)"));
+        names.insert(QStringLiteral("ja"), QStringLiteral("日本語"));
+        names.insert(QStringLiteral("ko"), QStringLiteral("한국어"));
+        names.insert(QStringLiteral("fr"), QStringLiteral("Français"));
+        names.insert(QStringLiteral("de"), QStringLiteral("Deutsch"));
+        names.insert(QStringLiteral("es"), QStringLiteral("Español"));
+        names.insert(QStringLiteral("ru"), QStringLiteral("Русский"));
+    }
+    return names.value(code, code);
 }
 
-const Language* languages() { return LANGUAGES; }
-int languageCount() { return int(sizeof(LANGUAGES) / sizeof(LANGUAGES[0])); }
+// A .po may carry "# Language-Name: ..." in its header to override the display name.
+QString nameFromPo(const QString& path, const QString& fallback) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return fallback;
+    const QString marker = QStringLiteral("# Language-Name:");
+    while (!f.atEnd()) {
+        const QString line = QString::fromUtf8(f.readLine()).trimmed();
+        if (line.startsWith("msgid ")) break;   // header comments only
+        if (line.startsWith(marker)) {
+            const QString name = line.mid(marker.size()).trimmed();
+            if (!name.isEmpty()) return name;
+        }
+    }
+    return fallback;
+}
+
+QVector<Language> scanLanguages() {
+    QVector<Language> out;
+    out.push_back({QStringLiteral("en"), QStringLiteral("English")});   // the source language needs no .po
+    const QDir dir(QCoreApplication::applicationDirPath() + QStringLiteral("/i18n"));
+    for (const QString& file : dir.entryList({QStringLiteral("*.po")}, QDir::Files, QDir::Name)) {
+        const QString code = QFileInfo(file).completeBaseName();
+        if (code.isEmpty() || code == QLatin1String("en")) continue;
+        out.push_back({code, nameFromPo(dir.filePath(file), knownName(code))});
+    }
+    return out;
+}
+
+}  // namespace
+
+const QVector<Language>& languages() {
+    static const QVector<Language> list = scanLanguages();
+    return list;
+}
+
+int languageCount() { return languages().size(); }
 
 QString poPath(const QString& code) {
     return QDir(QCoreApplication::applicationDirPath()).filePath(QString("i18n/%1.po").arg(code));
 }
 
+QString currentLanguage() {
+    QSettings s("Catarackta", "HairHarpy");
+    const QString code = s.value("i18n/language", "en").toString();
+    if (code.isEmpty() || code == QLatin1String("en")) return QStringLiteral("en");
+    // Only use the language when its .po is actually there; otherwise English.
+    for (const Language& l : languages())
+        if (l.code == code) return code;
+    return QStringLiteral("en");
+}
+
 bool installTranslator() {
     const QString code = currentLanguage();
-    if (code == "en") return false;
-    // 1) user-editable file next to the exe; 2) compiled-in resource fallback
-    QString path = poPath(code);
-    if (!QFile::exists(path)) path = QString(":/i18n/%1.po").arg(code);
+    if (code == QLatin1String("en")) return false;
+    const QString path = poPath(code);
+    if (!QFile::exists(path)) return false;   // no built-in fallback: no .po -> English
     if (!theTranslator()->loadPo(path)) return false;
     QCoreApplication::installTranslator(theTranslator());
     return true;
