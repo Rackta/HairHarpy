@@ -32,6 +32,33 @@ cmake --build $bld
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 if ($Package -and -not $Debug) {
+  # $QtDir is only the configure default. In CI Qt can live elsewhere (CMake finds it via the Qt6_DIR
+  # environment variable), so use the Qt CMake actually resolved when windeployqt is missing there.
+  if (-not (Test-Path (Join-Path $QtDir "bin\windeployqt.exe"))) {
+    $cache = Join-Path $bld "CMakeCache.txt"
+    if (Test-Path $cache) {
+      $qt6Dir = $null
+      foreach ($line in Get-Content $cache) {
+        if ($line -match '^Qt6_DIR:PATH=(.+)$') { $qt6Dir = $Matches[1]; break }
+      }
+      if ($qt6Dir) {
+        # Qt6_DIR = <prefix>/lib/cmake/Qt6 — walk up to the prefix
+        $dir = $qt6Dir
+        $i = 0
+        while ($dir -and $i -lt 6 -and -not (Test-Path (Join-Path $dir "bin\windeployqt.exe"))) {
+          $dir = Split-Path $dir -Parent
+          $i++
+        }
+        if ($dir -and (Test-Path (Join-Path $dir "bin\windeployqt.exe"))) {
+          Write-Host "windeployqt: using Qt from CMakeCache ($dir)"
+          $QtDir = $dir
+        }
+      }
+    }
+  }
+  if (-not (Test-Path (Join-Path $QtDir "bin\windeployqt.exe"))) {
+    throw "windeployqt.exe not found in $QtDir\bin and Qt6_DIR in $bld\CMakeCache.txt did not help"
+  }
   # the program's folder for other users: the exe, Qt (windeployqt), the MSVC runtime app-local (no VC++ Redistributable
   # to install), nothing of the build. The Vulkan loader is the graphics driver's.
   $dist = Join-Path $root "dist\HairHarpy"
