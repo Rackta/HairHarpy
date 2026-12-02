@@ -3979,7 +3979,7 @@ msgstr "界面大小（按钮、文本、面板）。90%是标准。更改将在
 
 #: src/app/MainWindow.cpp
 msgid "Apply"
-msgstr "申请"
+msgstr "应用"
 
 #: src/app/MainWindow.cpp
 msgid "Restart with the new interface size (⟳ Reload: the project stays as it is)"
