@@ -51,3 +51,48 @@ jobs:
             dist/*.AppImage
             dist/*.tar.gz
             dist/SHA256SUMS-linux.txt
+  # ==========================================
+  # Add Windows
+  # ==========================================
+  windows:
+    runs-on: windows-latest  # 原生 Windows 环境
+    steps:
+      - uses: actions/checkout@v5
+      
+      # 1. 安装 Qt (使用 MSVC 版本，因为你的脚本依赖 MSVC 运行时)
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64  # 注意：这里必须用 MSVC 架构
+          cache: true
+          
+      # 2. 运行你提供的 PowerShell 构建脚本
+      - name: Build
+        shell: pwsh  # 在 GitHub Actions 中执行 PowerShell
+        run: |
+          # 进入 installer 目录并执行脚本
+          cd installer
+          ./build-installer.ps1 -Publish
+          
+      # 3. 上传产物 (安装包、便携版 zip、校验文件)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HairHarpy-windows
+          path: |
+            Native/dist/*Setup.exe
+            Native/dist/*-portable.zip
+            Native/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          
+      # 4. 将产物附加到 Release
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            Native/dist/*Setup.exe
+            Native/dist/*-portable.zip
+            Native/dist/SHA256SUMS.txt
