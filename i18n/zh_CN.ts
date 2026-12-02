@@ -458,7 +458,7 @@
     <name>QObject</name>
     <message>
       <source>Cocoon</source>
-      <translation type="finished">茧</translation>
+      <translation type="finished">茧壳</translation>
     </message>
   </context>
   <context>
@@ -479,7 +479,7 @@
     <name>QObject</name>
     <message>
       <source>One shared — a cocoon round the whole braid: every tube's rings lie on its levels, across the braid; One per tube — each tube in a cocoon of its own: its rings across the tube itself (even where it runs slanted)</source>
-      <translation type="finished">共享一个 — 整条辫子外包一个茧：每根管子的环位于它的层次上，跨越整个辫子；每根管子一个 — 每根管子自己包一个茧：它的环在管子本身上（即使管子倾斜）</translation>
+      <translation type="finished">共享一个 — 整条辫子外包一个茧壳：每根管子的环位于它的层次上，跨越整个辫子；每根管子一个 — 每根管子自己包一个茧壳：它的环在管子本身上（即使管子倾斜）</translation>
     </message>
   </context>
   <context>
@@ -1375,7 +1375,7 @@
     <name>QObject</name>
     <message>
       <source>What the Paint room shows now (its lists' eyes, the parts hidden with H) kept as a visibility set of the project</source>
-      <translation type="finished">现在 Paint 房间显示的内容（列表眼睛和用 H 隐藏的部分）保留为项目的可见性集合</translation>
+      <translation type="finished">现在 Paint 工作室显示的内容（列表眼睛和用 H 隐藏的部分）保留为项目的可见性集合</translation>
     </message>
   </context>
   <context>
@@ -1522,7 +1522,7 @@
     <name>QObject</name>
     <message>
       <source>Convert · select cocoons</source>
-      <translation type="finished">转换 · 选择茧</translation>
+      <translation type="finished">转换 · 选择茧壳</translation>
     </message>
   </context>
   <context>
@@ -1796,7 +1796,7 @@
     <name>QObject</name>
     <message>
       <source>Weld the selected cocoons' locks as Convert would (nothing is made) and show in red the places where two locks don't meet — those connections need redoing</source>
-      <translation type="finished">像转换那样焊接选中的茧锁（不会生成任何东西），用红色显示两个锁未接合的地方 — 这些连接需要重新处理</translation>
+      <translation type="finished">像转换那样焊接选中的茧壳锁（不会生成任何东西），用红色显示两个锁未接合的地方 — 这些连接需要重新处理</translation>
     </message>
   </context>
   <context>
@@ -1810,7 +1810,7 @@
     <name>QObject</name>
     <message>
       <source>The selected cocoons' locks and braids → meshes in the Meshes group (their groups hidden; Ctrl+Z — all back). A braid's tubes are a mesh of their own, welded to nothing</source>
-      <translation type="finished">将选中的茧锁和辫子 → 网格组里的网格（隐藏它们的组；Ctrl+Z — 全部恢复）。辫子的管子是独立的网格，未焊接</translation>
+      <translation type="finished">将选中的茧壳锁和辫子 → 网格组里的网格（隐藏它们的组；Ctrl+Z — 全部恢复）。辫子的管子是独立的网格，未焊接</translation>
     </message>
   </context>
   <context>
@@ -1824,14 +1824,14 @@
     <name>QObject</name>
     <message>
       <source>Select cocoons or braids</source>
-      <translation type="finished">选择茧或辫子</translation>
+      <translation type="finished">选择茧壳或辫子</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Select cocoons or braids to convert (in the outliner or in the viewport)</source>
-      <translation type="finished">在大纲或视口中选择要转换的茧或辫子</translation>
+      <translation type="finished">在大纲或视口中选择要转换的茧壳或辫子</translation>
     </message>
   </context>
   <context>
@@ -1852,35 +1852,35 @@
     <name>QObject</name>
     <message>
       <source>◠ Crown</source>
-      <translation type="finished">◠ 冠</translation>
+      <translation type="finished">◠ 冠部</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Click on the head where the whorl (the back end of the parting) should be — a crown is built there from the reference. Create fits it on the top of the head.</source>
-      <translation type="finished">点击头部，也就是分缝的后端（漩涡）——从参考点到这里会有一个皇冠。Create 会把它装在头顶上。</translation>
+      <translation type="finished">点击头部，也就是分缝的后端（漩涡）——从参考点到这里会有一个冠部。Create 会把它装在头顶上。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Crown</source>
-      <translation type="finished">皇冠</translation>
+      <translation type="finished">冠部</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Bangs</source>
-      <translation type="finished">Bangs</translation>
+      <translation type="finished">刘海</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Crown: the reference on the top of the head. Bangs: the same shape turned round and shorter front to back — on the front of the head, its open chamfered edge towards the crown</source>
-      <translation type="finished">头顶：指头顶的参照。刘海：同一种形状，前后较短，呈圆形，向头顶方向斜切</translation>
+      <translation type="finished">冠部：指头顶的参照。刘海：同一种形状，前后较短，呈圆形，向冠部方向斜切</translation>
     </message>
   </context>
   <context>
@@ -1901,21 +1901,21 @@
     <name>QObject</name>
     <message>
       <source>New crowns are symmetric across the head's centre (X): either side drives the other</source>
-      <translation type="finished">新冠在头部中心（X）上对称排列：任一侧驱动另一侧</translation>
+      <translation type="finished">新的冠部在头部中心（X）上对称排列：任一侧驱动另一侧</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>With a continuation</source>
-      <translation type="finished">续篇</translation>
+      <translation type="finished">延续</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>The new crown comes with its continuation: curves down from every anchor of the lower connector and walls between them — a skirt round the head to cut into locks (Scissors → NURBS surface)</source>
-      <translation type="finished">新冠的延续：从下方连接处的每个锚点向下弯曲，并有墙壁连接——头部有裙带，用于剪锁（NURBS表面→剪刀）</translation>
+      <translation type="finished">新的冠部的延续：从下方连接处的每个锚点向下弯曲，并有墙壁连接——头部有裙带，用于剪锁（NURBS表面→剪刀）</translation>
     </message>
   </context>
   <context>
@@ -1929,7 +1929,7 @@
     <name>QObject</name>
     <message>
       <source>A crown fitted on the top of the head</source>
-      <translation type="finished">头顶上戴着一顶王冠</translation>
+      <translation type="finished">在头顶上创建一个冠部</translation>
     </message>
   </context>
   <context>
@@ -1950,7 +1950,7 @@
     <name>QObject</name>
     <message>
       <source>Rings</source>
-      <translation type="finished">戒指</translation>
+      <translation type="finished">环</translation>
     </message>
   </context>
   <context>
@@ -1971,14 +1971,14 @@
     <name>QObject</name>
     <message>
       <source>Seam on the crown curve</source>
-      <translation type="finished">头顶曲线的缝合线</translation>
+      <translation type="finished">冠部曲线的缝合线</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Where many loops meet at the whorl. Merge loops: neighbouring loops merge in pairs below it (a triangle each). Seam: the loops next to the crown curve nearest the whorl end on that curve, herringbone-like</source>
-      <translation type="finished">许多圈在旋涡处汇合。合并圈：下面的相邻圈成对合并（每组一个三角形）。缝合线：靠近旋涡末端的头顶曲线旁边的圈沿着那条曲线结束，呈人字形</translation>
+      <translation type="finished">许多圈在旋涡处汇合。合并圈：下面的相邻圈成对合并（每组一个三角形）。缝合线：靠近旋涡末端的冠部曲线旁边的圈沿着那条曲线结束，呈人字形</translation>
     </message>
   </context>
   <context>
@@ -2006,21 +2006,21 @@
     <name>QObject</name>
     <message>
       <source>Crown curves</source>
-      <translation type="finished">头顶曲线</translation>
+      <translation type="finished">冠部曲线</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>+ Crown curve</source>
-      <translation type="finished">+ 头顶曲线</translation>
+      <translation type="finished">+ 冠部曲线</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>A new crown curve in the widest gap</source>
-      <translation type="finished">在最宽的空隙中新建头顶曲线</translation>
+      <translation type="finished">在最宽的空隙中新建冠部曲线</translation>
     </message>
   </context>
   <context>
@@ -2041,7 +2041,7 @@
     <name>QObject</name>
     <message>
       <source>How long the continuation is: × the crown's height</source>
-      <translation type="finished">延续的长度：× 头顶的高度</translation>
+      <translation type="finished">延续的长度：× 冠部的高度</translation>
     </message>
   </context>
   <context>
@@ -2055,28 +2055,28 @@
     <name>QObject</name>
     <message>
       <source>Curves down from every anchor of the lower connector (one a lock starts from already — left out) and walls between them: a skirt round the head growing out of the crown — cut it into locks with the Scissors (NURBS surface)</source>
-      <translation type="finished">从下连接器的每个锚点向下曲（其中一个锁已开始 — 忽略）以及它们之间的墙：环绕头部的裙子从头顶生长 — 用剪刀（NURBS 曲面）把它切成锁</translation>
+      <translation type="finished">从下连接器的每个锚点向下曲（其中一个锁已开始 — 忽略）以及它们之间的墙：环绕头部的裙子从冠部生长 — 用剪刀（NURBS 曲面）把它切成锁</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>One half of the crown mirrored onto the other across the head's centre (X); then moving an anchor on either side moves its pair, the parting line stays in the middle</source>
-      <translation type="finished">将头顶的一半关于头部中心（X）镜像到另一侧；然后移动任一侧的锚点会带动它的配对，分界线保持在中间</translation>
+      <translation type="finished">将冠部的一半关于头部中心（X）镜像到另一侧；然后移动任一侧的锚点会带动它的配对，分界线保持在中间</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Crown symmetry off — both halves are free</source>
-      <translation type="finished">头顶对称关闭 — 两半独立自由</translation>
+      <translation type="finished">冠部对称关闭 — 两半独立自由</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Symmetric: %1, plane X = %2. Crown curves added later aren't mirrored — Mirror again.</source>
-      <translation type="finished">对称：%1，平面 X = %2。之后添加的头顶曲线不会镜像 — 再次镜像。</translation>
+      <translation type="finished">对称：%1，平面 X = %2。之后添加的冠部曲线不会镜像 — 再次镜像。</translation>
     </message>
   </context>
   <context>
@@ -2888,21 +2888,21 @@
     <name>QObject</name>
     <message>
       <source>Search the Paint room's help — e.g. "through", "line", "controls", "isolate"…</source>
-      <translation type="finished">搜索 Paint 房间的帮助——例如“through”“line”“controls”“isolate”…</translation>
+      <translation type="finished">搜索 Paint 工作室的帮助——例如“through”“line”“controls”“isolate”…</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Search the Topology room's help — e.g. "camera", "rooms", "references"…</source>
-      <translation type="finished">搜索 Topology 房间的帮助——例如“camera”“rooms”“references”…</translation>
+      <translation type="finished">搜索 Topology 工作室的帮助——例如“camera”“rooms”“references”…</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>✂ Hair room</source>
-      <translation type="finished">✂ Hair 房间</translation>
+      <translation type="finished">✂ Hair 工作室</translation>
     </message>
   </context>
   <context>
@@ -2923,7 +2923,7 @@
     <name>QObject</name>
     <message>
       <source>The help of the room you are in — the other room has its own (switch rooms next to ⌨ Hotkeys)</source>
-      <translation type="finished">你所在房间的帮助 —— 另一个房间有自己的帮助（在 ⌨ 快捷键旁切换房间）</translation>
+      <translation type="finished">你所在工作室的帮助 —— 另一个工作室有自己的帮助（在 ⌨ 快捷键旁切换工作室）</translation>
     </message>
   </context>
   <context>
@@ -3021,14 +3021,14 @@
     <name>QObject</name>
     <message>
       <source>New project — choose the room to start in</source>
-      <translation type="finished">新建项目 —— 选择要开始的房间</translation>
+      <translation type="finished">新建项目 —— 选择要开始的工作室</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>All rooms are in every project — switch between them any time from the top bar</source>
-      <translation type="finished">所有房间在每个项目中都有 —— 随时可通过顶部栏切换</translation>
+      <translation type="finished">所有工作室在每个项目中都有 —— 随时可通过顶部栏切换</translation>
     </message>
   </context>
   <context>
@@ -3042,14 +3042,14 @@
     <name>QObject</name>
     <message>
       <source>Curves, walls, cocoons and crowns — stylized hair built over the head and converted to geometry</source>
-      <translation type="finished">曲线、墙体、茧和皇冠——在头上构建的风格化发型并转换为几何形状</translation>
+      <translation type="finished">曲线、墙体、茧壳和冠部——在头上构建的风格化发型并转换为几何形状</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Topology Room</source>
-      <translation type="finished">拓扑室</translation>
+      <translation type="finished">拓扑工作室</translation>
     </message>
   </context>
   <context>
@@ -3154,7 +3154,7 @@
     <name>QObject</name>
     <message>
       <source>Finished hairstyles made in the program — open one to see how it is built (curves, walls, crown, guides, conversion settings). It opens as a copy: Save asks where to keep yours.</source>
-      <translation type="finished">在程序中完成的发型——打开一个看看它是如何构建的（曲线、墙体、皇冠、引导、转换设置）。它会作为副本打开：保存时会询问保存位置。</translation>
+      <translation type="finished">在程序中完成的发型——打开一个看看它是如何构建的（曲线、墙体、冠部、引导、转换设置）。它会作为副本打开：保存时会询问保存位置。</translation>
     </message>
   </context>
   <context>
@@ -3679,7 +3679,7 @@
     <name>QObject</name>
     <message>
       <source>%1 holds curves that can only be imported into the Hair room. Skip importing them, or load them into the Hair room?</source>
-      <translation type="finished">%1 包含只能导入到毛发房间的曲线。跳过导入，还是导入到毛发房间？</translation>
+      <translation type="finished">%1 包含只能导入到毛发工作室的曲线。跳过导入，还是导入到毛发工作室？</translation>
     </message>
   </context>
   <context>
@@ -3693,7 +3693,7 @@
     <name>QObject</name>
     <message>
       <source>Load into the Hair room</source>
-      <translation type="finished">导入到毛发房间</translation>
+      <translation type="finished">导入到毛发工作室</translation>
     </message>
   </context>
   <context>
@@ -4225,7 +4225,7 @@
     <name>QObject</name>
     <message>
       <source>Check connections: the weld places of the selected cocoons' locks (the Inspector's Report — the places, Auto-fix)</source>
-      <translation type="finished">检查连接：所选茧锁的焊接位置（检查员报告 — 位置, 自动修复）</translation>
+      <translation type="finished">检查连接：所选茧壳锁的焊接位置（检查员报告 — 位置, 自动修复）</translation>
     </message>
   </context>
   <context>
@@ -4330,7 +4330,7 @@
     <name>QObject</name>
     <message>
       <source>The numbers in the viewport — in the Hair room what Convert would make of the selected cocoons: %1 — a click: in a column → in a row → off</source>
-      <translation type="finished">视口中的数字 — 在 Hair 房间中，Convert 会对选中的茧进行操作：%1 — 点击：列排列 → 行排列 → 关闭</translation>
+      <translation type="finished">视口中的数字 — 在 Hair 工作室中，Convert 会对选中的茧壳进行操作：%1 — 点击：列排列 → 行排列 → 关闭</translation>
     </message>
   </context>
   <context>
@@ -4407,7 +4407,7 @@
     <name>QObject</name>
     <message>
       <source>⊘ NoPainted: leave %1 out of the Paint room</source>
-      <translation type="finished">⊘ NoPainted：在绘制房间中排除 %1</translation>
+      <translation type="finished">⊘ NoPainted：在绘制工作室中排除 %1</translation>
     </message>
   </context>
   <context>
@@ -4897,7 +4897,7 @@
     <name>QObject</name>
     <message>
       <source>%1 cocoons</source>
-      <translation type="finished">%1 个茧</translation>
+      <translation type="finished">%1 个茧壳</translation>
     </message>
   </context>
   <context>
@@ -4960,14 +4960,14 @@
     <name>QObject</name>
     <message>
       <source>👁 Show the rings</source>
-      <translation type="finished">👁 展示戒指</translation>
+      <translation type="finished">👁 展示环</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>◌ Hide the rings</source>
-      <translation type="finished">◌ 把戒指藏起来</translation>
+      <translation type="finished">◌ 把环藏起来</translation>
     </message>
   </context>
   <context>
@@ -4981,7 +4981,7 @@
     <name>QObject</name>
     <message>
       <source>Rings hidden</source>
-      <translation type="finished">隐藏的戒指</translation>
+      <translation type="finished">隐藏的环</translation>
     </message>
   </context>
   <context>
@@ -5366,7 +5366,7 @@
     <name>QObject</name>
     <message>
       <source>The selected objects are left out of the Paint room: not shown there, not in its lists</source>
-      <translation type="finished">选中的对象被排除在绘图房间之外：那里不显示，也不在它的列表中</translation>
+      <translation type="finished">选中的对象被排除在绘图工作室之外：那里不显示，也不在它的列表中</translation>
     </message>
   </context>
   <context>
@@ -5471,7 +5471,7 @@
     <name>QObject</name>
     <message>
       <source>The selection one ring smaller</source>
-      <translation type="finished">选择小一号的戒指</translation>
+      <translation type="finished">选择小一号的环</translation>
     </message>
   </context>
   <context>
@@ -6157,7 +6157,7 @@
     <name>QObject</name>
     <message>
       <source>The meshes' bridge — as in the other rooms</source>
-      <translation type="finished">网格桥接 — 就像其他房间一样</translation>
+      <translation type="finished">网格桥接 — 就像其他工作室一样</translation>
     </message>
   </context>
   <context>
@@ -6185,7 +6185,7 @@
     <name>QObject</name>
     <message>
       <source>One colour: the walls, crowns, caps, meshes and imported meshes all in the colour on the right — the groups' colours are ignored (the head stays as it is). Off — the colour is for the imported meshes and for whatever is outside the coloured groups</source>
-      <translation type="finished">一种颜色：墙面、皇冠、帽子、网格和导入的网格都使用右侧的颜色 — 忽略群组颜色（头部保持原样）。关闭 — 颜色适用于导入的网格以及群组外的部分</translation>
+      <translation type="finished">一种颜色：墙面、冠部、帽子、网格和导入的网格都使用右侧的颜色 — 忽略群组颜色（头部保持原样）。关闭 — 颜色适用于导入的网格以及群组外的部分</translation>
     </message>
   </context>
   <context>
@@ -6220,7 +6220,7 @@
     <name>QObject</name>
     <message>
       <source>Wireframe: the head and the imported meshes in the Hair room; in the Topology room — every mesh that isn't a reference</source>
-      <translation type="finished">线框模式：在头发房间显示头部和导入的网格；在拓扑房间 — 显示所有非参考的网格</translation>
+      <translation type="finished">线框模式：在头发工作室显示头部和导入的网格；在拓扑工作室 — 显示所有非参考的网格</translation>
     </message>
   </context>
   <context>
@@ -6234,7 +6234,7 @@
     <name>QObject</name>
     <message>
       <source>Fold / unfold the Cocoons section of the outliner</source>
-      <translation type="finished">折叠 / 展开大纲中的茧部分</translation>
+      <translation type="finished">折叠 / 展开大纲中的茧壳部分</translation>
     </message>
   </context>
   <context>
@@ -6318,7 +6318,7 @@
     <name>QObject</name>
     <message>
       <source>Solo: only the group you work in is shown (like Ctrl+Shift+H) — select something in another group and it switches to that one. Ctrl+H / Shift+H / Ctrl+Shift+H switch it off. The Topology room: only the selected object — RMB: its folder, or the object with its high-poly</source>
-      <translation type="finished">单独：只显示你所在的组（比如 Ctrl+Shift+H）——选择另一个组中的某个，它会切换到该组。按 Ctrl+H / Shift+H / Ctrl+Shift+H 关闭该组。拓扑房间：仅显示所选对象——RMB：其文件夹，或具有高多边形的对象</translation>
+      <translation type="finished">隔离显示：只显示你所在的组（比如 Ctrl+Shift+H）——选择另一个组中的某个，它会切换到该组。按 Ctrl+H / Shift+H / Ctrl+Shift+H 关闭该组。拓扑工作室：仅显示所选对象——RMB：其文件夹，或具有高多边形的对象</translation>
     </message>
   </context>
   <context>
@@ -6367,7 +6367,7 @@
     <name>QObject</name>
     <message>
       <source>Hair room: curves, NURBS walls, cocoons, conversion into hair meshes</source>
-      <translation type="finished">毛发空间：曲线、NURBS墙面、茧、发网转换</translation>
+      <translation type="finished">毛发空间：曲线、NURBS墙面、茧壳、发网转换</translation>
     </message>
   </context>
   <context>
@@ -6381,7 +6381,7 @@
     <name>QObject</name>
     <message>
       <source>Paint room: textures — layers, masks, fill and adjustment layers, brushes (ABR), bump / flow painting, baking a high-poly, the bridge to Photoshop and 3D-Coat, lighting and the toon shader</source>
-      <translation type="finished">绘制房间：材质——图层、蒙版、填充和调整图层、画笔（ABR）、凹凸/流动画、烘焙高多边形、与 Photoshop 和 3D-Coat 的桥接、灯光和卡通着色器</translation>
+      <translation type="finished">绘制工作室：材质——图层、蒙版、填充和调整图层、画笔（ABR）、凹凸/流动画、烘焙高多边形、与 Photoshop 和 3D-Coat 的桥接、灯光和卡通着色器</translation>
     </message>
   </context>
   <context>
@@ -6389,7 +6389,7 @@
     <message>
       <source>
 Rooms: each one a scene of its own — its outliner, tools, undo history; the head and the camera are shared</source>
-      <translation type="finished">房间：每个都是一个独立的场景——有它的轮廓、工具、撤销历史；头部和相机是共享的</translation>
+      <translation type="finished">工作室：每个都是一个独立的场景——有它的轮廓、工具、撤销历史；头部和相机是共享的</translation>
     </message>
   </context>
   <context>
@@ -6957,7 +6957,7 @@ Rooms: each one a scene of its own — its outliner, tools, undo history; the he
     <name>QObject</name>
     <message>
       <source>Apply</source>
-      <translation type="finished">申请</translation>
+      <translation type="finished">应用</translation>
     </message>
   </context>
   <context>
@@ -8764,7 +8764,7 @@ Rooms: each one a scene of its own — its outliner, tools, undo history; the he
     <name>QObject</name>
     <message>
       <source>Sets the curl up as a stylised anime spiral: a cone of wide flat bands lapped like a stack, narrowing toward a small loose curl at the tip (the profile becomes the flat Band). Then shape it by hand — the sliders below, and later the curves and cocoons</source>
-      <translation type="finished">将卷发弄成风格化的动漫螺旋：一锥形的宽平带像堆叠一样重叠，向尖端的小松散卷缩小（轮廓变成平带）。然后手动调整——使用下面的滑块，之后再调整曲线和茧</translation>
+      <translation type="finished">将卷发弄成风格化的动漫螺旋：一锥形的宽平带像堆叠一样重叠，向尖端的小松散卷缩小（轮廓变成平带）。然后手动调整——使用下面的滑块，之后再调整曲线和茧壳</translation>
     </message>
   </context>
   <context>
@@ -9058,7 +9058,7 @@ Rooms: each one a scene of its own — its outliner, tools, undo history; the he
     <name>QObject</name>
     <message>
       <source>Curves: the groups of curves (locks) — only here; meshes, guides, cocoons and mesh modifiers live in the outliner on the left. Open a group to see its scheme: stations where curves fork and merge, tracks — the curves</source>
-      <translation type="finished">曲线：曲线组（锁）——只在这里；网格、引导线、茧和网格修改器都在左侧的大纲中。打开一个组可以看到它的结构：曲线分叉和汇合的站点，轨道——就是曲线</translation>
+      <translation type="finished">曲线：曲线组（锁）——只在这里；网格、引导线、茧壳和网格修改器都在左侧的大纲中。打开一个组可以看到它的结构：曲线分叉和汇合的站点，轨道——就是曲线</translation>
     </message>
   </context>
   <context>
@@ -9094,7 +9094,7 @@ Alt + click — break the link</source>
     <name>QObject</name>
     <message>
       <source>NoPainted: this object (a folder — everything in it) is left out of the Paint room — not shown there, not in its lists. RMB in the outliner — take the label off</source>
-      <translation type="finished">NoPainted：这个对象（一个文件夹——里面的所有东西）会被排除在Paint房间之外——不会显示在那里，也不会出现在它的列表中。在大纲视图里右键——取消标签</translation>
+      <translation type="finished">NoPainted：这个对象（一个文件夹——里面的所有东西）会被排除在Paint工作室之外——不会显示在那里，也不会出现在它的列表中。在大纲视图里右键——取消标签</translation>
     </message>
   </context>
   <context>
@@ -9430,7 +9430,7 @@ Alt + click — break the link</source>
     <name>QObject</name>
     <message>
       <source>The head: %1 — the meshes marked ☺ Head (Meshes › Imported in the Topology room; the mark — in a mesh's properties)</source>
-      <translation type="finished">头部：%1 — 标记为 ☺ Head 的网格（在拓扑房间中的网格 › 已导入；标记在网格属性里）</translation>
+      <translation type="finished">头部：%1 — 标记为 ☺ Head 的网格（在拓扑工作室中的网格 › 已导入；标记在网格属性里）</translation>
     </message>
   </context>
   <context>
@@ -9458,21 +9458,21 @@ Alt + click — break the link</source>
     <name>QObject</name>
     <message>
       <source>Crowns (%1)</source>
-      <translation type="finished">花冠 (%1)</translation>
+      <translation type="finished">冠部 (%1)</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>The crowns (Crown tool, S) — click: fold / unfold · double-click: select them all</source>
-      <translation type="finished">花冠（Crown 工具，S）— 点击：折叠 / 展开 · 双击：全选</translation>
+      <translation type="finished">冠部（Crown 工具，S）— 点击：折叠 / 展开 · 双击：全选</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Hide / show all the crowns</source>
-      <translation type="finished">隐藏 / 显示所有花冠</translation>
+      <translation type="finished">隐藏 / 显示所有冠部</translation>
     </message>
   </context>
   <context>
@@ -9500,7 +9500,7 @@ Alt + click — break the link</source>
     <name>QObject</name>
     <message>
       <source>Cocoons (%1)</source>
-      <translation type="finished">茧 (%1)</translation>
+      <translation type="finished">茧壳 (%1)</translation>
     </message>
   </context>
   <context>
@@ -9535,7 +9535,7 @@ Alt + click — break the link</source>
     <name>QObject</name>
     <message>
       <source>No cocoons yet</source>
-      <translation type="finished">还没有茧</translation>
+      <translation type="finished">还没有茧壳</translation>
     </message>
   </context>
   <context>
@@ -9566,28 +9566,28 @@ Trunk</source>
     <message>
       <source>
 Double-click — select it with all its branch cocoons (the trunk — all) · F2 — rename · drag onto another cocoon — make it its branch</source>
-      <translation type="finished">双击——选中它及其所有分支茧（树干——全部）·F2——重命名·拖到另一个茧上——让它成为那个茧的分支</translation>
+      <translation type="finished">双击——选中它及其所有分支茧壳（树干——全部）·F2——重命名·拖到另一个茧壳上——让它成为那个茧壳的分支</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>%1 cocoon%2 selected</source>
-      <translation type="finished">已选择 %1 茧%2</translation>
+      <translation type="finished">已选择 %1 茧壳%2</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Rings hidden — click to show them</source>
-      <translation type="finished">隐藏的戒指——点击显示它们</translation>
+      <translation type="finished">隐藏的环——点击显示它们</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Hide the rings%1 (the cocoon stays)</source>
-      <translation type="finished">隐藏戒指%1（茧保持原样）</translation>
+      <translation type="finished">隐藏环%1（茧壳保持原样）</translation>
     </message>
   </context>
   <context>
@@ -9601,14 +9601,14 @@ Double-click — select it with all its branch cocoons (the trunk — all) · F2
     <name>QObject</name>
     <message>
       <source> · Shift + click — of all its branch cocoons too</source>
-      <translation type="finished">· Shift + 点击 — 所有分支的茧也一样</translation>
+      <translation type="finished">· Shift + 点击 — 所有分支的茧壳也一样</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Hide / show the cocoon (H)</source>
-      <translation type="finished">隐藏 / 显示茧 (H)</translation>
+      <translation type="finished">隐藏 / 显示茧壳 (H)</translation>
     </message>
   </context>
   <context>
@@ -9643,7 +9643,7 @@ Double-click — select it with all its branch cocoons (the trunk — all) · F2
     <name>QObject</name>
     <message>
       <source>Spiral — the cocoon is taken for a coil where painted: its loops go by turns</source>
-      <translation type="finished">螺旋——茧被当作涂了色的线圈：它的环依次排列</translation>
+      <translation type="finished">螺旋——茧壳被当作涂了色的线圈：它的环依次排列</translation>
     </message>
   </context>
   <context>
@@ -9664,7 +9664,7 @@ Double-click — select it with all its branch cocoons (the trunk — all) · F2
     <name>QObject</name>
     <message>
       <source>Guide line — a ring lies along it</source>
-      <translation type="finished">指南线——戒指沿着它放置</translation>
+      <translation type="finished">指南线——环沿着它放置</translation>
     </message>
   </context>
   <context>
@@ -9710,7 +9710,7 @@ Click — select all of the link</source>
     <name>QObject</name>
     <message>
       <source>The guide is OFF — no effect on the rings (click — switch it on)</source>
-      <translation type="finished">导向关闭 — 对戒指没有影响（点击 — 打开它）</translation>
+      <translation type="finished">导向关闭 — 对环没有影响（点击 — 打开它）</translation>
     </message>
   </context>
   <context>
@@ -9738,7 +9738,7 @@ Click — select all of the link</source>
     <name>QObject</name>
     <message>
       <source>The Hair room's hair, not yet turned into meshes: the folders and lock folders as they are there. A lock folder is one object — pick it, hide it, move it with the gizmo, deform it with the brush; the changes are the Hair room's too. Nothing goes in or out</source>
-      <translation type="finished">Hair 房间的头发，还没有变成网格：文件夹和锁定文件夹保持原样。锁定文件夹是一个对象——选中它、隐藏它、用小工具移动它、用刷子变形它；这些变化也会反映在 Hair 房间里。没有任何东西进出</translation>
+      <translation type="finished">Hair工作室的头发，还没有变成网格：文件夹和锁定文件夹保持原样。锁定文件夹是一个对象——选中它、隐藏它、用小工具移动它、用刷子变形它；这些变化也会反映在 Hair 工作室里。没有任何东西进出</translation>
     </message>
   </context>
   <context>
@@ -9831,7 +9831,7 @@ A copy goes into Head Collision; the mesh itself stays where it was.</source>
     <name>QObject</name>
     <message>
       <source>%1 is a curve group — meshes, guides, cocoons and mesh modifiers stay in the outliner</source>
-      <translation type="finished">%1 是一个曲线组——网格、引导线、茧和网格修改器会保留在大纲视图中</translation>
+      <translation type="finished">%1 是一个曲线组——网格、引导线、茧壳和网格修改器会保留在大纲视图中</translation>
     </message>
   </context>
   <context>
@@ -9866,7 +9866,7 @@ A copy goes into Head Collision; the mesh itself stays where it was.</source>
     <name>QObject</name>
     <message>
       <source>A cocoon can't become a branch of its own branch</source>
-      <translation type="finished">茧无法变成自己枝条的分支</translation>
+      <translation type="finished">茧壳无法变成自己枝条的分支</translation>
     </message>
   </context>
   <context>
@@ -9929,14 +9929,14 @@ A copy goes into Head Collision; the mesh itself stays where it was.</source>
     <name>QObject</name>
     <message>
       <source>Select the objects, then the new parent (a group or a cocoon) last</source>
-      <translation type="finished">先选择对象，然后最后选择新的父级（一个组或一个茧）</translation>
+      <translation type="finished">先选择对象，然后最后选择新的父级（一个组或一个茧壳）</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Only cocoons can be branches of a cocoon</source>
-      <translation type="finished">只有茧才能是茧的分支</translation>
+      <translation type="finished">只有茧壳才能是茧壳的分支</translation>
     </message>
   </context>
   <context>
@@ -9950,7 +9950,7 @@ A copy goes into Head Collision; the mesh itself stays where it was.</source>
     <name>QObject</name>
     <message>
       <source>Only cocoons can be branches of a cocoon — the rest stayed where they were</source>
-      <translation type="finished">只有茧才能成为茧的分支——其他的保持原位</translation>
+      <translation type="finished">只有茧壳才能成为茧壳的分支——其他的保持原位</translation>
     </message>
   </context>
   <context>
@@ -9978,7 +9978,7 @@ A copy goes into Head Collision; the mesh itself stays where it was.</source>
     <name>QObject</name>
     <message>
       <source>The last selected object must be a group or a cocoon</source>
-      <translation type="finished">最后选中的物体必须是一个组或一个茧</translation>
+      <translation type="finished">最后选中的物体必须是一个组或一个茧壳</translation>
     </message>
   </context>
   <context>
@@ -10076,7 +10076,7 @@ A copy goes into Head Collision; the mesh itself stays where it was.</source>
     <name>QObject</name>
     <message>
       <source>Through (Y — a tap switches it, held — only while the key is down). Off — the brush paints only what the camera sees: the side of a lock facing you. On — the walls behind it too, as far back as the brush's radius: both sides of a thin lock at once, a general tone, a place where the visible-only stroke leaves gaps. The hair farther back is not touched. On the model the ring is doubled and amber while it is on. The shapes (lasso, rectangle, ellipse) take the same switch</source>
-      <translation type="finished">通过（Y — 轻按切换，按住 — 仅在按键按下时）。关闭 — 画刷只会绘制相机能看到的部分：面向你的发束侧面。开启 — 后面的墙壁也会被绘制，直到画刷半径范围内：同时绘制薄发束的两侧，一个整体色调，可见笔触留下空白的地方。更靠后的头发不会被触碰。模型上在开启时戒指加粗且呈琥珀色。形状（套索、矩形、椭圆）使用相同的切换方式。</translation>
+      <translation type="finished">通过（Y — 轻按切换，按住 — 仅在按键按下时）。关闭 — 画刷只会绘制相机能看到的部分：面向你的发束侧面。开启 — 后面的墙壁也会被绘制，直到画刷半径范围内：同时绘制薄发束的两侧，一个整体色调，可见笔触留下空白的地方。更靠后的头发不会被触碰。模型上在开启时环加粗且呈琥珀色。形状（套索、矩形、椭圆）使用相同的切换方式。</translation>
     </message>
   </context>
   <context>
@@ -10111,7 +10111,7 @@ A copy goes into Head Collision; the mesh itself stays where it was.</source>
     <name>QObject</name>
     <message>
       <source>The map being painted — the room's mode: each map has its own layers, and the brush writes what that map holds (colour, a gray mask, the bump's relief, the flow's direction)</source>
-      <translation type="finished">正在绘制的贴图 — 房间模式：每个贴图都有自己的图层，画笔写入该贴图所包含的内容（颜色、灰度遮罩、凹凸细节、流向）</translation>
+      <translation type="finished">正在绘制的贴图 — 工作室模式：每个贴图都有自己的图层，画笔写入该贴图所包含的内容（颜色、灰度遮罩、凹凸细节、流向）</translation>
     </message>
   </context>
   <context>
@@ -10503,14 +10503,14 @@ A copy goes into Head Collision; the mesh itself stays where it was.</source>
     <name>QObject</name>
     <message>
       <source>This window paints with a brush by hand — use this tool or drawing mode on the model or in the room's texture view</source>
-      <translation type="finished">这个窗口可以手动用画笔绘制——在模型或房间的纹理视图中使用这个工具或绘图模式</translation>
+      <translation type="finished">这个窗口可以手动用画笔绘制——在模型或工作室的纹理视图中使用这个工具或绘图模式</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>The map being painted — the room's mode: each map has its own layers, and the brush writes what that map holds. The Bake's maps show once baked</source>
-      <translation type="finished">正在绘制的贴图——房间模式：每个贴图都有自己的图层，画笔会写入该贴图的内容。烘焙后的贴图在烘焙后显示</translation>
+      <translation type="finished">正在绘制的贴图——工作室模式：每个贴图都有自己的图层，画笔会写入该贴图的内容。烘焙后的贴图在烘焙后显示</translation>
     </message>
   </context>
   <context>
@@ -10552,14 +10552,14 @@ A copy goes into Head Collision; the mesh itself stays where it was.</source>
     <name>QObject</name>
     <message>
       <source>The map shown on the meshes in the viewport, and the brush paints right on them: the left button over a mesh of the UV set (Ctrl — erase; Alt and the other buttons move the camera). A mesh needs UVs — unfold it in the Topology room</source>
-      <translation type="finished">在视口中显示的网格贴图，画笔可以直接在其上绘制：在 UV 集的网格上使用左键（Ctrl — 擦除；Alt 和其他按钮移动摄像机）。网格需要 UV — 在拓扑房间展开</translation>
+      <translation type="finished">在视口中显示的网格贴图，画笔可以直接在其上绘制：在 UV 集的网格上使用左键（Ctrl — 擦除；Alt 和其他按钮移动摄像机）。网格需要 UV — 在拓扑工作室展开</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Shown / hidden in the Paint room (the other rooms don't see it). Drag over the eyes — the same for every row passed · Alt + click — only this one shown; again — all</source>
-      <translation type="finished">在绘画房间显示/隐藏（其他房间看不到）。拖动在眼睛上——每经过一行都一样 · Alt + 点击 — 仅显示这一行；再次点击 — 全部显示</translation>
+      <translation type="finished">在绘画工作室显示/隐藏（其他工作室看不到）。拖动在眼睛上——每经过一行都一样 · Alt + 点击 — 仅显示这一行；再次点击 — 全部显示</translation>
     </message>
   </context>
   <context>
@@ -10918,7 +10918,7 @@ Shift — add, Ctrl — take off · LMB on the empty ground — turn the view</s
     <name>QObject</name>
     <message>
       <source>The objects left out of the Paint room by the NoPainted label (RMB on a mesh or in the outliner) — pick one to bring it back</source>
-      <translation type="finished">被“NoPainted”标签（在网格上或在大纲视图中为RMB）排除在绘图房间之外的对象——选一个把它拿回来</translation>
+      <translation type="finished">被“NoPainted”标签（在网格上或在大纲视图中为RMB）排除在绘图工作室之外的对象——选一个把它拿回来</translation>
     </message>
   </context>
   <context>
@@ -10946,7 +10946,7 @@ Shift — add, Ctrl — take off · LMB on the empty ground — turn the view</s
     <name>QObject</name>
     <message>
       <source>A new visibility set of what is shown now (the objects and polygons hidden in this room stay hidden in it). A click on a set's name — only it shown</source>
-      <translation type="finished">当前显示内容的新可见性集（本房间中隐藏的对象和多边形仍然保持隐藏）。点击一个集合的名称——只显示它</translation>
+      <translation type="finished">当前显示内容的新可见性集（本工作室中隐藏的对象和多边形仍然保持隐藏）。点击一个集合的名称——只显示它</translation>
     </message>
   </context>
   <context>
@@ -12483,7 +12483,7 @@ The same for the brush, the eraser, Blur, Smudge, Recolor and the freeze mask pa
     <message>
       <source>
 Hidden in the scene (the outliner's eye in the other rooms) — its eye here shows it</source>
-      <translation type="finished">隐藏在场景中（其他房间里大纲者的眼睛）——它的眼睛在这里显示了它</translation>
+      <translation type="finished">隐藏在场景中（其他工作室里大纲者的眼睛）——它的眼睛在这里显示了它</translation>
     </message>
   </context>
   <context>
@@ -12533,7 +12533,7 @@ Click — select (Ctrl / Shift — more): only the selected objects are painted 
     <name>QObject</name>
     <message>
       <source>Default: everything of the room. Click — everything shown</source>
-      <translation type="finished">默认：房间中的所有内容。点击 — 显示所有</translation>
+      <translation type="finished">默认：工作室中的所有内容。点击 — 显示所有</translation>
     </message>
   </context>
   <context>
@@ -12661,7 +12661,7 @@ Click — select (Ctrl / Shift — more): only the selected objects are painted 
       <source>The map being painted — the room's mode: each map has its own layers, and the brush writes what that map holds.
 
 %1</source>
-      <translation type="finished">正在绘制的地图——房间的模式：每张地图都有自己的层次，画笔描绘出那张地图包含的内容。%1</translation>
+      <translation type="finished">正在绘制的地图——工作室的模式：每张地图都有自己的层次，画笔描绘出那张地图包含的内容。%1</translation>
     </message>
   </context>
   <context>
@@ -14523,7 +14523,7 @@ Off — the setting does not follow the pen; its slider stays as it is</source>
     <message>
       <source>Pick the high-poly and the low-poly (with UVs) among the room's meshes. To bake only a part — the folds of the cloth — paint it white in the Bake mask map first: only that is cast and used.
 ID colours (polypaint): the high-poly's vertex colours (import it with Polypaint on) baked into an ID map. The baked maps ▾ → ID map → a hidden layer; then Fill → Similar colour, source — the active layer, ❄ on: a click on a part gives the mask of its colour.</source>
-      <translation type="finished">在房间的网格中选出高模和低模（带 UV 的）。如果只想烘焙一部分——比如布料的褶皱——先在烘焙遮罩图上把它涂成白色：只有白色部分会被投射和使用。ID 颜色（多边形涂色）：把高模的顶点颜色（导入时开启多边形涂色）烘焙到 ID 图。烘焙好的图 ▾ → ID 图 → 隐藏图层；然后填充 → 相似颜色，来源 —— 当前图层，❄ 开启：点击某部分就能得到它的颜色遮罩。</translation>
+      <translation type="finished">在工作室的网格中选出高模和低模（带 UV 的）。如果只想烘焙一部分——比如布料的褶皱——先在烘焙遮罩图上把它涂成白色：只有白色部分会被投射和使用。ID 颜色（多边形涂色）：把高模的顶点颜色（导入时开启多边形涂色）烘焙到 ID 图。烘焙好的图 ▾ → ID 图 → 隐藏图层；然后填充 → 相似颜色，来源 —— 当前图层，❄ 开启：点击某部分就能得到它的颜色遮罩。</translation>
     </message>
   </context>
   <context>
@@ -14544,7 +14544,7 @@ ID colours (polypaint): the high-poly's vertex colours (import it with Polypaint
     <name>QObject</name>
     <message>
       <source>The low-poly has no UVs: unfold it in the Topology room first</source>
-      <translation type="finished">低多边形没有 UV：先在拓扑房间展开它</translation>
+      <translation type="finished">低多边形没有 UV：先在拓扑工作室展开它</translation>
     </message>
   </context>
   <context>
@@ -16286,7 +16286,7 @@ Ctrl+Z over this window — the hiding taken back, not the stroke</source>
     <name>QObject</name>
     <message>
       <source>The crown's lower connector breaks at these anchors. A lock attached there keeps its smooth start — no hard step between the crown and the lock. A symmetric crown gets it on both sides</source>
-      <translation type="finished">皇冠的下连接在这些锚点断开。一把锁附着在那里保持它的平滑起点——皇冠和锁之间没有硬步骤。对称皇冠两侧都有</translation>
+      <translation type="finished">冠部的下连接在这些锚点断开。一把锁附着在那里保持它的平滑起点——冠部和锁之间没有硬步骤。对称冠部两侧都有</translation>
     </message>
   </context>
   <context>
@@ -17014,7 +17014,7 @@ Ctrl+Z over this window — the hiding taken back, not the stroke</source>
     <name>QObject</name>
     <message>
       <source>On the cocoon</source>
-      <translation type="finished">在茧上</translation>
+      <translation type="finished">在茧壳上</translation>
     </message>
   </context>
   <context>
@@ -17091,7 +17091,7 @@ Ctrl+Z over this window — the hiding taken back, not the stroke</source>
     <name>QObject</name>
     <message>
       <source>A NURBS shell %1%2 — no curves; its rings are the loops: the loop step and Deviation of its group, closer on bends. A branch has its rings where its parent's rings cross it while it runs inside (or on) the parent, and turns to its own spacing over %3 loop steps after it leaves. Every ring is square to its own cocoon.</source>
-      <translation type="finished">一个 NURBS 壳 %1%2 —— 没有曲线；它的环是环状：环步长和它组的偏差，在弯曲处更靠近。一个分支的环所在位置，是在它运行于父体内（或在父体上）时父体环交叉的地方，而它离开父体 %3 个环步长后转到自己的间距。每个环都与自己的茧正交。</translation>
+      <translation type="finished">一个 NURBS 壳 %1%2 —— 没有曲线；它的环是环状：环步长和它组的偏差，在弯曲处更靠近。一个分支的环所在位置，是在它运行于父体内（或在父体上）时父体环交叉的地方，而它离开父体 %3 个环步长后转到自己的间距。每个环都与自己的茧壳正交。</translation>
     </message>
   </context>
   <context>
@@ -19281,7 +19281,7 @@ Window: drag the title bar — move · corner — resize · ● hold + drag up /
     <name>QObject</name>
     <message>
       <source>Convert the checked cocoons' locks to meshes</source>
-      <translation type="finished">将已检查的茧的锁转换为网格</translation>
+      <translation type="finished">将已检查的茧壳的锁转换为网格</translation>
     </message>
   </context>
   <context>
@@ -19807,7 +19807,7 @@ Drag — move the station on the scheme</source>
     <name>QObject</name>
     <message>
       <source>LMB — paint the stretch of the cocoon that is a spiral, Ctrl — erase, Shift — smooth. Where it is painted and the cocoon really winds (a turn and a quarter at least) the loops go by turns — the same number at the same place of every turn</source>
-      <translation type="finished">LMB — 给茧上螺旋状的部分上色，Ctrl — 擦除，Shift — 平滑。只要涂上颜色并且茧真的缠绕（至少一圈又四分之一圈），循环就按顺序进行——每一圈同一位置的数量相同</translation>
+      <translation type="finished">LMB — 给茧壳上螺旋状的部分上色，Ctrl — 擦除，Shift — 平滑。只要涂上颜色并且茧壳真的缠绕（至少一圈又四分之一圈），循环就按顺序进行——每一圈同一位置的数量相同</translation>
     </message>
   </context>
   <context>
@@ -19823,7 +19823,7 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>LMB — weaken the parent's influence (red), Ctrl — inverted: add it (green), Ctrl+Alt — erase, Shift — smooth. With Parent influence modifiers selected only their cocoons are painted</source>
-      <translation type="finished">LMB——削弱父节点影响（红色），Ctrl——反向：添加它（绿色），Ctrl+Alt——擦除，Shift——平滑。仅选中父节点影响修饰符时，只有它们的茧会被涂色</translation>
+      <translation type="finished">LMB——削弱父节点影响（红色），Ctrl——反向：添加它（绿色），Ctrl+Alt——擦除，Shift——平滑。仅选中父节点影响修饰符时，只有它们的茧壳会被涂色</translation>
     </message>
   </context>
   <context>
@@ -19893,21 +19893,21 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>NURBS disc in the scene — a ring lies on it on every cocoon it crosses (within its reach it rules over the loops a cocoon takes from its parent / a linked one). E / R / T move, rotate, transform it, the Brush shapes it.</source>
-      <translation type="finished">NURBS 圆盘在场景中 — 每个它经过的茧上都会放置一个环（在它的范围内，它控制茧从父茧/关联茧获得的环）。E / R / T 移动、旋转、变换它，画笔塑形。  </translation>
+      <translation type="finished">NURBS 圆盘在场景中 — 每个它经过的茧壳上都会放置一个环（在它的范围内，它控制茧壳从父茧壳/关联茧壳获得的环）。E / R / T 移动、旋转、变换它，画笔塑形。  </translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Guide line across %1 — a ring lies in its plane. It follows the cocoon; to move it, draw a new one and delete this.</source>
-      <translation type="finished">跨越 %1 的导线 — 环位于它的平面上。它跟随茧移动；要移动它，绘制一个新的并删除这个。  </translation>
+      <translation type="finished">跨越 %1 的导线 — 环位于它的平面上。它跟随茧壳移动；要移动它，绘制一个新的并删除这个。  </translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Guide line on no cocoon — it does nothing.</source>
-      <translation type="finished">不在任何茧上的导线 — 没有作用。  </translation>
+      <translation type="finished">不在任何茧壳上的导线 — 没有作用。  </translation>
     </message>
   </context>
   <context>
@@ -19928,21 +19928,21 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source> (an older one, on no cocoon — it does nothing)</source>
-      <translation type="finished">（旧的，不在任何茧上 — 没有作用）  </translation>
+      <translation type="finished">（旧的，不在任何茧壳上 — 没有作用）  </translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Cocoons — only these</source>
-      <translation type="finished">茧 — 只有这些  </translation>
+      <translation type="finished">茧壳 — 只有这些  </translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Cocoons — left out</source>
-      <translation type="finished">茧 — 不包括这些  </translation>
+      <translation type="finished">茧壳 — 不包括这些  </translation>
     </message>
   </context>
   <context>
@@ -19956,14 +19956,14 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>Off — the cocoons in the list are left out of the disc's calculation (it acts on every other cocoon it crosses). On — it acts on the listed cocoons only</source>
-      <translation type="finished">关闭 — 列表中的茧不参与圆盘的计算（它作用于它经过的其他所有茧）。开启 — 仅作用于列表中的茧  </translation>
+      <translation type="finished">关闭 — 列表中的茧壳不参与圆盘的计算（它作用于它经过的其他所有茧壳）。开启 — 仅作用于列表中的茧壳  </translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Click — select this cocoon</source>
-      <translation type="finished">点击 — 选择这个茧</translation>
+      <translation type="finished">点击 — 选择这个茧壳</translation>
     </message>
   </context>
   <context>
@@ -19977,28 +19977,28 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>Empty — it acts on every cocoon it crosses. Drag cocoons here from the outliner: only they</source>
-      <translation type="finished">空 — 它会作用于它遇到的每个茧。将茧从大纲视图拖到这里：仅限它们</translation>
+      <translation type="finished">空 — 它会作用于它遇到的每个茧壳。将茧壳从大纲视图拖到这里：仅限它们</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Drag cocoons here from the outliner to leave them out</source>
-      <translation type="finished">将茧从大纲视图拖到这里以将它们排除</translation>
+      <translation type="finished">将茧壳从大纲视图拖到这里以将它们排除</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>It acts on these cocoons only. Drag more here from the outliner</source>
-      <translation type="finished">它只作用于这些茧。将更多茧从大纲视图拖到这里</translation>
+      <translation type="finished">它只作用于这些茧壳。将更多茧壳从大纲视图拖到这里</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Left out of its calculation. Drag more here from the outliner</source>
-      <translation type="finished">不计入其计算。将更多茧从大纲视图拖到这里</translation>
+      <translation type="finished">不计入其计算。将更多茧壳从大纲视图拖到这里</translation>
     </message>
   </context>
   <context>
@@ -20124,7 +20124,7 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>Density: more (or fewer) rings where you paint it along a cocoon</source>
-      <translation type="finished">密度：在你沿茧涂抹的地方增加（或减少）环数</translation>
+      <translation type="finished">密度：在你沿茧壳涂抹的地方增加（或减少）环数</translation>
     </message>
   </context>
   <context>
@@ -20138,14 +20138,14 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>Parent influence: a mask painted along a cocoon — LMB weakens the pull of its parent (and linked cocoons): its own rings there; Ctrl adds it: their loops taken further out</source>
-      <translation type="finished">父级影响：沿茧涂抹的遮罩 — 左键减弱父级（及关联茧）的拉力：自己的环；Ctrl 添加它：它们的圈被进一步拉开</translation>
+      <translation type="finished">父级影响：沿茧壳涂抹的遮罩 — 左键减弱父级（及关联茧壳）的拉力：自己的环；Ctrl 添加它：它们的圈被进一步拉开</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Spiral: paint the stretch of a cocoon that winds into a coil — the program finds its turns and puts the loops on them by turns (the same number at the same place of each turn)</source>
-      <translation type="finished">螺旋：涂抹沿茧缠绕成线圈的拉伸 — 程序会找到它的圈数，并按圈数放置环（每圈同位置的数量相同）</translation>
+      <translation type="finished">螺旋：涂抹沿茧壳缠绕成线圈的拉伸 — 程序会找到它的圈数，并按圈数放置环（每圈同位置的数量相同）</translation>
     </message>
   </context>
   <context>
@@ -20159,7 +20159,7 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>A line across a cocoon: a ring of it lies in the line's plane</source>
-      <translation type="finished">穿过茧的一条线：一个环在这条线的平面上</translation>
+      <translation type="finished">穿过茧壳的一条线：一个环在这条线的平面上</translation>
     </message>
   </context>
   <context>
@@ -20173,21 +20173,21 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>A disc across a cocoon: a ring lies on it</source>
-      <translation type="finished">穿过茧的圆盘：一个环在上面</translation>
+      <translation type="finished">穿过茧壳的圆盘：一个环在上面</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Density: more (or fewer) rings on a cocoon where you paint it with its brush. Select a cocoon (or its lock), add it, set the density, paint along the cocoon.</source>
-      <translation type="finished">密度：在你用画笔涂刷茧的地方，可以有更多（或更少）的环。选择一个茧（或它的锁），添加它，设置密度，然后沿茧绘制。</translation>
+      <translation type="finished">密度：在你用画笔涂刷茧壳的地方，可以有更多（或更少）的环。选择一个茧壳（或它的锁），添加它，设置密度，然后沿茧壳绘制。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Add density to %1 cocoons</source>
-      <translation type="finished">给 %1 个茧增加密度</translation>
+      <translation type="finished">给 %1 个茧壳增加密度</translation>
     </message>
   </context>
   <context>
@@ -20208,14 +20208,14 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>Select a cocoon (or its lock), then add</source>
-      <translation type="finished">选择一个茧（或它的锁），然后添加</translation>
+      <translation type="finished">选择一个茧壳（或它的锁），然后添加</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>%1 — now paint along the cocoon where it works (Ctrl — erase, Shift — smooth)</source>
-      <translation type="finished">%1 — 现在沿着茧涂刷它（Ctrl — 擦除，Shift — 平滑）</translation>
+      <translation type="finished">%1 — 现在沿着茧壳涂刷它（Ctrl — 擦除，Shift — 平滑）</translation>
     </message>
   </context>
   <context>
@@ -20229,21 +20229,21 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>The painted mask is shown along the cocoon: dark — weak, yellow — full. Ctrl+Shift — Even spacing (cyan, beside it): the rings there equally apart; Ctrl+Shift+Alt — erase it.</source>
-      <translation type="finished">沿着茧显示已绘制的遮罩：深色 — 弱，黄色 — 满。Ctrl+Shift — 均匀间距（青色，在旁边）：那里环均匀分开；Ctrl+Shift+Alt — 擦除它。</translation>
+      <translation type="finished">沿着茧壳显示已绘制的遮罩：深色 — 弱，黄色 — 满。Ctrl+Shift — 均匀间距（青色，在旁边）：那里环均匀分开；Ctrl+Shift+Alt — 擦除它。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Spiral: select a cocoon (or its lock), add it and paint the stretch that winds into a coil. The program takes the coil's axis and turns from the cocoon as it is now — also a hand-shaped, uneven one — and puts the loops on them by turns: the same number at the same place of every turn. A stretch that winds less than a turn and a quarter is not taken for a spiral.</source>
-      <translation type="finished">螺旋：选择一个茧（或它的锁），添加它，然后绘制缠绕成线圈的拉伸部分。程序会获取线圈的轴并从当前茧的位置旋转——也是手形的、不均匀的——然后依次将环放到上面：每个圈的同一个位置放相同数量的环。缠绕不足一圈四分之一的拉伸部分不算作螺旋。</translation>
+      <translation type="finished">螺旋：选择一个茧壳（或它的锁），添加它，然后绘制缠绕成线圈的拉伸部分。程序会获取线圈的轴并从当前茧壳的位置旋转——也是手形的、不均匀的——然后依次将环放到上面：每个圈的同一个位置放相同数量的环。缠绕不足一圈四分之一的拉伸部分不算作螺旋。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Add Spiral to %1 cocoons</source>
-      <translation type="finished">在 %1 个茧上添加螺旋</translation>
+      <translation type="finished">在 %1 个茧壳上添加螺旋</translation>
     </message>
   </context>
   <context>
@@ -20264,7 +20264,7 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>%1 — now paint the coiled stretch of the cocoon (Ctrl — erase, Shift — smooth)</source>
-      <translation type="finished">%1 — 现在绘制茧的卷曲拉伸部分（Ctrl — 擦除，Shift — 平滑）</translation>
+      <translation type="finished">%1 — 现在绘制茧壳的卷曲拉伸部分（Ctrl — 擦除，Shift — 平滑）</translation>
     </message>
   </context>
   <context>
@@ -20278,21 +20278,21 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>The painted mask is shown along the cocoon in green.</source>
-      <translation type="finished">绘制的蒙版沿着茧显示为绿色。</translation>
+      <translation type="finished">绘制的蒙版沿着茧壳显示为绿色。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Parent influence: a mask painted along a cocoon. Where you paint it, the parent's (and the linked cocoons') influence weakens — the cocoon spaces its own rings there even inside them; inverted (Ctrl) it adds — the cocoon takes their loops further out, beside them too.</source>
-      <translation type="finished">父体影响：沿茧绘制的蒙版。在你绘制的位置，父体（以及关联茧的）影响会减弱——茧会在这些位置自行间隔环；反向（Ctrl）则是增加——茧会将它们的环进一步延伸，也可以放在旁边。</translation>
+      <translation type="finished">父体影响：沿茧壳绘制的蒙版。在你绘制的位置，父体（以及关联茧壳的）影响会减弱——茧壳会在这些位置自行间隔环；反向（Ctrl）则是增加——茧壳会将它们的环进一步延伸，也可以放在旁边。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Add Parent influence to %1 cocoons</source>
-      <translation type="finished">在 %1 个茧上添加父体影响</translation>
+      <translation type="finished">在 %1 个茧壳上添加父体影响</translation>
     </message>
   </context>
   <context>
@@ -20313,7 +20313,7 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>%1 — paint along the cocoon: LMB weakens the parent's influence, Ctrl adds it, Ctrl+Alt — erase, Shift — smooth</source>
-      <translation type="finished">%1 — 沿着茧上色：左键减弱父对象影响，Ctrl 增加影响，Ctrl+Alt — 擦除，Shift — 平滑</translation>
+      <translation type="finished">%1 — 沿着茧壳上色：左键减弱父对象影响，Ctrl 增加影响，Ctrl+Alt — 擦除，Shift — 平滑</translation>
     </message>
   </context>
   <context>
@@ -20327,28 +20327,28 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>The painted mask is shown along the cocoon: red — weakened, green — added.</source>
-      <translation type="finished">涂抹的遮罩会显示在茧上：红色 — 减弱，绿色 — 增加。</translation>
+      <translation type="finished">涂抹的遮罩会显示在茧壳上：红色 — 减弱，绿色 — 增加。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Select the cocoon, then drag a line across it: a ring of the cocoon lies in the line's plane there (shown as that ring); it follows the cocoon. Within its influence radius it rules over the loops the cocoon takes from its parent / a linked cocoon. A click on a guide makes it active.</source>
-      <translation type="finished">选择茧，然后拖动一条线穿过它：茧的一圈会位于该线所在的平面（显示为那一圈）；它会跟随茧移动。在其影响半径内，它控制茧从父对象/已链接茧获取的环数。点击引导线可以使其激活。</translation>
+      <translation type="finished">选择茧壳，然后拖动一条线穿过它：茧壳的一圈会位于该线所在的平面（显示为那一圈）；它会跟随茧壳移动。在其影响半径内，它控制茧壳从父对象/已链接茧壳获取的环数。点击引导线可以使其激活。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>A cocoon selected: click on it (or press Create) — a disc across it, its ring lies on the disc. Nothing selected: click (at that height) or Create — a level disc in the scene through all the cocoons, a ring of each cocoon it crosses lies on it (general alignment). Move (E), rotate (R), transform (T) it, shape it with the Brush.</source>
-      <translation type="finished">选择茧：点击它（或按创建） — 一个圆盘横穿茧，其环位于圆盘上。未选择任何物体：点击（在该高度）或创建 — 在场景中穿过所有茧的一个水平圆盘，每个茧的环位于其上（整体对齐）。可以移动（E）、旋转（R）、变换（T），用画笔塑形。</translation>
+      <translation type="finished">选择茧壳：点击它（或按创建） — 一个圆盘横穿茧壳，其环位于圆盘上。未选择任何物体：点击（在该高度）或创建 — 在场景中穿过所有茧壳的一个水平圆盘，每个茧壳的环位于其上（整体对齐）。可以移动（E）、旋转（R）、变换（T），用画笔塑形。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>＋ Create on %1 cocoons</source>
-      <translation type="finished">＋ 在 %1 个茧上创建</translation>
+      <translation type="finished">＋ 在 %1 个茧壳上创建</translation>
     </message>
   </context>
   <context>
@@ -20362,7 +20362,7 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>A NURBS disc across the middle of the selected cocoon (or the cocoon of the selected lock). Nothing selected — a level disc in the scene through all the cocoons (a ring of each it crosses lies on it)</source>
-      <translation type="finished">在所选茧（或所选锁的茧）中间放一个 NURBS 圆盘。没有选中任何东西——场景中放一个水平圆盘，穿过所有茧（它穿过的每个茧上都会有一个环）。</translation>
+      <translation type="finished">在所选茧壳（或所选锁的茧壳）中间放一个 NURBS 圆盘。没有选中任何东西——场景中放一个水平圆盘，穿过所有茧壳（它穿过的每个茧壳上都会有一个环）。</translation>
     </message>
   </context>
   <context>
@@ -20376,7 +20376,7 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>An older Density modifier on a group — it does nothing now (Density works on a cocoon: add it with the Shell modifiers tool).</source>
-      <translation type="finished">一个旧的组密度修改器——现在不起作用（密度在茧上生效：用外壳修改器工具添加它）。</translation>
+      <translation type="finished">一个旧的组密度修改器——现在不起作用（密度在茧壳上生效：用外壳修改器工具添加它）。</translation>
     </message>
   </context>
   <context>
@@ -20390,14 +20390,14 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>Where its mask is painted on %1 the cocoon is taken for a coil: its loops go by turns. Hide it (eye) to switch it off.</source>
-      <translation type="finished">在 %1 上蒙版绘制的地方，该茧会被作为卷取：它的循环会轮流变化。隐藏它（眼睛图标）来关闭。</translation>
+      <translation type="finished">在 %1 上蒙版绘制的地方，该茧壳会被作为卷取：它的循环会轮流变化。隐藏它（眼睛图标）来关闭。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>A Spiral modifier on no cocoon — it does nothing.</source>
-      <translation type="finished">没有茧的螺旋修改器——不会生效。</translation>
+      <translation type="finished">没有茧壳的螺旋修改器——不会生效。</translation>
     </message>
   </context>
   <context>
@@ -20411,14 +20411,14 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>Where its mask is painted, the influence of the cocoons %1 takes its loops from is weakened (red) or added (green). Hide it (eye) to switch it off.</source>
-      <translation type="finished">在蒙版绘制的地方，茧 %1 的环影响被削弱（红色）或增加（绿色）。隐藏它（眼睛图标）来关闭。</translation>
+      <translation type="finished">在蒙版绘制的地方，茧壳 %1 的环影响被削弱（红色）或增加（绿色）。隐藏它（眼睛图标）来关闭。</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>A Parent influence modifier on no cocoon — it does nothing.</source>
-      <translation type="finished">没有茧的父级影响修改器——不会生效。</translation>
+      <translation type="finished">没有茧壳的父级影响修改器——不会生效。</translation>
     </message>
   </context>
   <context>
@@ -20866,7 +20866,7 @@ With density modifiers selected only their locks are painted</source>
     <name>QObject</name>
     <message>
       <source>Global</source>
-      <translation type="finished">全球</translation>
+      <translation type="finished">全局</translation>
     </message>
   </context>
   <context>
@@ -21525,7 +21525,7 @@ Click — into the chosen map · drag onto a map</source>
     <name>QObject</name>
     <message>
       <source>Click a lock that forks: each of its branches goes into a group of its own (the shared trunk stays), so each can get a cocoon with its own loops</source>
-      <translation type="finished">点击一个分叉的锁：它的每个分支进入自己的组（共享的主干保持不变），这样每个分支都可以得到一个带自己循环的茧</translation>
+      <translation type="finished">点击一个分叉的锁：它的每个分支进入自己的组（共享的主干保持不变），这样每个分支都可以得到一个带自己循环的茧壳</translation>
     </message>
   </context>
   <context>
@@ -21553,7 +21553,7 @@ Click — into the chosen map · drag onto a map</source>
     <name>QObject</name>
     <message>
       <source>Click a curve or a wall of a lock that forks into branches. The branch most strands go to stays in the lock's group; every other branch — the curves only its strands run along and the walls between them — goes into a group of its own right after it (Name_a, Name_b…). The trunk the branches share stays. A cocoon made of the whole lock keeps only its main branch; make a cocoon of each new group: its loops then go round that branch too. One step to undo.</source>
-      <translation type="finished">点击一条曲线或锁里的墙，它分叉成分支。大部分线条去的分支会留在锁的组里；其他分支——只包含它线条经过的曲线和它们之间的墙——会紧跟其后成为自己的组（Name_a, Name_b…）。分支共享的主干会保留。整个锁做成的茧只保留它的主分支；给每个新组做茧：它们的循环也会围绕该分支。一步撤销。  </translation>
+      <translation type="finished">点击一条曲线或锁里的墙，它分叉成分支。大部分线条去的分支会留在锁的组里；其他分支——只包含它线条经过的曲线和它们之间的墙——会紧跟其后成为自己的组（Name_a, Name_b…）。分支共享的主干会保留。整个锁做成的茧壳只保留它的主分支；给每个新组做茧壳：它们的循环也会围绕该分支。一步撤销。  </translation>
     </message>
   </context>
   <context>
@@ -21861,14 +21861,14 @@ Click — into the chosen map · drag onto a map</source>
     <name>QObject</name>
     <message>
       <source>◍ Create a cocoon</source>
-      <translation type="finished">◍ 创建茧</translation>
+      <translation type="finished">◍ 创建茧壳</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Also make a live cocoon of the lock from the curves made</source>
-      <translation type="finished">也从所画的曲线创建锁的活茧</translation>
+      <translation type="finished">也从所画的曲线创建锁的活茧壳</translation>
     </message>
   </context>
   <context>
@@ -22168,7 +22168,7 @@ Roles (the table): Hair; Over the hair — brows, lashes, the eyes: seen through
 Export writes the maps, hh_toon.json, the shading core and the import scripts for Unreal, the website (three.js) and Unity into a folder — its README.md says how.
 
 The light follows the camera.</source>
-      <translation type="finished">着色器模式使用 HairHarpy Toon 绘制模型——这是一个适用于 Unreal、网站和 Unity 的卡通着色器，所以所画的内容在最终效果中会如你所见。每种材质包含所有参数；其实例会使用该材质，只改变其中部分参数（用粗体显示，↺ 表示回到材质默认）。一个物体的 UV 集会使用一个实例——如果在同一纹理上有两个物体（比如脸和眼睛），可以分别使用两个实例。未分配的部分会使用默认值（★）。贴图来自 Paint 房间中每个 UV 集的图层——基础颜色、阴影颜色、阴影蒙版、高光蒙版、边缘蒙版、发光。未绘制的贴图不需要：对应模块将使用其基础值（从基础颜色生成的阴影，蒙版覆盖全局）。法线贴图是 Paint 房间的法线（绘制的凹凸，通过蒙版烘焙的）；头发的带状图沿着流动图或 UV 流向排列。角色表（表格）：头发； 覆盖在头发上的——眉毛、睫毛、眼睛：通过头发看过去，从侧面和背面由头部定位器逐渐消失（绘制覆盖头发的地图，标明位置和数量）。头部定位器还会把脸部变成 SDF。导出会把各种地图、hh_toon.json、阴影核心以及用于 Unreal、网站（three.js）和 Unity 的导入脚本写入一个文件夹——它的 README.md 上有说明。光源会跟随相机。</translation>
+      <translation type="finished">着色器模式使用 HairHarpy Toon 绘制模型——这是一个适用于 Unreal、网站和 Unity 的卡通着色器，所以所画的内容在最终效果中会如你所见。每种材质包含所有参数；其实例会使用该材质，只改变其中部分参数（用粗体显示，↺ 表示回到材质默认）。一个物体的 UV 集会使用一个实例——如果在同一纹理上有两个物体（比如脸和眼睛），可以分别使用两个实例。未分配的部分会使用默认值（★）。贴图来自 Paint 工作室中每个 UV 集的图层——基础颜色、阴影颜色、阴影蒙版、高光蒙版、边缘蒙版、发光。未绘制的贴图不需要：对应模块将使用其基础值（从基础颜色生成的阴影，蒙版覆盖全局）。法线贴图是 Paint 工作室的法线（绘制的凹凸，通过蒙版烘焙的）；头发的带状图沿着流动图或 UV 流向排列。角色表（表格）：头发； 覆盖在头发上的——眉毛、睫毛、眼睛：通过头发看过去，从侧面和背面由头部定位器逐渐消失（绘制覆盖头发的地图，标明位置和数量）。头部定位器还会把脸部变成 SDF。导出会把各种地图、hh_toon.json、阴影核心以及用于 Unreal、网站（three.js）和 Unity 的导入脚本写入一个文件夹——它的 README.md 上有说明。光源会跟随相机。</translation>
     </message>
   </context>
   <context>
@@ -22581,7 +22581,7 @@ The light follows the camera.</source>
     <name>QObject</name>
     <message>
       <source>&lt;b&gt;The hotkeys switched to the UV&lt;/b&gt; (the Topology room's selection, view and gizmo keys stay: Ctrl+A / D / I, F, H, B, E / R / T, Shift+S)&lt;br&gt;&lt;b&gt;Seams&lt;/b&gt; — C seam (polygons: cut off into a shell of their own) · Shift+C off · Alt+C Auto (the closed shells) · W sew · Shift+W snap together&lt;br&gt;&lt;b&gt;Unfold&lt;/b&gt; — U the selected · Shift+U all · Alt+U symmetric (mirror pairs too) · O Optimize&lt;br&gt;&lt;b&gt;Face&lt;/b&gt; — L lips / lids open · Shift+L shut · Alt+L off&lt;br&gt;&lt;b&gt;Shape&lt;/b&gt; — J grid · N line · I by edge · Shift+I upright · M / Shift+M mirror in U / V · [ / ] turn ±90° · K / Shift+K stack / unstack&lt;br&gt;&lt;b&gt;Move&lt;/b&gt; — arrows a texel (Shift: 10) · Alt+arrows align · Alt+Shift+arrows space out&lt;br&gt;&lt;b&gt;Symmetry&lt;/b&gt; — Shift+S on / off · Shift+Y Symmetrize · Alt+Y the axis from the selection&lt;br&gt;&lt;b&gt;Density&lt;/b&gt; — Alt+D take · Shift+D give to the selected&lt;br&gt;&lt;b&gt;Pack&lt;/b&gt; — Shift+B all · Alt+B the selected · Alt+H lock · G / Shift+G group / ungroup&lt;br&gt;&lt;b&gt;Pins&lt;/b&gt; — Alt+V / Alt+T the edges straightened up / across (kept straight, not held) · Alt+Shift+C the pins off&lt;br&gt;&lt;b&gt;Brushes&lt;/b&gt; — Alt+R Relax (Shift: the border too) · Alt+P Pin (Ctrl: unpin) · [ ] size · Shift+[ ] strength · Esc off&lt;br&gt;&lt;b&gt;View&lt;/b&gt; — V in turn: plain → stretch by area → by angles → the problems&lt;br&gt;With the UV Editor open, the shell under the pointer in 3D shows unfolded in it</source>
-      <translation type="finished">&lt;b&gt;快捷键切换到 UV&lt;/b&gt;（拓扑房间的选择、视图和小工具键保持不变：Ctrl+A / D / I, F, H, B, E / R / T, Shift+S）&lt;br&gt;&lt;b&gt;缝线&lt;/b&gt; — C 缝（多边形：切成独立的壳）· Shift+C 关闭 · Alt+C 自动（闭合的壳）· W 缝合 · Shift+W 对齐&lt;br&gt;&lt;b&gt;展开&lt;/b&gt; — U 展开选中 · Shift+U 展开全部 · Alt+U 对称（镜像对也展开）· O 优化&lt;br&gt;&lt;b&gt;面&lt;/b&gt; — L 嘴唇/眼睑打开 · Shift+L 关闭 · Alt+L 关闭&lt;br&gt;&lt;b&gt;形状&lt;/b&gt; — J 网格 · N 线 · I 按边 · Shift+I 竖直 · M / Shift+M 在 U / V 镜像 · [ / ] 旋转 ±90° · K / Shift+K 堆叠 / 取消堆叠&lt;br&gt;&lt;b&gt;移动&lt;/b&gt; — 箭头 移动一个像素 (Shift: 10) · Alt+箭头 对齐 · Alt+Shift+箭头 间距&lt;br&gt;&lt;b&gt;对称&lt;/b&gt; — Shift+S 开 / 关 · Shift+Y 对称化 · Alt+Y 从选区生成轴&lt;br&gt;&lt;b&gt;密度&lt;/b&gt; — Alt+D 获取 · Shift+D 给选中的&lt;br&gt;&lt;b&gt;排列&lt;/b&gt; — Shift+B 全部 · Alt+B 选中的 · Alt+H 锁定 · G / Shift+G 分组 / 取消分组&lt;br&gt;&lt;b&gt;固定点&lt;/b&gt; — Alt+V / Alt+T 将边拉直 / 横跨</translation>
+      <translation type="finished">&lt;b&gt;快捷键切换到 UV&lt;/b&gt;（拓扑工作室的选择、视图和小工具键保持不变：Ctrl+A / D / I, F, H, B, E / R / T, Shift+S）&lt;br&gt;&lt;b&gt;缝线&lt;/b&gt; — C 缝（多边形：切成独立的壳）· Shift+C 关闭 · Alt+C 自动（闭合的壳）· W 缝合 · Shift+W 对齐&lt;br&gt;&lt;b&gt;展开&lt;/b&gt; — U 展开选中 · Shift+U 展开全部 · Alt+U 对称（镜像对也展开）· O 优化&lt;br&gt;&lt;b&gt;面&lt;/b&gt; — L 嘴唇/眼睑打开 · Shift+L 关闭 · Alt+L 关闭&lt;br&gt;&lt;b&gt;形状&lt;/b&gt; — J 网格 · N 线 · I 按边 · Shift+I 竖直 · M / Shift+M 在 U / V 镜像 · [ / ] 旋转 ±90° · K / Shift+K 堆叠 / 取消堆叠&lt;br&gt;&lt;b&gt;移动&lt;/b&gt; — 箭头 移动一个像素 (Shift: 10) · Alt+箭头 对齐 · Alt+Shift+箭头 间距&lt;br&gt;&lt;b&gt;对称&lt;/b&gt; — Shift+S 开 / 关 · Shift+Y 对称化 · Alt+Y 从选区生成轴&lt;br&gt;&lt;b&gt;密度&lt;/b&gt; — Alt+D 获取 · Shift+D 给选中的&lt;br&gt;&lt;b&gt;排列&lt;/b&gt; — Shift+B 全部 · Alt+B 选中的 · Alt+H 锁定 · G / Shift+G 分组 / 取消分组&lt;br&gt;&lt;b&gt;固定点&lt;/b&gt; — Alt+V / Alt+T 将边拉直 / 横跨</translation>
     </message>
   </context>
   <context>
@@ -22707,14 +22707,14 @@ The light follows the camera.</source>
     <name>QObject</name>
     <message>
       <source>Solo set</source>
-      <translation type="finished">单独显示集合</translation>
+      <translation type="finished">隔离显示集合</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Solo set (on by default): only the polygons of the UV Set worked in shown in the UV Editor. Off — the rest shown darkened. Pack and the checks work on the set's polygons either way</source>
-      <translation type="finished">单独显示集合（默认开启）：只显示已操作 UV 集合的多边形。在关闭状态下 — 其余多边形显示为暗色。无论如何，打包和勾选操作都作用于集合的多边形</translation>
+      <translation type="finished">隔离显示集合（默认开启）：只显示已操作 UV 集合的多边形。在关闭状态下 — 其余多边形显示为暗色。无论如何，打包和勾选操作都作用于集合的多边形</translation>
     </message>
   </context>
   <context>
@@ -26529,7 +26529,7 @@ Shift — flat on the plane the rim lies nearest, the grid evened out</source>
     <name>QObject</name>
     <message>
       <source>Every selected mesh made manifold, as the Hair room's conversion leaves it: an edge of three polygons or more split into pairs that carry on into each other, a vertex where parts only touch split, doubled polygons out — nothing else changes</source>
-      <translation type="finished">每个选择的网格都被制作成流形，就像Hair房间的转换那样：三个或更多边的多边形边分成成对并相互延续，顶点仅在部分接触的地方分开，重复的多边形移出——其他不变</translation>
+      <translation type="finished">每个选择的网格都被制作成流形，就像Hair工作室的转换那样：三个或更多边的多边形边分成成对并相互延续，顶点仅在部分接触的地方分开，重复的多边形移出——其他不变</translation>
     </message>
   </context>
   <context>
@@ -28034,7 +28034,7 @@ Shift — flat on the plane the rim lies nearest, the grid evened out</source>
     <name>QObject</name>
     <message>
       <source>See through this mesh (the Topology room) — up to 90%, so it never disappears; with its wireframe on — all the way: only the wire stays</source>
-      <translation type="finished">透过这个网格看（拓扑房间）——最多 90%，这样它不会完全消失；显示线框时 — 完全可见：只有线框还在</translation>
+      <translation type="finished">透过这个网格看（拓扑工作室）——最多 90%，这样它不会完全消失；显示线框时 — 完全可见：只有线框还在</translation>
     </message>
   </context>
   <context>
@@ -28161,7 +28161,7 @@ Shift — flat on the plane the rim lies nearest, the grid evened out</source>
     <name>QObject</name>
     <message>
       <source>Make the mesh manifold, as the Hair room's conversion now leaves it: an edge of three polygons or more split into pairs that carry on into each other, a vertex where parts only touch split, doubled polygons out — nothing else changes. All the selected meshes</source>
-      <translation type="finished">使网格成为流形，就像 Hair 房间的转换剩下的那样：被三角或更多多边形共享的边分为相互延续的成对，部分只接触的顶点被拆分，重复的多边形删除——其他都不变。所有选中的网格</translation>
+      <translation type="finished">使网格成为流形，就像 Hair 工作室的转换剩下的那样：被三角或更多多边形共享的边分为相互延续的成对，部分只接触的顶点被拆分，重复的多边形删除——其他都不变。所有选中的网格</translation>
     </message>
   </context>
   <context>
@@ -28380,7 +28380,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>What this window shows (the Paint room): the scene as it is, or a visibility set — a part alone, to paint it with nothing in the way; its camera with the main view's. The sets are made in the camera menu (Tab)</source>
-      <translation type="finished">这个窗口显示的内容（绘画房间）：场景本身，或可见性集合——单独部分，以便绘画时不受干扰；它的摄像机跟随主视图。集合在摄像机菜单（Tab）中创建</translation>
+      <translation type="finished">这个窗口显示的内容（绘画工作室）：场景本身，或可见性集合——单独部分，以便绘画时不受干扰；它的摄像机跟随主视图。集合在摄像机菜单（Tab）中创建</translation>
     </message>
   </context>
   <context>
@@ -28611,7 +28611,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>No visibility sets yet: hide what is in the way in the Paint room (its lists' eyes, H over the model), then ＋ Set under the Visibility sets list.</source>
-      <translation type="finished">尚无可见性集：隐藏 Paint 房间中挡住的内容（其列表的眼睛，模型上的 H），然后在可见性集列表下＋设置。</translation>
+      <translation type="finished">尚无可见性集：隐藏 Paint 工作室中挡住的内容（其列表的眼睛，模型上的 H），然后在可见性集列表下＋设置。</translation>
     </message>
   </context>
   <context>
@@ -29059,21 +29059,21 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>Bangs created — move the parting line, the lower connector and the crown curves; attach lock roots to the lower connector</source>
-      <translation type="finished">刘海已创建 — 移动分发线、下连接器和发冠曲线；将锁根附着到下连接器</translation>
+      <translation type="finished">刘海已创建 — 移动分发线、下连接器和冠部曲线；将锁根附着到下连接器</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Crown created — move the parting line, the lower connector and the crown curves; attach lock roots to the lower connector</source>
-      <translation type="finished">发冠已创建 — 移动分发线、下连接器和发冠曲线；将锁根附着到下连接器</translation>
+      <translation type="finished">冠部已创建 — 移动分发线、下连接器和冠部曲线；将锁根附着到下连接器</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>!The crown has no lower connector</source>
-      <translation type="finished">!发冠没有下连接器</translation>
+      <translation type="finished">!冠部没有下连接器</translation>
     </message>
   </context>
   <context>
@@ -29087,7 +29087,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>Crown continuation</source>
-      <translation type="finished">发冠延续</translation>
+      <translation type="finished">冠部延续</translation>
     </message>
   </context>
   <context>
@@ -29101,7 +29101,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>Crown continuation: %1 curves, %2 walls from the lower connector — cut them into locks with the Scissors (NURBS surface)</source>
-      <translation type="finished">发冠延续: %1 条曲线，%2 面来自下连接器 — 用剪刀切成锁（NURBS 曲面）</translation>
+      <translation type="finished">冠部延续: %1 条曲线，%2 面来自下连接器 — 用剪刀切成锁（NURBS 曲面）</translation>
     </message>
   </context>
   <context>
@@ -29318,7 +29318,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>◒ %1: %2 curve ends are one tip of the lock now — the cocoon takes them as one, Convert closes them with one polygon</source>
-      <translation type="finished">◒ %1：%2 曲线端点现在是锁的一个尖端——蚕茧把它们当作一个，转换会用一个多边形闭合它们</translation>
+      <translation type="finished">◒ %1：%2 曲线端点现在是锁的一个尖端——蚕茧壳把它们当作一个，转换会用一个多边形闭合它们</translation>
     </message>
   </context>
   <context>
@@ -29381,28 +29381,28 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>%1: %2 branch%3 split off — %4 (%5 curves, %6 walls). Make a cocoon of each (◍): its loops go round that branch</source>
-      <translation type="finished">%1：%2 个分支从 %3 分出 — %4（%5 条曲线，%6 面墙）。给每个分支做一个茧（◍）：它的环绕着那个分支</translation>
+      <translation type="finished">%1：%2 个分支从 %3 分出 — %4（%5 条曲线，%6 面墙）。给每个分支做一个茧壳（◍）：它的环绕着那个分支</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>◍ Select a lock — its group, its curves or its walls — then press Cocoon</source>
-      <translation type="finished">◍ 选择一个锁 — 它的组，它的曲线或它的墙 — 然后按“茧”</translation>
+      <translation type="finished">◍ 选择一个锁 — 它的组，它的曲线或它的墙 — 然后按“茧壳”</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>◍ The lock needs at least two strands (paths root → tip) for a cocoon</source>
-      <translation type="finished">◍ 茧需要至少两条线（路径 从根 → 尖端）</translation>
+      <translation type="finished">◍ 茧壳需要至少两条线（路径 从根 → 尖端）</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>◍ These strands never run side by side — no shape for a cocoon</source>
-      <translation type="finished">◍ 这些线绝不并行 — 没有茧的形状</translation>
+      <translation type="finished">◍ 这些线绝不并行 — 没有茧壳的形状</translation>
     </message>
   </context>
   <context>
@@ -30298,7 +30298,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>Cocoon: select a lock (its group, its curves or its walls) and press — a see-through cocoon round it. It follows the lock's shape when you edit it; branches added to the lock later stay out of it</source>
-      <translation type="finished">茧：选择一个锁（它的组、它的曲线或它的墙）并按下 — 它周围会出现一个透明茧。在编辑时它会跟随锁的形状；之后添加到锁的分支不会被包含在内</translation>
+      <translation type="finished">茧壳：选择一个锁（它的组、它的曲线或它的墙）并按下 — 它周围会出现一个透明茧壳。在编辑时它会跟随锁的形状；之后添加到锁的分支不会被包含在内</translation>
     </message>
   </context>
   <context>
@@ -31089,35 +31089,35 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>Solo: only the selected object</source>
-      <translation type="finished">单独显示：只显示所选对象</translation>
+      <translation type="finished">隔离显示：只显示所选对象</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Solo: the selected object's folder</source>
-      <translation type="finished">单独显示：所选对象的文件夹</translation>
+      <translation type="finished">隔离显示：所选对象的文件夹</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Solo: the object and its high-poly</source>
-      <translation type="finished">单独显示：对象及其高多边形</translation>
+      <translation type="finished">隔离显示：对象及其高多边形</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Solo off — everything is shown</source>
-      <translation type="finished">取消单独显示 — 显示全部</translation>
+      <translation type="finished">取消隔离显示 — 显示全部</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Solo: select something in a group — only that group will be shown</source>
-      <translation type="finished">单独显示：在组中选择内容 — 只显示该组</translation>
+      <translation type="finished">隔离显示：在组中选择内容 — 只显示该组</translation>
     </message>
   </context>
   <context>
@@ -32013,7 +32013,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>The cocoon…</source>
-      <translation type="finished">茧......</translation>
+      <translation type="finished">茧壳......</translation>
     </message>
   </context>
   <context>
@@ -32062,7 +32062,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>%1 has no UVs — it can't be painted. Unfold it in the Topology room (UV Editor), or import it with UVs on</source>
-      <translation type="finished">%1 没有 UV——无法绘制。在拓扑房间（UV 编辑器）中展开它，或在 UV 开启的情况下导入</translation>
+      <translation type="finished">%1 没有 UV——无法绘制。在拓扑工作室（UV 编辑器）中展开它，或在 UV 开启的情况下导入</translation>
     </message>
   </context>
   <context>
@@ -32076,7 +32076,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>NoPainted: %1 object%2 left out of the Paint room</source>
-      <translation type="finished">NoPainted：%1 个对象%2被遗漏在“绘画”房间之外</translation>
+      <translation type="finished">NoPainted：%1 个对象%2被遗漏在“绘画”工作室之外</translation>
     </message>
   </context>
   <context>
@@ -32328,7 +32328,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source> · Solo: %1</source>
-      <translation type="finished">· 单人：%1</translation>
+      <translation type="finished">· 隔离：%1</translation>
     </message>
   </context>
   <context>
@@ -32979,7 +32979,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>Shell modifiers go on a cocoon: select a cocoon (or its lock) — no cocoon yet? Make one with ◍ Cocoon</source>
-      <translation type="finished">壳体修改器放在茧上：选择一个茧（或它的锁）——还没有茧？用 ◍ 茧 创建一个</translation>
+      <translation type="finished">壳体修改器放在茧壳上：选择一个茧壳（或它的锁）——还没有茧壳？用 ◍ 茧壳 创建一个</translation>
     </message>
   </context>
   <context>
@@ -33042,7 +33042,7 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>. Where %1 take%2 the loops of a parent / linked cocoon, theirs rule there</source>
-      <translation type="finished">.其中 %1 取 %2 父圈/连接茧的环，则其环由其主宰</translation>
+      <translation type="finished">.其中 %1 取 %2 父圈/连接茧壳的环，则其环由其主宰</translation>
     </message>
   </context>
   <context>
@@ -33350,21 +33350,21 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>Topology room</source>
-      <translation type="finished">拓扑房间</translation>
+      <translation type="finished">拓扑工作室</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Paint room</source>
-      <translation type="finished">绘画房间</translation>
+      <translation type="finished">绘画工作室</translation>
     </message>
   </context>
   <context>
     <name>QObject</name>
     <message>
       <source>Hair room</source>
-      <translation type="finished">头发房间</translation>
+      <translation type="finished">头发工作室</translation>
     </message>
   </context>
   <context>
@@ -38180,7 +38180,91 @@ Scale %3</source>
     <name>QObject</name>
     <message>
       <source>The interface language. A change restarts the program (⟳ Reload: the project stays as it is)</source>
-      <translation type="finished">界面语言。更改后程序将重启（⟳ 重新加载：工程保持原样）</translation>
+      <translation type="finished">界面语言。更改会重启程序（⟳ 重新加载：项目保持原样）</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>🔗 Bridge ▾</source>
+      <translation type="finished">🔗 桥接 ▾</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>⇪ Send</source>
+      <translation type="finished">⇪ 发送</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>⚙ Interface ▾</source>
+      <translation type="finished">⚙ 界面 ▾</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>🌐 World</source>
+      <translation type="finished">🌐 世界</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>🎥 Camera ▾</source>
+      <translation type="finished">🎥 相机 ▾</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>🖼 Reference ▾</source>
+      <translation type="finished">🖼 参考 ▾</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>◎ Solo</source>
+      <translation type="finished">◎ 隔离显示</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>⧉ Lock select</source>
+      <translation type="finished">⧉ 锁定选择</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>⌖ Local</source>
+      <translation type="finished">⌖ 本地</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>Curves</source>
+      <translation type="finished">曲线</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>Cocoons</source>
+      <translation type="finished">茧壳</translation>
+    </message>
+  </context>
+  <context>
+    <name>QObject</name>
+    <message>
+      <source>Snapping · Symmetry</source>
+      <translation type="finished">吸附 · 对称</translation>
     </message>
   </context>
 </TS>

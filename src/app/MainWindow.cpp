@@ -404,15 +404,15 @@ QWidget* MainWindow::buildTopBar() {
   auto* as = btn("⏱ Autosave", tr("Autosave settings: interval, number of copies, folder"));
   auto* rl = btn("⟳ Reload", tr("Reload: restart the program and open the same project again (unsaved changes are kept)"));
   auto* ex = btn(tr("Export"), tr("Export: the meshes (the selected ones, or all) as OBJ, FBX, glTF, PLY or STL — the path, format, scale and the normals type in the export window")); ex->setIcon(ui::icon("export")); ex->setIconSize(QSize(18, 18));
-  auto* br = btn("🔗 Bridge ▾", tr("Bridge: send the meshes straight into another program — Maya or Blender (live, over a local port) or a folder another program watches (Unreal, Unity, Godot, ZBrush…)"));
-  auto* sd = btn("⇪ Send", tr("Send the meshes over the bridge set up in 🔗 Bridge"));
-  dispBtn_ = btn("⚙ Interface ▾", tr("Interface: the size of the buttons, text and panels (the display settings moved to the viewport's frame — move the pointer to its top edge)"));
+  auto* br = btn(tr("🔗 Bridge ▾"), tr("Bridge: send the meshes straight into another program — Maya or Blender (live, over a local port) or a folder another program watches (Unreal, Unity, Godot, ZBrush…)"));
+  auto* sd = btn(tr("⇪ Send"), tr("Send the meshes over the bridge set up in 🔗 Bridge"));
+  dispBtn_ = btn(tr("⚙ Interface ▾"), tr("Interface: the size of the buttons, text and panels (the display settings moved to the viewport's frame — move the pointer to its top edge)"));
 #ifdef HM_DEVTOOLS
   // (the session's record — what is done, into a file to analyse; while it runs, annotations — the
   // camera, the project's state, a note and a drawing over the window's picture)
   { auto grabWin = [this] { return windowShot(true); };
     dev_ = new DevSession(this, viewport_, &scene_, grabWin, [this] { return displayName(); });
-    recBtn_ = btn("● Rec", tr("Record this session — the tools and actions used, the window's stalls, the messages — into a folder in Documents\\HairHarpy Sessions. Nothing is sent anywhere: send the folder to the author yourself if you want to help. Again — stop"));
+    recBtn_ = btn(tr("● Rec"), tr("Record this session — the tools and actions used, the window's stalls, the messages — into a folder in Documents\\HairHarpy Sessions. Nothing is sent anywhere: send the folder to the author yourself if you want to help. Again — stop"));
     noteBtn_ = btn("✎ Note", tr("F9: a note in the session's record — the camera, the project's state, your text and a drawing over a picture of the program's window"));
     recBtn_->setCheckable(true); noteBtn_->setVisible(false); recBtn_->setStyleSheet("color:#ff8080;font-weight:600");
     connect(recBtn_, &QPushButton::clicked, this, [this](bool on) { if (on) dev_->start(); else dev_->stop(); });
@@ -571,7 +571,7 @@ QWidget* MainWindow::buildBar2() {
   // the viewport bar
   auto* vp = new QWidget; auto* vh = new QHBoxLayout(vp); vh->setContentsMargins(10, 0, 10, 0); vh->setSpacing(8);
   auto* gl = new QLabel(tr("Gizmo")); gl->setProperty("mut", true); gl->setObjectName("gzLabel"); vh->addWidget(gl);
-  gzSpace_ = btn("🌐 World", tr("Gizmo axes: World / Local (Shift+W)")); vh->addWidget(gzSpace_);
+  gzSpace_ = btn(tr("🌐 World"), tr("Gizmo axes: World / Local (Shift+W)")); vh->addWidget(gzSpace_);
   connect(gzSpace_, &QPushButton::clicked, this, [this] { runAction("gizmoSpace"); });
   { auto* gc = btn("⊙", tr("Local axes: the gizmo (pivot) of the selected meshes to the middle of their geometry")); gc->setObjectName("gzCentre"); gc->setVisible(false); vh->addWidget(gc);
     connect(gc, &QPushButton::clicked, this, [this] { int n = 0; for (int id : viewport_->selection().items) { const Item* it = scene_.item(id); const PolyMesh* B = it ? (it->base ? it->base.get() : it->poly.get()) : nullptr;
@@ -588,11 +588,11 @@ QWidget* MainWindow::buildBar2() {
     });
   }
   vh->addLayout(axes); vh->addWidget(vsep());
-  auto* cam = btn("🎥 Camera ▾", tr("Camera: reset, perspective / orthographic, views, split screen"));
+  auto* cam = btn(tr("🎥 Camera ▾"), tr("Camera: reset, perspective / orthographic, views, split screen"));
   connect(cam, &QPushButton::clicked, this, [this, cam] { if (cameraMenuOpen()) closeCameraMenu(); else openCameraMenu(this, viewport_, cam->mapToGlobal(QPoint(0, cam->height() + 2))); });
-  auto* ref = btn("🖼 Reference ▾", tr("References: a reference board window (like PureRef) and reference planes with images in the views"));
+  auto* ref = btn(tr("🖼 Reference ▾"), tr("References: a reference board window (like PureRef) and reference planes with images in the views"));
   connect(ref, &QPushButton::clicked, this, [this, ref] { if (refMenuOpen()) closeRefMenu(); else openRefMenu(this, viewport_, &scene_, board_, ref->mapToGlobal(QPoint(0, ref->height() + 2))); });
-  soloBtn_ = btn("◎ Solo", tr("Solo: only the group you work in is shown (like Ctrl+Shift+H) — select something in another group and it switches to that one. Ctrl+H / Shift+H / Ctrl+Shift+H switch it off. The Topology room: only the selected object — RMB: its folder, or the object with its high-poly"));
+  soloBtn_ = btn(tr("◎ Solo"), tr("Solo: only the group you work in is shown (like Ctrl+Shift+H) — select something in another group and it switches to that one. Ctrl+H / Shift+H / Ctrl+Shift+H switch it off. The Topology room: only the selected object — RMB: its folder, or the object with its high-poly"));
   soloBtn_->setCheckable(true); soloBtn_->setChecked(viewport_->solo());
   connect(soloBtn_, &QPushButton::clicked, this, [this](bool on) { viewport_->setSolo(on); });
   // (the Topology room, RMB: what Solo shows — the selected object, its folder, the object with its high-poly)
@@ -605,7 +605,7 @@ QWidget* MainWindow::buildBar2() {
       const QString key = k; connect(a, &QAction::triggered, this, [this, key] { viewport_->setSoloTopo(key); }); }
     menu.exec(soloBtn_->mapToGlobal(at)); });
   connect(viewport_, &Viewport::soloChanged, soloBtn_, [this](bool on) { QSignalBlocker b(soloBtn_); soloBtn_->setChecked(on); });
-  lockSelBtn_ = btn("⧉ Lock select", tr("Lock selection mode: a click on a curve, a wall or a profile modifier selects every curve of its lock (the curves joined by walls). Shift — add / remove the whole lock"));
+  lockSelBtn_ = btn(tr("⧉ Lock select"), tr("Lock selection mode: a click on a curve, a wall or a profile modifier selects every curve of its lock (the curves joined by walls). Shift — add / remove the whole lock"));
   lockSelBtn_->setCheckable(true); lockSelBtn_->setChecked(QSettings().value("lockSel").toBool());
   viewport_->lockSel = lockSelBtn_->isChecked();
   connect(lockSelBtn_, &QPushButton::toggled, this, [this](bool on) { viewport_->lockSel = on; QSettings().setValue("lockSel", on); ui::toast(on ? QObject::tr("Lock select: a click selects every curve of the lock") : QObject::tr("Lock select off")); });
@@ -647,7 +647,7 @@ void MainWindow::buildActions() {
   A["gizmoSpace"] = [this] {
     bool local = !viewport_->gizmoLocal(); viewport_->setGizmoLocal(local);
     if (auto* gc = findChild<QPushButton*>("gzCentre")) gc->setVisible(local);
-    gzSpace_->setText(local ? "⌖ Local" : "🌐 World"); ui::toast(local ? tr("Gizmo: Local axes") : tr("Gizmo: World axes"));
+    gzSpace_->setText(local ? tr("⌖ Local") : tr("🌐 World")); ui::toast(local ? tr("Gizmo: Local axes") : tr("Gizmo: World axes"));
   };
   for (int i = 0; i < 3; i++) { QString id = QString("axis") + "XYZ"[i]; A[id] = [this, i] { gzAx_[i]->toggle(); }; }
   A["toolPie"] = [this] { openToolPie(); };
