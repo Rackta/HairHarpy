@@ -18,6 +18,7 @@
 
 class QLabel;
 class QPushButton;
+class QToolButton;
 class QFrame;
 class QVulkanInstance;
 
