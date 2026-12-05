@@ -5,6 +5,7 @@
 // drag on an element moves the selection across the screen; the gizmo on the selection; what is drawn over the active
 // mesh. Snap (the other meshes' surface, their masks) and Symmetry (the mesh's own X = 0) after every move.
 #include <chrono>
+#include "core/Plural.h"
 #include <thread>
 #include <atomic>
 #include "io/ProjectIO.h"
@@ -88,6 +89,7 @@ void Viewport::switchRoom(const QString& name) {
   if (ui::Pie::current()) ui::Pie::closeCurrent();
   if (scut_) cancelSurfCut();
   drag_ = Drag::None; td_ = {}; tgz_ = {}; tgzX_.clear();
+  tt_.chain.clear(); ui::hud(QString());                     // (a tool's hint — PolyPen's "click the next corners" — left behind in the other room, the session of 28.11)
   RoomState& cur = rooms_[room()];
   cur.valid = true; cur.items = scene_->items; cur.anchors = scene_->anchors; cur.roots = scene_->roots;
   cur.hist = history_; cur.idx = histIdx_; cur.sel = sel_; cur.tool = tool_; cur.counters = scene_->fileRaw.value("counters");
@@ -162,6 +164,11 @@ QJsonObject Viewport::roomsJson() const {
     out.insert(name, roomRecord(tmp));
   }
   return out;
+}
+
+void Viewport::eachRoomItem(const std::function<void(Item&)>& fn) {
+  for (auto& [id, it] : scene_->items) fn(it);
+  for (auto& [name, R] : rooms_) if (name != room() && R.valid) for (auto& [id, it] : R.items) fn(it);
 }
 
 // (saving while another room is shown: the Hair room's own items with Meshes as they are now)
@@ -268,7 +275,7 @@ void Viewport::tselClear() { tselX_.clear(); tsel_.f.clear(); tsel_.e.clear(); t
 // Ctrl+I: the selection turned inside out — every component of the mode not picked (the hidden left); Object — the meshes
 QString Viewport::tInvertSel() {
   if (room() != "topo") return {};
-  if (topoMode == "object") { std::vector<int> out; for (int m : topoMeshes()) if (!sel_.hasItem(m)) out.push_back(m); sel_ = {}; sel_.items = out; onSelChange(); ui::hud(tr("Inverted: %1 mesh%2").arg(out.size()).arg(out.size() == 1 ? "" : "es"), 900); return {}; }
+  if (topoMode == "object") { std::vector<int> out; for (int m : topoMeshes()) if (!sel_.hasItem(m)) out.push_back(m); sel_ = {}; sel_.items = out; onSelChange(); ui::hud(tr("Inverted: %1 mesh%2").arg(out.size()).arg(out.size() == 1 ? "" : hm::pl("es")), 900); return {}; }
   const int m = topoMesh(); const Item* it = m >= 0 ? scene_->item(m) : nullptr; if (!it) return "!";
   auto T = topo::ttopo(baseSp(*it)); const std::vector<char> hid = meshmods::hiddenFaces(*it, *baseSp(*it)); const char key = tKey();
   const std::set<int> cur = tsel_.id == m ? (key == 'f' ? tsel_.f : key == 'e' ? tsel_.e : tsel_.v) : std::set<int>{};
@@ -501,7 +508,7 @@ bool Viewport::topoPress(QMouseEvent* e) {
       bool had = tgPick.set.count(gi); if (had) tgPick.set.erase(gi); else tgPick.set.insert(gi);
       tselApply(rg->m, topo::groupFaces(*B, gi), had ? "remove" : "add", 'f', false);
       tgSel = had ? TgSel{} : TgSel{rg->m, gi}; tgHover_ = {}; emit topoState();
-      ui::hud(tr("%1 %2 · %3 polygroup%4").arg(B->groupNames[size_t(gi)], had ? tr("unpicked") : tr("picked")).arg(tgPick.set.size()).arg(tgPick.set.size() == 1 ? "" : "s"), 1000);
+      ui::hud(tr("%1 %2 · %3 polygroup%4").arg(B->groupNames[size_t(gi)], had ? tr("unpicked") : tr("picked")).arg(tgPick.set.size()).arg(tgPick.set.size() == 1 ? "" : hm::pl("s")), 1000);
       return true;
     }
   }
@@ -563,7 +570,7 @@ void Viewport::topoDouble(int m, const TopoPick& r, char key, int a, const std::
     while (!st.empty()) { int f = st.back(); st.pop_back(); L.push_back(f);
       for (int k = T->fo[size_t(f)]; k < T->fo[size_t(f) + 1]; k++) { int e = T->ce[size_t(k)], g = T->ef0[size_t(e)] == f ? T->ef1[size_t(e)] : T->ef0[size_t(e)];
         if (g >= 0 && !seen[size_t(g)] && (hid.empty() || !hid[size_t(g)])) { seen[size_t(g)] = 1; st.push_back(g); } } }
-    tselApply(m, L, "add"); ui::hud(tr("Piece: %1 polygon%2").arg(L.size()).arg(L.size() == 1 ? "" : "s"), 1200);
+    tselApply(m, L, "add"); ui::hud(tr("Piece: %1 polygon%2").arg(L.size()).arg(L.size() == 1 ? "" : hm::pl("s")), 1200);
   } else if (r.e >= 0) {                                        // (an edge / vertex loop: the Loop tool's walk — it stops where its Stop options say: before selected, an n-gon, tris, a seam, a crease)
     auto L = tLoopOf(m, r, QPointF(), false); tselApply(m, L, "add"); ui::hud((key == 'e' ? tr("Edge loop: %1") : tr("Vertex loop: %1")).arg(L.size()), 1200); }
   tsel_.last = key == 'f' ? r.f : key == 'e' ? r.e : r.v;
@@ -833,6 +840,7 @@ void Viewport::topoLive(int m, const std::vector<Vec3>& pos, const std::vector<s
     QJsonObject p = xi->raw.value("p").toObject(); if (p.value("cx").isDouble()) break;
     QJsonArray pv = it->raw.value("pivot").toArray(); Vec3 c = pv.size() == 3 ? Vec3(pv[0].toDouble(), pv[1].toDouble(), pv[2].toDouble()) : it->base->bounds().center();
     p.insert("cx", c.x); p.insert("cy", c.y); p.insert("cz", c.z); xi->raw.insert("p", p); break; }
+  if (it->raw.contains("segEdit")) { std::vector<Vec3> p2 = pos; segEditPin(*it, *it->base, p2); liveApply(m, &p2, uv); return; }   // (a braid's segment: its rim pinned)
   liveApply(m, &pos, uv);
 }
 
@@ -930,6 +938,9 @@ void Viewport::topoGizmoApply(const Affine& M) {
 // ---------- what is drawn ----------
 bool Viewport::topoTwoTone(int id) const { return scene_->item(id) /* (no mesh — none active, the id −1: it was looked up below) */ && room() == "topo" && topoMode != "object" && !tset.keepUv && (id == topoMesh() || (sel_.hasItem(id) && scene_->item(id) && scene_->item(id)->type == ItemType::IMesh && !scene_->item(id)->raw.value("tref").toBool())) && !(uvo.c3d && uv::has(*baseOf(*scene_->item(id)))); }
 double Viewport::topoOpacity(int id) const {   // (the selected meshes' opacity — and each mesh's own, its Display: Transparency)
+  // (the Hair room: the mesh's own Transparency too — 26.11, rec: "в комнате волос не получается сделать меш полупрозрачным";
+  //  the Topology room's opacity of the selected meshes stays that room's)
+  if (room() == "hair") { const Item* it = scene_->item(id); return it && it->type == ItemType::IMesh ? std::clamp(it->raw.value("meshOp").toDouble(1.0), 0.1, 1.0) : 1.0; }
   if (room() != "topo") return 1; const Item* it = scene_->item(id);
   const double own = it ? std::clamp(it->raw.value("meshOp").toDouble(1.0), topoWire(*it) ? 0.0 : 0.1, 1.0) : 1.0;   // (with the wire on, all the way: only the wire left)
   return std::min(own, sel_.hasItem(id) ? tdisp.op : 1.0); }
@@ -942,6 +953,9 @@ bool Viewport::topoWire(const Item& it) const {   // (the mesh's wire: its own s
     on = B && !it.raw.value("tref").toBool() && B->faceCount() < 300000;   // (on for every mesh but a reference and a high-poly one — from 300 000 polygons: off until the user switches it on)
   }
   return (on || (showWire && room() == "topo" && !it.raw.value("tref").toBool())) && !topoTwoTone(it.id); }
+bool Viewport::backCull(int itemId, int pane) const {   // (imported and modelled meshes only: the hair's own walls, crowns and braids stay two-sided)
+  const Item* it = scene_->item(itemId); if (!it || it->type != ItemType::IMesh) return false;
+  return paneCulls[size_t(pane & 3)] || it->raw.value("cull").toBool(false); }
 
 const Viewport::TopoDraw& Viewport::topoDraw() {
   QByteArray sig = QByteArray::number(topoRev_) + "|" + QByteArray::number(staticRev_) + "|" + QByteArray::number(scene_->revision) + "|" + QByteArray::number(hairInspKey()) + "|" + room().toLatin1() + topoMode.toLatin1() + QByteArray::number(tool_ == "tmask") + "|" + QByteArray::number(int(tset.uv)) + QByteArray::number(uvStamp_) + "|" + QByteArray::number(tt_.rev) + tool_.toLatin1() + "|" + QByteArray::number(topoMesh()) + "|" + QByteArray::number(qulonglong(sel_.items.size())) + (tool_ == "tnormals" ? QByteArray("|c") + QByteArray::number(std::lround(cam_.pos.x * 20)) + "," + QByteArray::number(std::lround(cam_.pos.y * 20)) + "," + QByteArray::number(std::lround(cam_.pos.z * 20)) + "," + QByteArray::number(std::lround(cam_.dir().x * 200)) + QByteArray::number(std::lround(cam_.dir().y * 200)) : QByteArray());   // (Normals: only the ones facing the camera — made anew as it turns)   // (another mesh made the active one: its tools drawn anew)
@@ -1003,6 +1017,7 @@ const Viewport::TopoDraw& Viewport::topoDraw() {
       if (uvMode()) { const auto sf = uv::seamFlags(*baseOf(*ii), *IT); he.erase(std::remove_if(he.begin(), he.end(), [&](int e) { return e >= 0 && size_t(e) < sf.size() && sf[size_t(e)]; }), he.end()); }
       edgeLines(QColor(0x3a, 0xc8, 0xff), 2.f, IP, *IT, he); }
   }
+  hgDraw(D);                                                   // (the Hair Guide tool: its guide, mask and locks)
   hairInspectDraw(D);                                          // (the Hair room: the Maranspector's own)
   if (room() == "hair" && tset.sym && symo.planes) hairSymPlanes(D);   // (the Hair room's Symmetry: its planes / its axis)
   if (room() != "topo") return D;

@@ -4,6 +4,7 @@
 // steps kept).
 #pragma once
 #include <QFrame>
+#include <functional>
 
 class QLabel;
 
@@ -19,7 +20,11 @@ public:
   void sync();                                     // (the history changed)
   void applyStyle();                               // (the Inspector changed its look / place / the step count)
   static QSize sizeFor(QWidget* host, int height); // (its width over the viewport — the Inspector's preview too)
+  // (01.12: another history shown in place of the scene's — the Paint room's strokes: altOn says when)
+  std::function<bool()> altOn; std::function<int()> altCount, altIndex; std::function<QString(int)> altLabel; std::function<void(int)> altGoTo;
+  bool alt() const; int count() const; int index() const; QString label(int i) const; void goTo(int i);
 private:
+  std::pair<int, int> seen_{-1, -1};
   class Strip;
   QWidget* host_; Viewport* vp_;
   Strip* strip_ = nullptr; QLabel *title_ = nullptr, *now_ = nullptr, *warn_ = nullptr, *hint_ = nullptr;

@@ -85,7 +85,8 @@ void Camera::orbit(double dx, double dy) {
   }
   if (fixedView(view)) return;
   if (trackball || freeRoll) {                               // (trackball — or a view rolled by hand: round the view's own up and right, no levelling)
-    Quat q = Quat::fromAxisAngle(upVec(), -dx * 0.006) * Quat::fromAxisAngle(right(), -dy * 0.006);
+    // (01.12: 0.005 rad a pixel — 3D-Coat's own rate, measured over 23 turns of its recordings: 0.286° a pixel whatever the tilt)
+    Quat q = Quat::fromAxisAngle(upVec(), -dx * 0.005) * Quat::fromAxisAngle(right(), -dy * 0.005);
     pos = q.rotate(pos - pivot) + pivot; quat = (q * quat).normalized(); up = upVec(); return;
   }
   // turntable with no stop at the poles: the camera goes over the top and under the bottom freely — the model seen upside down, to

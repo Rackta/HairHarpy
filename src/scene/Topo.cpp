@@ -1,4 +1,5 @@
 #include "scene/Topo.h"
+#include "core/Plural.h"
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -446,7 +447,7 @@ std::vector<int> symmetricFaces(const std::shared_ptr<PolyMesh>& B, int gi, QStr
       if (det3(R) < 0) out.insert(q);
     }
   }
-  if (!out.empty()) { if (msg) *msg = QStringLiteral("Symmetric: %1 mirrored part%2").arg(out.size()).arg(out.size() == 1 ? "" : "s"); return pieceFaces(I->P, {out.begin(), out.end()}); }
+  if (!out.empty()) { if (msg) *msg = QStringLiteral("Symmetric: %1 mirrored part%2").arg(out.size()).arg(out.size() == 1 ? "" : hm::pl("s")); return pieceFaces(I->P, {out.begin(), out.end()}); }
   // (no mirrored copy: by position, across the mesh's middle in X)
   auto T = ttopo(B); const auto& P = B->pos; Box3 box = B->bounds(); double cx = (box.min.x + box.max.x) / 2, L = 0; int ln = 0;
   for (int e = 0; e < std::min(T->ne, 4000); e++) { L += P[size_t(T->ea[size_t(e)])].distanceTo(P[size_t(T->eb[size_t(e)])]); ln++; }
@@ -463,7 +464,7 @@ std::vector<int> symmetricFaces(const std::shared_ptr<PolyMesh>& B, int gi, QStr
     if (best >= 0 && !gs.count(best)) res.insert(best);
   }
   if (res.empty()) { if (msg) *msg = QStringLiteral("!No symmetric counterpart found (no mirrored part, nothing mirrored across X)"); return {}; }
-  if (msg) *msg = QStringLiteral("Symmetric across X: %1 polygon%2").arg(res.size()).arg(res.size() == 1 ? "" : "s");
+  if (msg) *msg = QStringLiteral("Symmetric across X: %1 polygon%2").arg(res.size()).arg(res.size() == 1 ? "" : hm::pl("s"));
   return {res.begin(), res.end()};
 }
 std::vector<int> groupBorder(const TTopo& T, const PolyMesh& B, int gi) {

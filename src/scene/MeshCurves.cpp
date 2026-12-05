@@ -1,4 +1,5 @@
 #include "scene/MeshCurves.h"
+#include "core/Plural.h"
 #include "scene/MeshMods.h"
 #include "scene/CurveMath.h"
 #include "scene/Edit.h"
@@ -214,7 +215,7 @@ QString edgesToCurves(Scene& sc, Selection& sel, int meshId, const std::vector<i
   if (made.empty()) return QObject::tr("!Nothing to convert");
   sc.item(g)->expanded = true; sel.anchors.clear(); sel.items = made;
   sc.reindex();
-  return QObject::tr("%1 curve%2 from %3 edge%4 → %5").arg(made.size()).arg(made.size() == 1 ? "" : "s").arg(edges.size()).arg(edges.size() == 1 ? "" : "s").arg(sc.item(g)->name);
+  return QObject::tr("%1 curve%2 from %3 edge%4 → %5").arg(made.size()).arg(made.size() == 1 ? "" : hm::pl("s")).arg(edges.size()).arg(edges.size() == 1 ? "" : hm::pl("s")).arg(sc.item(g)->name);
 }
 
 std::vector<int> polylinesToCurves(Scene& sc, const std::vector<std::vector<Vec3>>& lines, const QString& groupName) {
@@ -604,8 +605,8 @@ QString meshToCurves(Scene& sc, Selection& sel, int meshId, const M2C& opt) {
   if (!nc) { sc.removeFromParent(g); sc.items.erase(g); return QObject::tr("!No locks found in this mesh"); }
   sc.item(g)->expanded = false; sel.anchors.clear(); sel.items = {g};
   sc.reindex();
-  return QObject::tr("%1: %2 lock%3 (%4 by edge loops%5), %6 curves, %7 walls%8").arg(sc.item(g)->name).arg(nq + ns).arg(nq + ns == 1 ? "" : "s").arg(nq)
-      .arg(ns ? QObject::tr(", %1 by slices").arg(ns) : QString()).arg(nc).arg(nw).arg(skip ? QObject::tr(" · %1 part%2 skipped").arg(skip).arg(skip == 1 ? "" : "s") : QString());
+  return QObject::tr("%1: %2 lock%3 (%4 by edge loops%5), %6 curves, %7 walls%8").arg(sc.item(g)->name).arg(nq + ns).arg(nq + ns == 1 ? "" : hm::pl("s")).arg(nq)
+      .arg(ns ? QObject::tr(", %1 by slices").arg(ns) : QString()).arg(nc).arg(nw).arg(skip ? QObject::tr(" · %1 part%2 skipped").arg(skip).arg(skip == 1 ? "" : hm::pl("s")) : QString());
 }
 
 }  // namespace hm::meshc

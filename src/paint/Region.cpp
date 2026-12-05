@@ -1,7 +1,10 @@
+#include <mutex>
 #include "paint/Region.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <thread>
+#include <vector>
 
 namespace hm::paint {
 
@@ -27,16 +30,35 @@ QImage boxBlur8(const QImage& g, int radius, int passes) {
 }
 
 namespace {
+// (30.11 rec: rows [0, n) in bands on every core when there is enough work — a fill's edge on a 4K hair island, 0.6–1.2 s on one core)
+template <class F> void parRows(int n, qint64 work, F f) {
+  const int nt = work < 250000 ? 1 : std::clamp(int(std::thread::hardware_concurrency()), 1, 12);
+  if (nt <= 1 || n < 2 * nt) { f(0, n); return; }
+  const int band = (n + nt - 1) / nt; std::vector<std::thread> ts;
+  for (int k = 1; k < nt && k * band < n; k++) ts.emplace_back(f, k * band, std::min(n, (k + 1) * band));
+  f(0, std::min(n, band)); for (auto& t : ts) t.join();
+}
 // separable running max / min / mean over a square window (radius r), Grayscale8
 QImage passH(const QImage& s, int r, int kind) {   // kind 0 — max, 1 — min, 2 — mean
   QImage d(s.size(), QImage::Format_Grayscale8); const int W = s.width();
-  std::vector<int> row(size_t(W));
-  for (int y = 0; y < s.height(); y++) { const uchar* a = s.constScanLine(y); uchar* o = d.scanLine(y);
+  const uchar* sb = s.constBits(); const qsizetype sp = s.bytesPerLine(); uchar* db = d.bits(); const qsizetype dp = d.bytesPerLine();
+  parRows(s.height(), qint64(W) * s.height() * (kind == 2 ? 1 : 2 * r + 1), [&](int ya, int yb) {
+  for (int y = ya; y < yb; y++) { const uchar* a = sb + sp * y; uchar* o = db + dp * y;
     if (kind == 2) { long acc = 0; for (int x = -r; x <= r; x++) acc += a[std::clamp(x, 0, W - 1)];
       for (int x = 0; x < W; x++) { o[x] = uchar(acc / (2 * r + 1)); acc += a[std::min(W - 1, x + r + 1)] - a[std::max(0, x - r)]; } }
-    else for (int x = 0; x < W; x++) { int v = kind == 0 ? 0 : 255; for (int k = std::max(0, x - r); k <= std::min(W - 1, x + r); k++) v = kind == 0 ? std::max(v, int(a[k])) : std::min(v, int(a[k])); o[x] = uchar(v); } }
+    else for (int x = 0; x < W; x++) { int v = kind == 0 ? 0 : 255; for (int k = std::max(0, x - r); k <= std::min(W - 1, x + r); k++) v = kind == 0 ? std::max(v, int(a[k])) : std::min(v, int(a[k])); o[x] = uchar(v); } } });
   return d; }
-QImage transposed(const QImage& s) { QImage d(s.height(), s.width(), QImage::Format_Grayscale8); for (int y = 0; y < s.height(); y++) { const uchar* a = s.constScanLine(y); for (int x = 0; x < s.width(); x++) d.scanLine(x)[y] = a[x]; } return d; }
+// (by 64 × 64 blocks through the raw rows — 30.11: scanLine() per texel, 16 M of them on a 4K set, made a fill's edge smoothing 13 s;
+//  the bands of blocks on every core)
+QImage transposed(const QImage& s) {
+  const int W = s.width(), H = s.height(); QImage d(H, W, QImage::Format_Grayscale8); if (d.isNull()) return d;
+  const uchar* sb = s.constBits(); const qsizetype sp = s.bytesPerLine(); uchar* db = d.bits(); const qsizetype dp = d.bytesPerLine();
+  constexpr int B = 64; const int nb = (H + B - 1) / B;
+  parRows(nb, qint64(W) * H, [&](int ba, int bb) {
+  for (int y0 = ba * B; y0 < std::min(H, bb * B); y0 += B) for (int x0 = 0; x0 < W; x0 += B) { const int y1 = std::min(H, y0 + B), x1 = std::min(W, x0 + B);
+    for (int y = y0; y < y1; y++) { const uchar* a = sb + sp * y; for (int x = x0; x < x1; x++) db[dp * x + y] = a[x]; } } });
+  return d;
+}
 QImage filt(const QImage& s, int r, int kind) { return transposed(passH(transposed(passH(s, r, kind)), r, kind)); }
 }  // namespace
 
@@ -47,15 +69,20 @@ QImage maskEdge(const QImage& m0, EdgeOp op, float px, const IslandMap* im, QPoi
   else if (op == EdgeOp::Contract) out = filt(m, r, 1);
   else if (op == EdgeOp::Smooth) {   // (the staircase smoothed, the edge kept crisp: the contour rounded by a blur of about px, then cut at half again with a 1-texel ramp)
     const int q = std::max(1, r / 2); const QImage b = filt(filt(filt(m, q, 2), q, 2), q, 2); const double S = std::max(1.0, 1.6 * r); out = QImage(m.size(), QImage::Format_Grayscale8);
-    for (int y = 0; y < m.height(); y++) { const uchar* p = b.constScanLine(y); uchar* o = out.scanLine(y); for (int x = 0; x < m.width(); x++) o[x] = uchar(std::clamp(int(std::lround((p[x] - 127.5) * S + 127.5)), 0, 255)); } }
+    const uchar* bb = b.constBits(); const qsizetype bp = b.bytesPerLine(); uchar* ob = out.bits(); const qsizetype op2 = out.bytesPerLine(); const int MW = m.width();
+    parRows(m.height(), qint64(MW) * m.height(), [&](int ya, int yb) { for (int y = ya; y < yb; y++) { const uchar* p = bb + bp * y; uchar* o = ob + op2 * y; for (int x = 0; x < MW; x++) o[x] = uchar(std::clamp(int(std::lround((p[x] - 127.5) * S + 127.5)), 0, 255)); } }); }
   else { const QImage a = filt(m, r, 0), b = filt(m, r, 1); out = QImage(m.size(), QImage::Format_Grayscale8);
     for (int y = 0; y < m.height(); y++) { const uchar* p = a.constScanLine(y); const uchar* q = b.constScanLine(y); uchar* o = out.scanLine(y); for (int x = 0; x < m.width(); x++) o[x] = uchar(std::max(0, int(p[x]) - int(q[x]))); } }
   if (im && !im->ids.isNull() && op != EdgeOp::Contract) {   // (what grew stays on the islands the mask was on — no leak onto a neighbouring island)
     const QSize T = tex.isValid() ? tex : m.size(); const double kx = double(im->ids.width()) / T.width(), ky = double(im->ids.height()) / T.height();
     auto idAt = [&](int x, int y) { return im->at(int((x + at.x()) * kx), int((y + at.y()) * ky)); };
-    std::vector<char> on(1 << 16, 0); bool any = false;
-    for (int y = 0; y < m.height(); y++) { const uchar* a = m.constScanLine(y); for (int x = 0; x < m.width(); x++) if (a[x] > 8) { const int id = idAt(x, y); if (id > 0 && id < int(on.size())) { on[size_t(id)] = 1; any = true; } } }
-    if (any) for (int y = 0; y < out.height(); y++) { uchar* o = out.scanLine(y); for (int x = 0; x < out.width(); x++) if (o[x]) { const int id = idAt(x, y); if (id > 0 && (id >= int(on.size()) || !on[size_t(id)])) o[x] = 0; } } }
+    // (the islands under the mask: every core its band of rows — 30.11 rec 21:58, a part's fill spent 0.5 s here on one core)
+    std::vector<char> on(1 << 16, 0); bool any = false; std::mutex mu;
+    parRows(m.height(), qint64(m.width()) * m.height(), [&](int ya, int yb) { std::vector<int> mine; std::vector<char> seen(1 << 16, 0);
+      for (int y = ya; y < yb; y++) { const uchar* a = m.constScanLine(y); for (int x = 0; x < m.width(); x++) if (a[x] > 8) { const int id = idAt(x, y); if (id > 0 && id < int(seen.size()) && !seen[size_t(id)]) { seen[size_t(id)] = 1; mine.push_back(id); } } }
+      std::lock_guard<std::mutex> lk(mu); for (int id : mine) { on[size_t(id)] = 1; any = true; } });
+    if (any) { uchar* ob = out.bits(); const qsizetype op2 = out.bytesPerLine(); const int OW = out.width();
+      parRows(out.height(), qint64(OW) * out.height(), [&](int ya, int yb) { for (int y = ya; y < yb; y++) { uchar* o = ob + op2 * y; for (int x = 0; x < OW; x++) if (o[x]) { const int id = idAt(x, y); if (id > 0 && (id >= int(on.size()) || !on[size_t(id)])) o[x] = 0; } } }); } }
   return out;
 }
 
@@ -190,8 +217,11 @@ void applyRegion(QImage& layer, const QImage& src, const QImage& cov, const QPoi
   const QRect r = r0.intersected(layer.rect()).intersected(QRect(covAt, cov.size())); if (r.isEmpty()) return;
   const float st = std::clamp(strength, 0.f, 1.f); float ih = 0, is = 0, il = 0; toHsl(ink.redF(), ink.greenF(), ink.blueF(), ih, is, il);
   const int ia0 = ink.alpha();
-  for (int y = r.top(); y <= r.bottom(); y++) {
-    QRgb* d = reinterpret_cast<QRgb*>(layer.scanLine(y)); const QRgb* s = reinterpret_cast<const QRgb*>(src.constScanLine(y)); const uchar* c = cov.constScanLine(y - covAt.y()) - covAt.x();
+  // (30.11 rec: a fill over a big island — 3.4 s on one core; the rows in bands on every core, each writes only its own)
+  uchar* const lb = layer.bits(); const qsizetype lbpl = layer.bytesPerLine();
+  parRows(r.height(), qint64(r.width()) * r.height(), [&](int ya, int yb) {
+  for (int y = r.top() + ya; y < r.top() + yb; y++) {
+    QRgb* d = reinterpret_cast<QRgb*>(lb + lbpl * y); const QRgb* s = reinterpret_cast<const QRgb*>(src.constScanLine(y)); const uchar* c = cov.constScanLine(y - covAt.y()) - covAt.x();
     for (int x = r.left(); x <= r.right(); x++) {
       const int cv = c[x]; if (!cv) { continue; }
       const QRgb sq = s[x]; const int sa = qAlpha(sq); const float k = cv / 255.f * st;
@@ -220,7 +250,7 @@ void applyRegion(QImage& layer, const QImage& src, const QImage& cov, const QPoi
       if (op == RegionOp::Hue) { rr = qRed(sq) / 255.f + (rr - qRed(sq) / 255.f) * k; gg = qGreen(sq) / 255.f + (gg - qGreen(sq) / 255.f) * k; bb = qBlue(sq) / 255.f + (bb - qBlue(sq) / 255.f) * k; }
       d[x] = qRgba(std::clamp(int(std::lround(rr * 255)), 0, 255), std::clamp(int(std::lround(gg * 255)), 0, 255), std::clamp(int(std::lround(bb * 255)), 0, 255), sa);
     }
-  }
+  } });
 }
 
 // ---- a picture as it was, tile by tile ----
@@ -238,6 +268,37 @@ std::vector<Stroke::Tile> TileSnap::tiles() const {
   std::vector<Stroke::Tile> out;
   for (int i : touched_) { const QRect tr = QRect((i % tw_) * TILE, (i / tw_) * TILE, TILE, TILE).intersected(snap_.rect()); out.push_back({tr.topLeft(), snap_.copy(tr)}); }
   return out;
+}
+
+
+int copyTriangles(QImage& dst, const QImage& src0, const std::vector<TriPair>& tris, float pad, QRect* box) {
+  if (dst.isNull() || src0.isNull() || dst.size() != src0.size()) return 0;
+  const QImage src = src0.format() == QImage::Format_ARGB32 ? src0 : src0.convertToFormat(QImage::Format_ARGB32);
+  if (dst.format() != QImage::Format_ARGB32) dst = dst.convertToFormat(QImage::Format_ARGB32);
+  const int W = dst.width(), H = dst.height(); std::vector<float> best(size_t(W) * H, 1e9f); int n = 0; QRect bb;
+  auto sample = [&](double x, double y) -> QRgb {   // (bilinear at a texel point, premultiplied: no dark fringe from the empty texels)
+    x -= 0.5; y -= 0.5; const int x0 = std::clamp(int(std::floor(x)), 0, W - 1), y0 = std::clamp(int(std::floor(y)), 0, H - 1), x1 = std::min(x0 + 1, W - 1), y1 = std::min(y0 + 1, H - 1);
+    const double fx = std::clamp(x - std::floor(x), 0.0, 1.0), fy = std::clamp(y - std::floor(y), 0.0, 1.0);
+    const QRgb c[4] = {reinterpret_cast<const QRgb*>(src.constScanLine(y0))[x0], reinterpret_cast<const QRgb*>(src.constScanLine(y0))[x1], reinterpret_cast<const QRgb*>(src.constScanLine(y1))[x0], reinterpret_cast<const QRgb*>(src.constScanLine(y1))[x1]};
+    const double wt[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy}; double a = 0, r = 0, g = 0, b = 0;
+    for (int k = 0; k < 4; k++) { const double al = qAlpha(c[k]) / 255.0 * wt[k]; a += al; r += qRed(c[k]) * al; g += qGreen(c[k]) * al; b += qBlue(c[k]) * al; }
+    if (a <= 1e-6) return 0; return qRgba(int(r / a + 0.5), int(g / a + 0.5), int(b / a + 0.5), int(std::clamp(a, 0.0, 1.0) * 255 + 0.5)); };
+  for (const TriPair& t : tris) {
+    const QPointF &a = t.d[0], &b = t.d[1], &c = t.d[2];
+    const double den = (b.y() - c.y()) * (a.x() - c.x()) + (c.x() - b.x()) * (a.y() - c.y()); if (std::abs(den) < 1e-9) continue;
+    const int xa = std::max(0, int(std::floor(std::min({a.x(), b.x(), c.x()}) - pad))), xb = std::min(W - 1, int(std::ceil(std::max({a.x(), b.x(), c.x()}) + pad)));
+    const int ya = std::max(0, int(std::floor(std::min({a.y(), b.y(), c.y()}) - pad))), yb = std::min(H - 1, int(std::ceil(std::max({a.y(), b.y(), c.y()}) + pad)));
+    auto segD = [](const QPointF& p, const QPointF& u, const QPointF& v) { const QPointF e = v - u; const double l2 = e.x() * e.x() + e.y() * e.y();
+      const double k = l2 > 0 ? std::clamp(((p - u).x() * e.x() + (p - u).y() * e.y()) / l2, 0.0, 1.0) : 0; const QPointF q = u + e * k; return std::hypot(p.x() - q.x(), p.y() - q.y()); };
+    for (int y = ya; y <= yb; y++) { QRgb* row = reinterpret_cast<QRgb*>(dst.scanLine(y));
+      for (int x = xa; x <= xb; x++) { const QPointF p(x + 0.5, y + 0.5);
+        double l0 = ((b.y() - c.y()) * (p.x() - c.x()) + (c.x() - b.x()) * (p.y() - c.y())) / den, l1 = ((c.y() - a.y()) * (p.x() - c.x()) + (a.x() - c.x()) * (p.y() - c.y())) / den, l2 = 1 - l0 - l1;
+        const bool in = l0 >= 0 && l1 >= 0 && l2 >= 0; const float dd = in ? 0.f : float(std::min({segD(p, a, b), segD(p, b, c), segD(p, c, a)}));
+        if (dd > pad) continue; float& bs = best[size_t(y) * W + x]; if (dd >= bs) continue; bs = dd;
+        if (!in) { l0 = std::max(0.0, l0); l1 = std::max(0.0, l1); l2 = std::max(0.0, l2); const double sm = l0 + l1 + l2; if (sm <= 0) continue; l0 /= sm; l1 /= sm; l2 /= sm; }
+        const QPointF sp = t.s[0] * l0 + t.s[1] * l1 + t.s[2] * l2; row[x] = sample(sp.x(), sp.y()); n++; bb |= QRect(x, y, 1, 1); } } }
+  if (box) *box = bb;
+  return n;
 }
 
 }  // namespace hm::paint

@@ -2,6 +2,7 @@
 // tools in a column | their modes and the brush sets | their settings — and the side panel: the reference (its opacity, over or
 // behind the model, the project's canvases, all the layers moved in the view) over the layers (previews, eyes, masks, drag to
 // reorder) and their actions.
+#include <QCoreApplication>
 #include "app/ColorPicker.h"
 #include "app/PaintCanvas.h"
 #include "app/PaintSession.h"
@@ -77,6 +78,7 @@ private:
 // ================= the layer list (drawn as the Outliner's rows) =================
 
 class RefLayerList : public QWidget {
+  Q_DECLARE_TR_FUNCTIONS(hm::RefLayerList)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   RefLayerList(PaintSession* s, QWidget* parent) : QWidget(parent), s_(s) {
     setMouseTracking(true); setMinimumWidth(200);
@@ -144,7 +146,7 @@ protected:
       QString sub = l->kind == LayerKind::Group ? tr("group") : l->blend != Blend::Normal ? blendName(l->blend) : QString(); if (l->opacity < 0.995f) sub += (sub.isEmpty() ? "" : " · ") + pct(l->opacity);
       if (sub.isEmpty()) p.drawText(nr, Qt::AlignVCenter | Qt::AlignLeft, p.fontMetrics().elidedText(l->name, Qt::ElideRight, nr.width()));
       else { p.drawText(nr.adjusted(0, 6, 0, -nr.height() / 2), Qt::AlignVCenter | Qt::AlignLeft, p.fontMetrics().elidedText(l->name, Qt::ElideRight, nr.width()));
-        QFont g = font(); g.setPointSizeF(g.pointSizeF() * 0.85); p.setFont(g); p.setPen(QColor(0x8a, 0x8a, 0x8a)); p.drawText(nr.adjusted(0, nr.height() / 2, 0, -4), Qt::AlignVCenter | Qt::AlignLeft, sub); }
+        QFont g = font(); if (g.pointSizeF() > 0) g.setPointSizeF(g.pointSizeF() * 0.85); else g.setPixelSize(std::max(1, int(std::lround(g.pixelSize() * 0.85)))); p.setFont(g); p.setPen(QColor(0x8a, 0x8a, 0x8a)); p.drawText(nr.adjusted(0, nr.height() / 2, 0, -4), Qt::AlignVCenter | Qt::AlignLeft, sub); }
       if (l->locked) { const QPixmap lk = ui::image("rc_lock").scaled(18, 18, Qt::KeepAspectRatio, Qt::SmoothTransformation); p.drawPixmap(r.right() - 22, r.center().y() - 9, lk); }
     }
   }

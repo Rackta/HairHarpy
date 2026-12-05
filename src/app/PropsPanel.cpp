@@ -1,4 +1,6 @@
 #include "app/PropsPanel.h"
+#include "core/Plural.h"
+#include "scene/Braid.h"
 #include "scene/Crown.h"
 #include "app/TopoPanels.h"
 #include "app/ToolPanels.h"
@@ -7,6 +9,15 @@
 #include "app/CrownPanels.h"
 #include "app/RibPanels.h"
 #include "app/MeshPanels.h"
+#include "app/MeshFiles.h"
+#include <QApplication>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QSettings>
+#include <QUrl>
+#include <set>
 #include "scene/TopoEdit.h"
 #include "scene/MeshMods.h"
 #include "scene/Subdiv.h"
@@ -24,6 +35,10 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QStandardItemModel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QInputDialog>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -44,6 +59,21 @@ namespace hm {
 
 namespace {
 const double COCOON_OP = 0.2, COCOON_BEND = 2, COCOON_TIP = 1.5; const int COCOON_FADE = 3;
+
+// an Array group → an own braid preset (its step, mirror / turn as set; the library the braid tool's Own preset tab keeps)
+void arrayToBraidPreset(Viewport* vp, Scene* sc, int gid) {
+  const Item* g = sc->item(gid); if (!g) return; QWidget* w = QApplication::activeWindow();
+  bool ok = false; const QString name = QInputDialog::getText(w, QObject::tr("Braid preset"), QObject::tr("The preset's name"), QLineEdit::Normal, g->name, &ok).trimmed();
+  if (!ok || name.isEmpty()) return;
+  const braid::CustomBake B = braid::bakeCustomFromArray(*sc, gid, name);
+  if (!B.error.isEmpty()) { QMessageBox::warning(w, QObject::tr("Braid preset"), B.error); return; }
+  QJsonArray lib = braid::loadCustomTypes(); int same = -1; for (int i = 0; i < lib.size(); i++) if (lib[i].toObject().value("name").toString() == name) same = i;
+  if (same >= 0) { if (QMessageBox::question(w, QObject::tr("Braid preset"), QObject::tr("A preset named \"%1\" is there already. Replace it? Braids already made of it keep their shape.").arg(name)) != QMessageBox::Yes) return; lib[same] = B.type; }
+  else lib.append(B.type);
+  if (!braid::saveCustomTypes(lib)) { QMessageBox::warning(w, QObject::tr("Braid preset"), QObject::tr("Could not write %1").arg(braid::customTypesFile())); return; }
+  QMessageBox::information(w, QObject::tr("Braid preset"), QObject::tr("\"%1\" saved — %2.\n\nIt is among the braid's presets now (Hair room → Braid → Segments), in every project.").arg(name, B.report));
+  (void)vp;
+}
 
 QLabel* h4(const QString& t) { auto* l = new QLabel(t); l->setProperty("h4", true); l->setWordWrap(true); return l; }
 QLabel* muted(const QString& t) { auto* l = new QLabel(t); l->setProperty("mut", true); l->setWordWrap(true); return l; }
@@ -70,6 +100,41 @@ bool svc(const Item& it) { return it.raw.value("guidesGroup").toBool() || it.raw
 QJsonObject P(const Item& it) { return it.raw.value("p").toObject(); }
 void setP(Scene& sc, int id, const QString& k, const QJsonValue& v) { Item* it = sc.item(id); QJsonObject p = it->raw.value("p").toObject(); p.insert(k, v); it->raw.insert("p", p); }
 auto noop = [](Scene&, Selection&, const CurveCache&) { return QString(); };
+
+// ---- 🗂 Mesh files: the group's meshes kept in files of their own, in a folder of the user's (app/MeshFiles.h) ----
+void meshFilesBlock(QVBoxLayout* v, Viewport* vp, Scene* sc, int gid) {
+  const std::vector<int> ms = meshfiles::groupMeshes(*sc, gid); if (ms.empty()) return;
+  const Item* g = sc->item(gid); const QString dir = g->raw.value("meshDir").toString();
+  int nLinked = 0, nFree = 0; std::set<int> chg;
+  for (int id : ms) if (const Item* x = sc->item(id)) { if (meshfiles::linked(*x)) { nLinked++; if (meshfiles::changed(*x, false)) chg.insert(id); } else if (meshfiles::geometry(*x)) nFree++; }
+  v->addWidget(h4(QObject::tr("🗂 Mesh files")));
+  if (!dir.isEmpty()) { auto* l = muted(QDir::toNativeSeparators(dir)); l->setToolTip(QObject::tr("The folder the group's meshes are kept in")); v->addWidget(l); }
+  if (nLinked) { auto* l = muted(QObject::tr("In files: %1 of %2").arg(nLinked).arg(ms.size()) + (chg.empty() ? QString() : QObject::tr(" · changed: %1").arg(chg.size()))); if (!chg.empty()) l->setStyleSheet("color:#e0b060"); v->addWidget(l); }
+  // (the meshes not in files yet → the folder (the group's, else asked for: a folder made in the place picked))
+  auto unload = [vp, sc, gid] {
+    const Item* g = sc->item(gid); if (!g) return;
+    QString dir = g->raw.value("meshDir").toString();
+    if (dir.isEmpty() || !QDir(dir).exists()) {
+      const QString start = sc->path.isEmpty() ? QSettings().value("lastDir").toString() : QFileInfo(sc->path).absolutePath();
+      const QString parent = QFileDialog::getExistingDirectory(QApplication::activeWindow(), QObject::tr("Where to make the folder for the meshes of \"%1\"").arg(g->name), start);
+      if (parent.isEmpty()) return;
+      dir = meshfiles::folderFor(parent, g->name);
+    }
+    ui::BusyScope bz(QObject::tr("Writing the mesh files"));
+    meshfiles::unloadGroup(vp, gid, dir);
+  };
+  auto back = [vp, gid] { meshfiles::loadBack(vp, gid); };
+  QPushButton* main = nLinked ? button(QObject::tr("⤒ Load back into the project"), QObject::tr("The meshes' geometry inside the project file again (written there at the next save); the files stay in the folder"))
+                              : button(QObject::tr("⤓ Unload to files…"), QObject::tr("The group's meshes written into a folder (asked for where to make it) and only linked from the project: it is saved and opened much faster. The project opens them from there — keep the folder with it"));
+  if (nLinked) QObject::connect(main, &QPushButton::clicked, vp, back); else QObject::connect(main, &QPushButton::clicked, vp, unload);
+  QMenu* mm = nullptr; auto* rw = new QWidget; auto* rh = new QHBoxLayout(rw); rh->setContentsMargins(0, 0, 0, 0); rh->setSpacing(4);
+  rh->addWidget(main); rh->addWidget(ui::moreButton(QObject::tr("More: the new meshes into the folder too, the changes written into the files, the folder opened"), &mm)); rh->addStretch(1); v->addWidget(rw);
+  ui::menuItem(mm, QObject::tr("⤓ Unload the new meshes too"), QObject::tr("The group's meshes not in files yet (added after the unloading) — into the same folder"), vp, unload)->setEnabled(nLinked && nFree);
+  ui::menuItem(mm, QObject::tr("✎ Write the changes into the files"), QObject::tr("The meshes changed in the program since their files were written: their files written anew now (else the manual save asks)"), vp, [vp, chg] {
+    QString err; QApplication::setOverrideCursor(Qt::WaitCursor); const int n = meshfiles::updateFiles(vp, chg, &err); QApplication::restoreOverrideCursor();
+    vp->runEdit([n, err](Scene&, Selection&, const CurveCache&) { return QObject::tr("%1 mesh file(s) written anew").arg(n) + (err.isEmpty() ? QString() : QObject::tr(" — failed: %1").arg(err)); }, false); })->setEnabled(!chg.empty());
+  ui::menuItem(mm, QObject::tr("📂 Open the folder"), QObject::tr("The folder of the group's mesh files in the file manager"), vp, [dir] { QDesktopServices::openUrl(QUrl::fromLocalFile(dir)); })->setEnabled(!dir.isEmpty() && QDir(dir).exists());
+}
 }  // namespace
 
 QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
@@ -107,7 +172,19 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
   const int iid = it->id;
 
   if (coll::isGroup(*it)) { collGroupProps(v, vp, sc, iid); return finish(); }   // (Head Collision: its own settings)
-  if (it->type == ItemType::IMesh && it->headTag) { collObjProps(v, vp, sc, iid); return finish(); }   // (an object of it: plain — no material, textures, polygroups)
+  if (it->type == ItemType::IMesh && it->headTag) { collObjProps(v, vp, sc, iid); return finish(); }
+  if (it->type == ItemType::IMesh && it->raw.contains("segEdit")) {   // (a braid's segment opened here: back with the edit, or without)
+    const QJsonObject E = it->raw.value("segEdit").toObject();
+    v->addWidget(muted(QObject::tr("A braid's segment (%1 · strand %2): its rim is pinned — it stays joined to its neighbours. Edit its points and polygons, then Apply.").arg(E.value("seg").toInt() / 2 + 1).arg(E.value("seg").toInt() % 2 + 1)));
+    auto* w = new QWidget; auto* h = new QHBoxLayout(w); h->setContentsMargins(0, 2, 0, 6); h->setSpacing(4);
+    auto* ap = new QPushButton(QObject::tr("✓ Apply to the braid")); ap->setProperty("primary", true); ap->setToolTip(QObject::tr("Back to the Hair room: the segment becomes this mesh"));
+    auto* cn = new QPushButton(QObject::tr("✕ Cancel")); cn->setToolTip(QObject::tr("Back to the Hair room: the segment as it was"));
+    QObject::connect(ap, &QPushButton::clicked, vp, [vp, iid] { vp->segEditClose(iid, true); });
+    QObject::connect(cn, &QPushButton::clicked, vp, [vp, iid] { vp->segEditClose(iid, false); });
+    h->addWidget(ap, 1); h->addWidget(cn, 1); v->addWidget(w);
+  }   // (an object of it: plain — no material, textures, polygroups)
+  if (it->type == ItemType::Group && it->raw.value("braidGroup").toBool()) {   // (a braid's folder: the braid's settings)
+    if (const int b = braid::braidOfItem(*sc, iid); b >= 0) { braidProps(v, vp, sc, b); return finish(); } }
   if (it->type == ItemType::Group) {
     if (!svc(*it)) {                                          // (the service groups have no marker colour)
       auto* cb = button(""); cb->setFixedSize(46, 20);
@@ -122,6 +199,7 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
       v->addWidget(row(QObject::tr("Marker colour"), cr)); v->addWidget(rc, 0, Qt::AlignLeft);
     }
     v->addWidget(muted(QObject::tr("Items inside: %1").arg(it->children.size())));
+    meshFilesBlock(v, vp, sc, iid);                           // (its meshes kept in files of their own)
     // (every modifier group: its point and axes put on a child object's own gizmo — what is in it stays where it is)
     // (used once in a while: an item of the modifier's "more" menu, beside Apply — which stays a button)
     auto childAxes = [&](QMenu* into) {
@@ -196,6 +274,87 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
       childAxes(mm);
       ui::menuItem(mm, QObject::tr("✕ Remove the symmetry"), QObject::tr("Only the original kept — the preview gone"), vp, [vp, iid] { vp->runEdit([iid](Scene& s, Selection&, const CurveCache&) { s.item(iid)->raw.remove("vsym"); return QObject::tr("Virtual symmetry removed"); }); });
     }
+    if (sc->room == "topo" && it->raw.value("array").isObject()) {   // ---- an Array: copies a step apart along an axis, every second one mirrored; Apply ----
+      const QJsonObject ar = it->raw.value("array").toObject();
+      auto setAr = [vp, iid](std::function<void(QJsonObject&)> fn) { vp->runEdit([iid, fn](Scene& s, Selection&, const CurveCache&) { Item* g = s.item(iid); if (!g) return QString("!");
+        QJsonObject o = g->raw.value("array").toObject(); fn(o); g->raw.insert("array", o); return QObject::tr("Array changed"); }, false); };
+      v->addWidget(h4(QObject::tr("Array")));
+      { auto* on = check(QObject::tr("Array on"), !ar.value("off").toBool(), QObject::tr("Off — the copies are not shown (and the group's meshes can be worked on as they are); the settings stay"));
+        QObject::connect(on, &QCheckBox::toggled, vp, [setAr](bool x) { setAr([x](QJsonObject& o) { if (x) o.remove("off"); else o.insert("off", true); }); });
+        v->addWidget(on); }
+        auto* al = new QComboBox; for (int a = 0; a < 3; a++) al->addItem(QString("XYZ")[a], a); al->setCurrentIndex(std::clamp(ar.value("along").toInt(1), 0, 2));
+        // (the mirror never along the copies' own axis — that only stands each second one on its head (the author's recording,
+        // 29.11 16:33: Mirror Y with Along Y, "can't make a braid"): Along onto the mirror's axis moves the mirror off it)
+        QObject::connect(al, &QComboBox::activated, vp, [al, setAr](int) { const int a = al->currentData().toInt();
+          setAr([a](QJsonObject& o) { o.insert("along", a); if (std::clamp(o.value("axis").toInt(0), 0, 2) == a) o.insert("axis", a == 0 ? 1 : 0); }); });
+        v->addWidget(row(QObject::tr("Along"), al, QObject::tr("The axis the copies go along")));
+        // (the step in cm, or in the modelled segment's heights — "× height": 0.5 — each copy half over the one before; the
+        // spacing stays when the segment is resized — Blender's Relative Offset)
+        const bool rel = ar.value("stepMode").toString() == "rel";
+        { auto* w = new QWidget; auto* h = new QHBoxLayout(w); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(3);
+          auto* st = new QDoubleSpinBox; st->setRange(-100000, 100000);
+          if (rel) { st->setDecimals(3); st->setSingleStep(0.01); st->setSuffix(QString::fromUtf8(" ×")); st->setValue(ar.value("stepRel").toDouble(-1)); }
+          else { st->setDecimals(4); st->setSingleStep(0.01); st->setSuffix(" cm"); st->setValue(ar.value("step").toDouble(1.0)); }
+          st->setToolTip(rel ? QObject::tr("From one copy to the next, in the modelled segment's heights along that axis: 1 — end to end, 0.5 — each half over the one before (below 0 — the other way)")
+                             : QObject::tr("From one copy to the next along that axis (below 0 — the other way)"));
+          QObject::connect(st, &QDoubleSpinBox::editingFinished, vp, [st, setAr, rel] { const double x = st->value(); setAr([x, rel](QJsonObject& o) { o.insert(rel ? "stepRel" : "step", x); }); });
+          auto* um = new QComboBox; um->addItem(QObject::tr("cm"), "cm"); um->addItem(QObject::tr("× height"), "rel"); um->setCurrentIndex(rel ? 1 : 0);
+          um->setToolTip(QObject::tr("The step in cm, or in the segment's heights (it keeps the spacing when the segment is resized)"));
+          const double hgt = meshmods::arrayUnitHeight(*sc, *it);
+          QObject::connect(um, &QComboBox::activated, vp, [um, setAr, hgt](int) { const bool r = um->currentData().toString() == "rel";
+            setAr([r, hgt](QJsonObject& o) { if (r) { o.insert("stepMode", "rel"); if (hgt > 0) o.insert("stepRel", o.value("step").toDouble(-hgt) / hgt); }   // (the same spacing, now in heights)
+              else { if (o.value("stepMode").toString() == "rel" && hgt > 0) o.insert("step", o.value("stepRel").toDouble(-1) * hgt); o.remove("stepMode"); } }); });
+          h->addWidget(st, 1); h->addWidget(um); v->addWidget(row(QObject::tr("Step"), w)); }
+        const bool mir = ar.value("mirror").toBool(true);
+        auto* mc = check(QObject::tr("Mirror every second copy"), mir, QObject::tr("Every second copy mirrored across the axis below — the next segment is this one's mirror; off — plain copies a step apart"));
+        QObject::connect(mc, &QCheckBox::toggled, vp, [setAr](bool x) { setAr([x](QJsonObject& o) { o.insert("mirror", x); }); });
+        v->addWidget(mc);
+        auto* ac = new QComboBox; for (int a = 0; a < 3; a++) ac->addItem(QString("XYZ")[a], a); ac->setCurrentIndex(std::clamp(ar.value("axis").toInt(0), 0, 2)); ac->setEnabled(mir);
+        if (auto* md = qobject_cast<QStandardItemModel*>(ac->model())) if (QStandardItem* si = md->item(std::clamp(ar.value("along").toInt(1), 0, 2)))
+          { si->setEnabled(false); si->setToolTip(QObject::tr("The axis the copies go along — mirrored along it a copy only stands on its head")); }
+        QObject::connect(ac, &QComboBox::activated, vp, [ac, setAr](int) { const int a = ac->currentData().toInt(); setAr([a](QJsonObject& o) { o.insert("axis", a); }); });
+        v->addWidget(row(QObject::tr("Mirror"), ac, QObject::tr("The axis the mirrored copies are flipped along (the mirror plane goes through the group's point)")));
+        // (Turn each copy X / Y / Z — each next copy turned so much more, through the group's point (3ds Max's incremental
+        // Rotate, ZBrush's Rotate): round Along — a twisted braid, two strands: 180°)
+        { const auto rt = meshmods::tileRot(ar); auto* w = new QWidget; auto* h = new QHBoxLayout(w); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(3);
+          auto rs = std::make_shared<std::array<QDoubleSpinBox*, 3>>();
+          for (int i = 0; i < 3; i++) { auto* sp = new QDoubleSpinBox; sp->setRange(-360, 360); sp->setDecimals(1); sp->setSingleStep(1); sp->setPrefix(QString(QString("XYZ")[i]) + " "); sp->setSuffix(QString::fromUtf8("°")); sp->setValue(rt[size_t(i)]); sp->setButtonSymbols(QAbstractSpinBox::NoButtons); sp->setMinimumWidth(30); sp->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            sp->setToolTip(QObject::tr("Each next copy turned this much more round %1, through the group's point").arg(QString("XYZ")[i])); (*rs)[size_t(i)] = sp; h->addWidget(sp, 1);
+            QObject::connect(sp, &QDoubleSpinBox::editingFinished, vp, [rs, setAr] { const QJsonArray a{(*rs)[0]->value(), (*rs)[1]->value(), (*rs)[2]->value()};
+              setAr([a](QJsonObject& o) { o.remove("turn"); if (a[0].toDouble() == 0 && a[1].toDouble() == 0 && a[2].toDouble() == 0) o.remove("rot"); else o.insert("rot", a); }); }); }
+          v->addWidget(row(QObject::tr("Turn each copy"), w)); }
+        { auto* sp = new QDoubleSpinBox; sp->setRange(10, 300); sp->setDecimals(1); sp->setSingleStep(1); sp->setSuffix(" %"); sp->setValue(ar.value("scale").toDouble(100));
+          sp->setToolTip(QObject::tr("Each next copy this size of the one before (below 100 % — the braid tapers), each starting where the one before ends — put the group's point at the segment's start"));
+          QObject::connect(sp, &QDoubleSpinBox::editingFinished, vp, [sp, setAr] { const double x = sp->value(); setAr([x](QJsonObject& o) { if (std::abs(x - 100) < 1e-9) o.remove("scale"); else o.insert("scale", x); }); });
+          v->addWidget(row(QObject::tr("Scale each copy"), sp)); }
+        auto* cn = new QSpinBox; cn->setRange(2, 64); cn->setValue(std::max(2, ar.value("count").toInt(6)));
+        QObject::connect(cn, &QSpinBox::editingFinished, vp, [cn, setAr] { const int n = cn->value(); setAr([n](QJsonObject& o) { o.insert("count", n); }); });
+        v->addWidget(row(QObject::tr("Segments"), cn, QObject::tr("How many in all, the modelled one among them")));
+        auto* bc = check(QObject::tr("Copies both ways"), ar.value("center").toBool(false), QObject::tr("The modelled one in the middle: half of the copies before it, half after it; off — all of them after it"));
+        QObject::connect(bc, &QCheckBox::toggled, vp, [setAr](bool x) { setAr([x](QJsonObject& o) { o.insert("center", x); }); });
+        v->addWidget(bc);
+        auto* wd = new QDoubleSpinBox; wd->setRange(0, 1000); wd->setDecimals(4); wd->setSingleStep(0.001); wd->setSuffix(" cm"); wd->setValue(ar.value("weldDist").toDouble(0.05));
+        wd->setToolTip(QObject::tr("Apply welds the points of neighbouring segments nearer than this into one"));
+        QObject::connect(wd, &QDoubleSpinBox::editingFinished, vp, [wd, setAr] { const double x = wd->value(); setAr([x](QJsonObject& o) { o.insert("weldDist", x); }); });
+        v->addWidget(row(QObject::tr("Weld"), wd));
+        // (Start / End cap — Blender's: another mesh put before the first copy and after the last one, placed as those copies
+        // would be — model it where the segment is; Apply makes it real in the group's first mesh)
+        for (int e = 0; e < 2; e++) { auto* cb = new QComboBox; cb->addItem(QObject::tr("None"), -1); const int cur = ar.value(e ? "cap1" : "cap0").toInt(-1);
+          for (auto& [mid, x] : sc->items) if (x.type == ItemType::IMesh && !sc->isDescendant(mid, iid)) cb->addItem(x.name, mid);
+          cb->setCurrentIndex(std::max(0, cb->findData(cur)));
+          QObject::connect(cb, &QComboBox::activated, vp, [cb, setAr, e](int) { const int m = cb->currentData().toInt(); setAr([m, e](QJsonObject& o) { if (m < 0) o.remove(e ? "cap1" : "cap0"); else o.insert(e ? "cap1" : "cap0", m); }); });
+          v->addWidget(row(e ? QObject::tr("End cap") : QObject::tr("Start cap"), cb, e ? QObject::tr("A mesh put after the last copy (modelled where the segment is; it stays where it is — hide it)")
+                                                                                  : QObject::tr("A mesh put before the first copy (modelled where the segment is; it stays where it is — hide it)"))); }
+        { auto* bp = button(QObject::tr("Braid preset from this Array…"), QObject::tr("The group's segment with this step, mirror and turn becomes an own braid preset — beside Classic · Scales · Bubble · Rope, along any curve"));
+          QObject::connect(bp, &QPushButton::clicked, vp, [vp, sc, iid] { QTimer::singleShot(0, vp, [vp, sc, iid] { arrayToBraidPreset(vp, sc, iid); }); });
+          v->addWidget(bp); }
+      v->addWidget(muted(QObject::tr("About the group's point and axes (Transform)")));
+      auto* ap = button(QObject::tr("✔ Apply to the object"), QObject::tr("The copies become the meshes' own geometry — the neighbours' points welded; the group goes, its meshes take its place"), true);
+      QObject::connect(ap, &QPushButton::clicked, vp, [vp, iid] { QTimer::singleShot(0, vp, [vp, iid] { vp->vsymApply(iid); }); });
+      QMenu* mm = nullptr; applyRow(ap, QObject::tr("More: the group's point and axes put on a child's, the Array removed"), &mm);
+      childAxes(mm);
+      ui::menuItem(mm, QObject::tr("✕ Remove the Array"), QObject::tr("Only the original kept — the copies gone"), vp, [vp, iid] { vp->runEdit([iid](Scene& s, Selection&, const CurveCache&) { s.item(iid)->raw.remove("array"); return QObject::tr("Array removed"); }); });
+    }
     if (sc->room == "topo" && it->raw.value("subdiv").isObject()) {   // ---- a Subdivision: the level, the grid, the open borders, the UVs, Apply ----
       const QJsonObject sd = it->raw.value("subdiv").toObject(); const int level = std::clamp(sd.value("level").toInt(1), 0, 6);
       auto setSd = [vp, iid](std::function<void(QJsonObject&)> fn) { vp->runEdit([iid, fn](Scene& s, Selection&, const CurveCache&) { Item* g = s.item(iid); if (!g) return QString("!");
@@ -223,7 +382,7 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
         auto* rc = button(QObject::tr("⇲ Reconstruct"), QObject::tr("For a high-poly model put into this group: it is taken one level down — each mesh becomes the mesh it is the subdivision of (triangles and quads of the original; n-gons are never restored), and what that mesh's subdivision lacks of the model is kept as the detail of level 1 (the older details move up a level; the level above goes up by one, so the shape on screen stays). Again and again, until there is nothing left to reconstruct"));
         QObject::connect(rc, &QPushButton::clicked, vp, [vp, iid] { QTimer::singleShot(0, vp, [vp, iid] { vp->subdivReconstruct(iid); }); });
         v->addWidget(rc, 0, Qt::AlignLeft);
-        v->addWidget(muted(kept > 0 ? QObject::tr("Detail kept in %1 level%2 (level 1 — the newest) — shown while the Level reaches it; edit the cage, the detail follows").arg(kept).arg(kept == 1 ? "" : "s")
+        v->addWidget(muted(kept > 0 ? QObject::tr("Detail kept in %1 level%2 (level 1 — the newest) — shown while the Level reaches it; edit the cage, the detail follows").arg(kept).arg(kept == 1 ? "" : hm::pl("s"))
                                     : QObject::tr("Reconstruct takes a high-poly model back to the lower mesh it was subdivided from — its detail stays as level 1"))); }
       v->addWidget(muted(QObject::tr("Open borders, creases and UV seams are kept; a crease (edge weight ≥ 0.5) stays sharp. Symmetry, if any, goes first, then the subdivision")));
       v->addWidget(muted(QObject::tr("The group's point and axes (its gizmo)")));
@@ -281,8 +440,8 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
       v->addWidget(h4(QObject::tr("🏷 Labels")));
       QJsonObject L = it->raw.value("labels").toObject();
       struct Lb { const char* k; const char* lab; const char* tip; };
-      for (const Lb& lb : {Lb{"loose", "Free curves visible", "Free curves visible: curves joined to no NURBS surface and no modifier stay shown in the viewport even while the group isn't selected (on by default)"},
-                           Lb{"conn", "Connectors visible", "Connectors visible: the crown's parting line and lower connector stay shown while you work in any other group (on by default)"}}) {
+      for (const Lb& lb : {Lb{"loose", QT_TRANSLATE_NOOP("QObject", "Free curves visible"), QT_TRANSLATE_NOOP("QObject", "Free curves visible: curves joined to no NURBS surface and no modifier stay shown in the viewport even while the group isn't selected (on by default)")},
+                           Lb{"conn", QT_TRANSLATE_NOOP("QObject", "Connectors visible"), QT_TRANSLATE_NOOP("QObject", "Connectors visible: the crown's parting line and lower connector stay shown while you work in any other group (on by default)")}}) {
         if (QString(lb.k) == "conn") { bool crownG = false; for (int c : it->children) if (const Item* x = sc->item(c); x && x->type == ItemType::Crown) crownG = true; if (!crownG) continue; }   // (a crown's group only)
         bool on = QString(lb.k) == "loose" || QString(lb.k) == "conn" ? !(L.contains(lb.k) && L.value(lb.k) == QJsonValue(false)) : L.value(lb.k).toBool();
         auto* c = check(QObject::tr(lb.lab), on, QObject::tr(lb.tip)); QString k = lb.k;
@@ -365,8 +524,8 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
     v->addWidget(os);
     // denser rings on bends / toward the tip (×1 — even)
     struct Dn { const char* key; const char* lab; double def; QString tip; };
-    for (const Dn& d : {Dn{"bendD", "Denser on bends", COCOON_BEND, QObject::tr("How much closer the rings come on bends (×1 — no closer; full on a bend of 30° a loop step). Double-click — default (×%1)").arg(COCOON_BEND)},
-                        Dn{"tipD", "Denser to the tip", COCOON_TIP, QObject::tr("How much closer the rings come toward the tip, over its last stretch (×1 — no closer). Double-click — default (×%1)").arg(COCOON_TIP)}}) {
+    for (const Dn& d : {Dn{"bendD", QT_TRANSLATE_NOOP("QObject", "Denser on bends"), COCOON_BEND, QObject::tr("How much closer the rings come on bends (×1 — no closer; full on a bend of 30° a loop step). Double-click — default (×%1)").arg(COCOON_BEND)},
+                        Dn{"tipD", QT_TRANSLATE_NOOP("QObject", "Denser to the tip"), COCOON_TIP, QObject::tr("How much closer the rings come toward the tip, over its last stretch (×1 — no closer). Double-click — default (×%1)").arg(COCOON_TIP)}}) {
       auto fmt = [](double x) { QString s = QString::number(x, 'f', 2); if (s.endsWith('0')) s.chop(1); return "×" + s; };
       double val = it->raw.value(d.key).isDouble() ? it->raw.value(d.key).toDouble() : d.def;
       auto* s = new SliderRow(QObject::tr(d.lab), 1, 2.5, 0.05, val, fmt); s->setReset(d.def); s->setTip(d.tip); QString k = d.key; double def = d.def;
@@ -437,9 +596,27 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
     QJsonObject p = P(*it); int segs = std::max(1, p.value("segs").toInt(1)); double bulge = p.value("bulge").toDouble(0);
     std::vector<int> selW; for (int x : S.items) if (const Item* s = sc->item(x); s && s->type == ItemType::Surface) selW.push_back(x);
     auto live = [vp, iid] { vp->liveWalls({iid}); };
+    // both curves end on a braid's connector: ◌ the width segments stuck to the connector's points (the author, 28.11)
+    const auto broots = wallBraidRoots(*sc, *it); const bool broot = !broots.empty() && p.value("broot").toBool();
+    if (!broots.empty()) {
+      const auto& r0 = broots.front(); const int am = wallBraidArc(r0, p.value("flip").toBool(), !p.value("broot").toBool() || wallBraidShortest(p));
+      const int nMain = int(r0.arc[size_t(am)].size()) + 1, nTwin = int(r0.arc[size_t(1 - am)].size()) + 1;
+      if (broot) segs = nMain;
+      auto* cb = button(broot ? QObject::tr("◌ On the connector: %1 segments ✓").arg(nMain) : QObject::tr("◌ Segments to the connector (%1)").arg(nMain),
+                        broot ? QObject::tr("The width segments end on the braid connector's points and stay on them whatever the Bulge. Click — let go (the segments stay)")
+                              : QObject::tr("Both curves end on a braid connector: the wall gets as many width segments as the connector has points between them (%1), their ends stuck to those points; Bulge no longer pulls them off. Bulge to the other side — the other way round the connector (%2); Second surface takes that side").arg(nMain).arg(nTwin));
+      QObject::connect(cb, &QPushButton::clicked, vp, [vp, iid, broot, nMain, nTwin] {
+        vp->runEdit([iid, broot, nMain, nTwin](Scene& s, Selection&, const CurveCache&) {
+          QJsonObject q = s.item(iid)->raw.value("p").toObject(); q.insert("broot", !broot);
+          if (!broot) { q.insert("brule", 2); q.insert("flip", false); q.insert("segs", nMain); q.insert("b2segs", nTwin); q.remove("segOff"); q.remove("segSpread"); }
+          s.item(iid)->raw.insert("p", q); return QString(); }, false);
+        vp->liveWalls({iid}); });
+      v->addWidget(cb, 0, Qt::AlignLeft);
+    }
     auto* sg = new SliderRow(QObject::tr("Width segments"), 0, 11, 1, segs - 1, [](double x) { return QString::number(int(x)); });
     QObject::connect(sg, &SliderRow::changed, vp, [sc, iid, live](double x) { setP(*sc, iid, "segs", int(x) + 1); live(); });
     QObject::connect(sg, &SliderRow::released, vp, [vp](double) { vp->commitLive(); });
+    if (broot) { sg->setEnabled(false); sg->setTip(QObject::tr("Set by the connector's points")); }
     v->addWidget(sg);
     auto segSlider = [&](const QString& label, const QString& key, const QString& tip) {
       auto* s = new SliderRow(label, -1, 1, 0.01, p.value(key).toDouble(0), pct); s->setReset(0); s->setTip(tip + QObject::tr(". Double-click — 0"));
@@ -448,8 +625,8 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
       v->addWidget(s);
     };
     const Item* ca = sc->item(it->a); const Item* cb2 = sc->item(it->b);
-    if (segs > 1) segSlider(QObject::tr("Segment offset"), "segOff", QObject::tr("Shifts the segment lines towards %1 (−) or %2 (+), keeping their proportions").arg(ca ? ca->name : QObject::tr("the first curve"), cb2 ? cb2->name : QObject::tr("the second curve")));
-    if (segs > 2) segSlider(QObject::tr("Spread from centre"), "segSpread", QObject::tr("Moves the segment lines towards the middle of the wall (−) or towards its edges (+)"));
+    if (segs > 1 && !broot) segSlider(QObject::tr("Segment offset"), "segOff", QObject::tr("Shifts the segment lines towards %1 (−) or %2 (+), keeping their proportions").arg(ca ? ca->name : QObject::tr("the first curve"), cb2 ? cb2->name : QObject::tr("the second curve")));
+    if (segs > 2 && !broot) segSlider(QObject::tr("Spread from centre"), "segSpread", QObject::tr("Moves the segment lines towards the middle of the wall (−) or towards its edges (+)"));
     if (segs > 1) { auto* sb = button(QObject::tr("✂ Segments → curves%1").arg(selW.size() > 1 ? QObject::tr(" (%1 surfaces)").arg(selW.size()) : QString()), QObject::tr("Every segment line (with the bulge) becomes a curve; the surface is replaced by flat one-segment walls between them"));
       std::vector<int> list = selW.size() > 1 ? selW : std::vector<int>{iid};
       QObject::connect(sb, &QPushButton::clicked, vp, [vp, list] { const auto* W = &vp->hair().walls; vp->runEdit([list, W](Scene& s, Selection& sl, const CurveCache& c) { return walltools::segmentsToCurves(s, c, *W, sl, list); }, true); }); v->addWidget(sb, 0, Qt::AlignLeft); }
@@ -483,6 +660,7 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
       auto* s2 = new SliderRow(QObject::tr("Width segments"), 0, 11, 1, std::max(1, p.value("b2segs").toInt(1)) - 1, [](double x) { return QString::number(int(x)); });
       QObject::connect(s2, &SliderRow::changed, vp, [sc, iid, live](double x) { setP(*sc, iid, "b2segs", int(x) + 1); live(); });
       QObject::connect(s2, &SliderRow::released, vp, [vp](double) { vp->commitLive(); });
+      if (broot) s2->setEnabled(false);
       v->addWidget(s2);
       auto* b2b = new SliderRow(QObject::tr("Bulge"), -3, 3, 0.01, p.value("b2bulge").toDouble(), [](double x) { return QString::number(x, 'f', 2); }); b2b->setReset(0);
       QObject::connect(b2b, &SliderRow::changed, vp, [sc, iid, live](double x) { setP(*sc, iid, "b2bulge", x); live(); });
@@ -518,7 +696,7 @@ QWidget* buildPropsPanel(Viewport* vp, Scene* sc, int pinned) {
         int fixed = 0, changes = 0;
         for (int m : ms) { Item* x = s.item(m); if (!x || !x->poly) continue; auto src = x->base ? x->base : x->poly; auto p = std::make_shared<PolyMesh>(*src); const int n = tedit::makeManifold(*p); if (!n) continue;
           const bool sameShown = x->poly == src; if (x->base) x->base = p; if (sameShown || !x->base) x->poly = p; fixed++; changes += n; }
-        return fixed ? QObject::tr("Clean geometry: %1 mesh%2 made manifold (%3 changes)").arg(fixed).arg(fixed == 1 ? "" : "es").arg(changes) : QObject::tr("Clean geometry: nothing to clean — already manifold"); }); });
+        return fixed ? QObject::tr("Clean geometry: %1 mesh%2 made manifold (%3 changes)").arg(fixed).arg(fixed == 1 ? "" : hm::pl("es")).arg(changes) : QObject::tr("Clean geometry: nothing to clean — already manifold"); }); });
       v->addWidget(cb); }
     if (it->type == ItemType::IMesh) imeshExtras(v, vp, sc, iid);   // (polygroups, Thickness & mask, its modifiers)
     if (!it->raw.value("pending").toBool()) { auto* mc = button(QObject::tr("〰 Mesh → curves & surfaces"), QObject::tr("Curves along the mesh's locks and walls between them"));

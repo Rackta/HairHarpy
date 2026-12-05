@@ -1,4 +1,5 @@
-﻿#include "scene/Convert.h"
+#include "scene/Convert.h"
+#include "core/Plural.h"
 #include "scene/Braid.h"
 #include "scene/Crown.h"
 #include "scene/TopoEdit.h"
@@ -1416,47 +1417,64 @@ ConvertResult convertCocoons(Scene& sc, HairState& hs, const std::vector<int>& s
           for (auto& w : in.walls) for (int c : {w.a, w.b}) if (const Item* ci = sc.item(c); ci && !ci->anchors.empty()) for (int a : {ci->anchors.front(), ci->anchors.back()}) if (crown::onConnector(sc, a, *K)) on = true; }
         if (on) att[e].push_back(int(gi)); } }
     if (att[0].empty() && att[1].empty()) continue;
-    std::vector<Vec3> loop[2]; std::vector<std::vector<std::pair<int, int>>> slot[2];   // (each ring point: the locks' points welded onto it — group, vertex)
-    for (int e = 0; e < 2; e++) {
-      if (att[e].empty()) continue; const auto& E = ends[size_t(e)]; auto ki = hs.curves.find(E.conn); if (ki == hs.curves.end() || ki->second.p.size() < 3) continue;
-      const std::vector<Vec3>& KP = ki->second.p; const double tol = std::max(0.2 * E.width, 1e-9);
-      struct Cand { int g; std::vector<int> v; std::vector<char> near; };
-      std::vector<Cand> cand;
-      for (int gi : att[e]) for (auto& lp : boundaryLoops(*groups[size_t(gi)].faces)) {
-        Cand c{gi, lp, {}}; int nn = 0; for (int v : lp) { const bool nr = distToLoop(KP, (*groups[size_t(gi)].pos)[size_t(v)]) < tol; c.near.push_back(nr); nn += nr; }
-        if (nn * 2 >= int(lp.size())) cand.push_back(std::move(c)); }
-      if (cand.empty()) continue;
-      auto angOf = [&](const Vec3& q) { const Vec3 d = q - E.p; return std::atan2(d.dot(E.N), d.dot(E.B)); };
-      auto winds = [&](const Cand& c) { double sum = 0; for (size_t k = 0; k < c.v.size(); k++) { double d = angOf((*groups[size_t(c.g)].pos)[size_t(c.v[(k + 1) % c.v.size()])]) - angOf((*groups[size_t(c.g)].pos)[size_t(c.v[k])]);
-        while (d > 3.14159265358979) d -= 2 * 3.14159265358979; while (d < -3.14159265358979) d += 2 * 3.14159265358979; sum += d; } return std::abs(sum) > 3.14159265358979; };
-      if (cand.size() == 1 && winds(cand[0])) { for (int v : cand[0].v) { loop[e].push_back((*groups[size_t(cand[0].g)].pos)[size_t(v)]); slot[e].push_back({{cand[0].g, v}}); } }
-      else {
-        std::vector<std::pair<double, std::pair<int, int>>> pts;
-        for (auto& c : cand) for (size_t k = 0; k < c.v.size(); k++) if (c.near[k]) pts.push_back({angOf((*groups[size_t(c.g)].pos)[size_t(c.v[k])]), {c.g, c.v[k]}});
-        std::sort(pts.begin(), pts.end());
-        for (auto& [a, gv] : pts) { const Vec3 q = (*groups[size_t(gv.first)].pos)[size_t(gv.second)];
-          if (!loop[e].empty() && loop[e].back().distanceTo(q) < E.width * 1e-4) { slot[e].back().push_back(gv); continue; }   // (two locks' points at one place: one ring point)
-          loop[e].push_back(q); slot[e].push_back({gv}); }
-        if (loop[e].size() >= 2 && loop[e].front().distanceTo(loop[e].back()) < E.width * 1e-4) { for (auto& gv : slot[e].back()) slot[e].front().push_back(gv); loop[e].pop_back(); slot[e].pop_back(); }
-      }
-      if (loop[e].size() < 3) { loop[e].clear(); slot[e].clear(); }
-    }
-    if (loop[0].empty() && loop[1].empty()) continue;
-    auto SB = braid::buildSegments(sc, hs.curves, *B, center, loop[0].empty() ? nullptr : &loop[0], loop[1].empty() ? nullptr : &loop[1]);
+    auto SB = braid::buildSegments(sc, hs.curves, *B, center);
     if (!SB || SB->mesh.faceCount() <= 0) continue;
     auto own = std::make_unique<std::pair<std::vector<Vec3>, std::vector<std::vector<int>>>>();
     own->first = SB->mesh.pos; for (int f = 0; f < SB->mesh.faceCount(); f++) own->second.push_back(std::vector<int>(SB->mesh.faceVerts.begin() + SB->mesh.faceStart[size_t(f)], SB->mesh.faceVerts.begin() + SB->mesh.faceStart[size_t(f) + 1]));
     auto fl = std::make_unique<std::vector<int>>(own->second.size(), bid);
     Grp mg{{}, &own->first, &own->second, -1, fl.get(), {bid}};
-    std::vector<int> take; for (int e = 0; e < 2; e++) if (!loop[e].empty()) for (auto& sl : slot[e]) for (auto& gv : sl) addU(take, gv.first);
+    // each attached lock's end loop: its points on the ring's points (its curves' ends — they attach only there) welded
+    // to them; between two such points the lock's points one to one onto the ring's (as many), else a strip of polygons
+    struct Strip { int g; std::vector<int> a, r; };      // (the lock's stretch — its points, both welded ends too — and the ring's)
+    std::map<int, std::map<int, int>> weld; std::vector<Strip> strips; std::vector<int> take;
+    for (int e = 0; e < 2; e++) {
+      const auto& R = SB->endRing[e]; if (att[e].empty() || R.size() < 3) continue; const int m = int(R.size());
+      double minE = 1e300; for (int i = 0; i < m; i++) minE = std::min(minE, own->first[size_t(R[size_t(i)])].distanceTo(own->first[size_t(R[size_t((i + 1) % m)])]));
+      const double tolW = 0.3 * minE, tolC = 0.25 * ends[size_t(e)].width; auto ki = hs.curves.find(ends[size_t(e)].conn);
+      for (int gi : att[e]) for (auto& lp : boundaryLoops(*groups[size_t(gi)].faces)) {
+        const auto& gp = *groups[size_t(gi)].pos; const int n = int(lp.size()); std::vector<int> ri(size_t(n), -1), wk;
+        for (int k = 0; k < n; k++) { double bd = tolW; for (int i = 0; i < m; i++) { const double d = gp[size_t(lp[size_t(k)])].distanceTo(own->first[size_t(R[size_t(i)])]); if (d < bd) { bd = d; ri[size_t(k)] = i; } }
+          if (ri[size_t(k)] >= 0) { wk.push_back(k); weld[gi][lp[size_t(k)]] = R[size_t(ri[size_t(k)])]; } }
+        if (wk.empty()) continue;
+        addU(take, gi);
+        for (size_t t = 0; wk.size() >= 2 && t < wk.size(); t++) {
+          const int k0 = wk[t], k1 = wk[(t + 1) % wk.size()], span = (k1 - k0 + n) % n; if (span < 1) continue;
+          std::vector<int> a; for (int s2 = 0; s2 <= span; s2++) a.push_back(lp[size_t((k0 + s2) % n)]);
+          bool along = true; if (ki != hs.curves.end()) for (int s2 = 1; s2 < span; s2++) if (distToLoop(ki->second.p, gp[size_t(a[size_t(s2)])]) > tolC) along = false;
+          if (!along) continue;                              // (the lock's own rim between them — not its end)
+          const int r0 = ri[size_t(k0)], r1 = ri[size_t(k1)]; if (r0 == r1) continue;
+          std::vector<int> fw, bw; for (int i = r0;; i = (i + 1) % m) { fw.push_back(R[size_t(i)]); if (i == r1) break; } for (int i = r0;; i = (i - 1 + m) % m) { bw.push_back(R[size_t(i)]); if (i == r1) break; }
+          // (the ring's way round that hugs the lock's stretch: its points' mean distance to the stretch)
+          auto meanD = [&](const std::vector<int>& rc) { double sum = 0; int c = 0; for (size_t q = 1; q + 1 < rc.size(); q++) { const Vec3& x = own->first[size_t(rc[q])]; double bd = 1e300;
+              for (size_t k = 0; k + 1 < a.size(); k++) { const Vec3 p0 = gp[size_t(a[k])], d = gp[size_t(a[k + 1])] - p0; const double l = d.lengthSq(), t = l > 0 ? std::clamp((x - p0).dot(d) / l, 0.0, 1.0) : 0; bd = std::min(bd, (p0 + d * t).distanceTo(x)); }
+              sum += bd; c++; } return c ? sum / c : 0.0; };
+          const std::vector<int>& rc = meanD(fw) <= meanD(bw) ? fw : bw;
+          if (rc.size() == a.size()) { for (size_t q = 1; q + 1 < a.size(); q++) weld[gi][a[q]] = rc[q]; }
+
+          else strips.push_back({gi, a, rc});
+        } } }
+    if (take.empty()) continue;
+    std::map<int, std::vector<int>> maps;
     for (int gi : take) {
-      const Grp& g = groups[size_t(gi)]; std::vector<int> map(g.pos->size(), -1);
-      for (int e = 0; e < 2; e++) if (!loop[e].empty() && SB->endRing[e].size() == loop[e].size()) for (size_t k = 0; k < slot[e].size(); k++) for (auto& gv : slot[e][k]) if (gv.first == gi && SB->endRing[e][k] >= 0) { map[size_t(gv.second)] = SB->endRing[e][k]; out.welded++; }
+      const Grp& g = groups[size_t(gi)]; std::vector<int>& map = maps[gi]; map.assign(g.pos->size(), -1);
+      for (auto& [v, to] : weld[gi]) { map[size_t(v)] = to; out.welded++; }
       for (size_t v = 0; v < map.size(); v++) if (map[v] < 0) { map[v] = int(own->first.size()); own->first.push_back((*g.pos)[v]); }
       for (size_t fi = 0; fi < g.faces->size(); fi++) { const auto& f = (*g.faces)[fi]; std::vector<int> nf; for (int v : f) { const int x = map[size_t(v)]; if (nf.empty() || nf.back() != x) nf.push_back(x); }
         if (nf.size() > 1 && nf.front() == nf.back()) nf.pop_back(); if (nf.size() >= 3) { own->second.push_back(nf); fl->push_back(g.faceLock && fi < g.faceLock->size() ? (*g.faceLock)[fi] : g.fam.empty() ? g.crown : g.fam[0]); } }
       mg.fam.insert(mg.fam.end(), g.fam.begin(), g.fam.end()); if (mg.crown < 0) mg.crown = g.crown; for (int x : g.braids) addU(mg.braids, x);
     }
+    // (the strips: from the welded point at one end to the other, both sides stepped along together; turned as the
+    // lock's polygons along its stretch are)
+    for (auto& S : strips) {
+      const auto& map = maps[S.g]; std::vector<int> A; for (int v : S.a) A.push_back(map[size_t(v)]);
+      bool rev = false; { const int x = A[0], y = A[1]; for (auto& f : own->second) for (size_t k = 0; k < f.size(); k++) if (f[k] == x && f[(k + 1) % f.size()] == y) rev = true; }
+      const int na = int(A.size()) - 1, nr = int(S.r.size()) - 1, steps = std::max(na, nr); int pa = 0, pr = 0;
+      for (int s2 = 1; s2 <= steps; s2++) {
+        const int ia = int(std::lround(double(s2) * na / steps)), ir = int(std::lround(double(s2) * nr / steps));
+        std::vector<int> f; for (int v : {A[size_t(pa)], A[size_t(ia)], S.r[size_t(ir)], S.r[size_t(pr)]}) if (f.empty() || f.back() != v) f.push_back(v);
+        while (f.size() > 1 && f.front() == f.back()) f.pop_back();
+        if (f.size() >= 3) { if (rev) std::reverse(f.begin(), f.end()); own->second.push_back(f); fl->push_back(groups[size_t(S.g)].fam.empty() ? bid : groups[size_t(S.g)].fam[0]); }
+        pa = ia; pr = ir; } }
     std::vector<Grp> rest; for (size_t gi = 0; gi < groups.size(); gi++) if (!has(take, int(gi))) rest.push_back(groups[gi]);
     groups = rest; groups.push_back(mg); owned.push_back(std::move(own)); ownedFl.push_back(std::move(fl));
     brDone.insert(bid); stitched++;
@@ -1537,14 +1555,14 @@ ConvertResult convertCocoons(Scene& sc, HairState& hs, const std::vector<int>& s
   for (auto& x : made) out.meshes.push_back(x.m);
   for (auto& [k, r] : rms) { out.flips += r.flips; out.dropped += r.dropped; out.welded += r.welded; }
   int n = int(made.size());
-  out.message = QString("%1 mesh%2 in \"Meshes\"").arg(n).arg(n == 1 ? "" : "es");
-  if (weld.on) out.message += QString(" · %1 point%2 welded").arg(out.welded).arg(out.welded == 1 ? "" : "s");
-  out.message += out.flips ? QString(" · normals: %1 face%2 turned").arg(out.flips).arg(out.flips == 1 ? "" : "s") : QString(" · normals OK");
-  if (out.folds) out.message += QString(" · %1 loop%2 added where the lock folded (%3)").arg(out.folds).arg(out.folds == 1 ? "" : "s").arg(out.folded.join(", "));
+  out.message = QString("%1 mesh%2 in \"Meshes\"").arg(n).arg(n == 1 ? "" : hm::pl("es"));
+  if (weld.on) out.message += QString(" · %1 point%2 welded").arg(out.welded).arg(out.welded == 1 ? "" : hm::pl("s"));
+  out.message += out.flips ? QString(" · normals: %1 face%2 turned").arg(out.flips).arg(out.flips == 1 ? "" : hm::pl("s")) : QString(" · normals OK");
+  if (out.folds) out.message += QString(" · %1 loop%2 added where the lock folded (%3)").arg(out.folds).arg(out.folds == 1 ? "" : hm::pl("s")).arg(out.folded.join(", "));
   if (out.lockWeld) { auto& lw = *out.lockWeld; out.message += QString(" · locks welded: %1 points joined, %2 faces of double walls and %3 inside other locks removed, %4 faces closing holes").arg(lw.merged).arg(lw.doubled).arg(lw.inside).arg(lw.filled);
-    if (lw.keptApart) out.message += QString(" · %1 crossing%2 marked correct left unwelded, inner walls stay there (Ctrl+Z, Check connections, right-click the green pin → Weld again)").arg(lw.keptApart).arg(lw.keptApart == 1 ? "" : "s"); }
-  if (stitched) out.message += QString(" · %1 braid%2 stitched to %3").arg(stitched).arg(stitched == 1 ? "" : "s").arg(stitched == 1 ? "its locks" : "their locks");
-  if (out.dropped) out.message += QString(" · %1 ring%2 left out (no wall of the lock crosses it near it, in order)").arg(out.dropped).arg(out.dropped == 1 ? "" : "s");
+    if (lw.keptApart) out.message += QString(" · %1 crossing%2 marked correct left unwelded, inner walls stay there (Ctrl+Z, Check connections, right-click the green pin → Weld again)").arg(lw.keptApart).arg(lw.keptApart == 1 ? "" : hm::pl("s")); }
+  if (stitched) out.message += QString(" · %1 braid%2 stitched to %3").arg(stitched).arg(stitched == 1 ? "" : hm::pl("s")).arg(stitched == 1 ? "its locks" : "their locks");
+  if (out.dropped) out.message += QString(" · %1 ring%2 left out (no wall of the lock crosses it near it, in order)").arg(out.dropped).arg(out.dropped == 1 ? "" : hm::pl("s"));
   if (!out.bad.isEmpty()) out.message += " · not converted: " + out.bad.join(", ");
   return out;
 }

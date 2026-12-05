@@ -84,6 +84,7 @@ private:
   bool rasterDirty_ = true, compDirty_ = true; double lastMs_ = 0;
   // the pointer
   QPointF hoverAt_; int hoverFace_ = -1; bool hoverGhost_ = false;
+  bool zbAlt_ = false;                                          // (a pan begun with Alt in the ZBrush-like scheme: Alt let go — it zooms)
   int drag_ = 0; QPointF press_, last_; Qt::KeyboardModifiers pressMods_; int selOp_ = 0, lastPick_ = -1; bool moved_ = false;   // (drag_: 1 orbit, 2 pan, 3 the selection painted, 4 a rectangle / lasso, 5 zoom)
   QPolygonF shape_; QTimer* followT_ = nullptr; Quat followQ_;
   void ensureGeometry();

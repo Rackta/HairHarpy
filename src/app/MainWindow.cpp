@@ -1,6 +1,15 @@
 #include "app/SymPanel.h"
+#include "core/Plural.h"
 #include "app/MainWindow.h"
+#include "app/HairShape.h"
+#include "app/Language.h"
+#include "app/TranslateWindow.h"
+#include "scene/Pose.h"
+#include <QInputDialog>
+#include "app/GraphBlock.h"
+#include "app/BraidPanels.h"
 #include "app/ToonUi.h"
+#include "app/MeshFiles.h"
 #include "scene/Topo.h"
 #include "paint/LayerFx.h"
 #include "app/InspectorWindow.h"
@@ -16,7 +25,10 @@
 #include "app/ImportWindow.h"
 #include "app/ExportPanels.h"
 #include "app/ZBrushLink.h"
+#include "app/ZBrushSend.h"
+#include "app/GoZ.h"
 #include "app/FileWindow.h"
+#include "app/UpdateCheck.h"
 #include "app/CameraMenu.h"
 #include "app/ViewWindow.h"
 #include "app/ViewFrame.h"
@@ -36,6 +48,7 @@
 #include "scene/Looks.h"
 #include "scene/Refs.h"
 #include <QElapsedTimer>
+#include <QCryptographicHash>
 #include <QWheelEvent>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -59,8 +72,11 @@
 #include "scene/Tubes.h"
 #include "scene/WallTools.h"
 #include <QJsonDocument>
+#include <QJsonArray>
+#include "ui/ScrollStrip.h"
 #include "ui/DockPanel.h"
 #include "ui/Keymap.h"
+#include "ui/MenuSearch.h"
 #include "ui/Pie.h"
 #include "ui/Theme.h"
 #include "ui/ToolBox.h"
@@ -78,6 +94,14 @@
 #include <QDir>
 #include <QSaveFile>
 #include <QPointer>
+#include "app/MaraProgress.h"
+#include <QDialog>
+#include <QFormLayout>
+#include <QDialogButtonBox>
+#include <QCheckBox>
+#include <QImageWriter>
+#include <QThread>
+#include <atomic>
 #include <thread>
 #include <QElapsedTimer>
 #include <QWheelEvent>
@@ -88,8 +112,10 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QDoubleSpinBox>
 #include <QActionGroup>
 #include <QMenu>
+#include <QWidgetAction>
 #include <QToolTip>
 #include <QMessageBox>
 #include <QMimeData>
@@ -116,12 +142,21 @@
 #include "app/PaintBar.h"
 #include "app/PaintLeft.h"
 #include "app/PaintPanels.h"
+#include "paint/FaceSdf.h"
+#include "paint/HairFlow.h"
 #include "app/PaintProj.h"
 #include "app/PaintTools.h"
+#include "app/PaintMapIcons.h"
+#include "app/MatImportUi.h"
+#include "app/MatLibrary.h"
+#include "app/MatPreview.h"
+#include "ui/LineIcons.h"
+#include "io/MatImport.h"
 #include <QPainterPath>
 #include "app/PaintSession.h"
 
 namespace hm {
+static QStringList* toonTrace = nullptr;   // (checks: what toonMapsRefresh composed, and how long each map took)
 
 namespace {
 QFrame* vsep() { auto* f = new QFrame; f->setProperty("sep", true); f->setFixedSize(1, 22); return f; }
@@ -139,13 +174,24 @@ static void showPanelHelp(QWidget* owner, QWidget* anchor, const QString& title,
   if (QScreen* sc = anchor->screen()) { const QRect a = sc->availableGeometry(); p.setX(std::clamp(p.x(), a.left(), a.right() - f->width())); p.setY(std::min(p.y(), a.bottom() - f->height())); } f->move(p); f->show();
 }
 
+static constexpr int kCornerW = 180 + 174 + 20;   // (the top right corner's pictures over the bars, with their gap — resizeEvent)
+
 MainWindow::MainWindow(QVulkanInstance* vk) {
   buildUi(vk);
   buildActions();
   updateTitle();
   QSettings st;
   restoreGeometry(st.value("main/geometry").toByteArray());
+  // (GitHub #2: a size kept from before — or a screen changed since — larger than the screen: brought back inside it)
+  if (QScreen* sc = screen(); sc && !isMaximized() && !isFullScreen()) {
+    const QRect a = sc->availableGeometry(); const QMargins fr = frameGeometry().isValid() && frameGeometry() != geometry() ? QMargins(geometry().left() - frameGeometry().left(), geometry().top() - frameGeometry().top(), frameGeometry().right() - geometry().right(), frameGeometry().bottom() - geometry().bottom()) : QMargins(8, 31, 8, 8);
+    QRect g = geometry(); g.setWidth(std::min(g.width(), a.width() - fr.left() - fr.right())); g.setHeight(std::min(g.height(), a.height() - fr.top() - fr.bottom()));
+    g.moveLeft(std::clamp(g.left(), a.left() + fr.left(), std::max(a.left() + fr.left(), a.right() - fr.right() - g.width() + 1)));
+    g.moveTop(std::clamp(g.top(), a.top() + fr.top(), std::max(a.top() + fr.top(), a.bottom() - fr.bottom() - g.height() + 1)));
+    if (g != geometry()) setGeometry(g);
+  }
   qApp->installEventFilter(this);
+  ui::MenuSearch::install();                                    // (a search line on top of every long menu)
   setAcceptDrops(true);
   viewport_->onFileDrag = [this] { showDropOverlay(); };
   viewport_->beforeHeavy = [this] { saveRecovery(); };      // (files dragged over the viewport: its window gets them)
@@ -162,18 +208,106 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
   { auto* hub = ToonHub::get();
     hub->isOn = [this] { return scene_.toonView.on; };
     hub->setOn = [this](bool on) { toonSetOn(on); };
-    hub->openMenu = [this] { toonWindow(&scene_, viewport_, [this] { toonLibWrite(); }, this); };
+    hub->openMenu = [this] { matLibAdoptNow(); materialLibrary(&scene_, viewport_, [this] { toonLibWrite(); }, this); };
+    // (the library's pictures: a SmartTexture — the Paint room's layers composed — or a file, read once)
+    hub->picture = [this](const QString& ref) -> QImage { auto& T = scene_.toonView; QString set; int slot = -1;
+      if (toon::smartRef(ref, &set, &slot)) { const auto m = T.maps.find(set); return m == T.maps.end() || slot < 0 || slot >= toon::SlotCount ? QImage() : m->second[size_t(slot)].first; }
+      auto f = T.files.find(ref); if (f == T.files.end()) f = T.files.emplace(ref, matimport::loadPicture(ref)).first; return f->second; };
+    hub->refreshSmart = [this] { toonMapsRefresh(); };
+    viewport_->paintUnlinked = [this](int) { matLibInspect(false); };
+    hub->refreshSmartStale = [this] { if (toonAllStale_ || !paint_) { toonMapsRefresh(); return; } const auto names = viewport_->uvSetNamesAll();
+      for (const QString& n : names) if (!n.isEmpty() && (toonStale_.count(n) || !scene_.toonView.maps.count(n))) toonMapsRefresh(n); };
+    hub->smartTextures = [this] { std::vector<std::pair<QString, QString>> o; for (const auto& [set, M] : scene_.toonView.maps) for (int s = 0; s < toon::SlotCount; s++) if (!M[size_t(s)].first.isNull())
+        o.push_back({toon::smartRefOf(set, s), QString("%1 · %2").arg(toon::slotName(s), set)}); return o; };   // (the map's kind first — the tiles cut the end off: 30.11 rec)
     hub->headGuess = [this](double c[3], double& size) { return toonHeadGuess(c, size); };
-    hub->exportTo = [this](const QString& dir) { return toonExport(dir); };
+    hub->exportDialog = [this](QWidget* parent) { toonExportDialog(parent); };
+    // (Paint → Face SDF, recording SDF 26.11: the picture made goes straight to the shader — worn by an instance of this UV set alone:
+    //  the one assigned to it if no other set wears it, else a new "<set> face" of the same material, so the body never gets the face's shadow)
+    hub->useFaceSdf = [this](const QString& set, const QString& path) -> QString {
+      // (Paint → Face SDF: the picture goes to the toon material the set's polygons wear the most — its Face shadow block on; none worn —
+      //  the picture is kept for the library: a toon material put on the face takes it in its Face shadow block)
+      auto& L = scene_.toonView.lib; std::map<QString, int> votes;
+      for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh) continue; const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); if (!B) continue;
+        int si = -1; for (size_t s = 0; s < B->uvSetNames.size(); s++) if (B->uvSetNames[s] == set) si = int(s); if (si < 0) continue;
+        for (int f = 0; f < B->faceCount(); f++) if (size_t(f) < B->faceSets.size() && (B->faceSets[size_t(f)] >> si & 1u) && size_t(f) < B->faceMat.size()) { const QString k = viewport_->libKeyOf(it, B->faceMat[size_t(f)]); if (!k.isEmpty()) votes[k]++; } }
+      QString key; int best = 0; for (const auto& [k, n] : votes) if (n > best && toon::shaderOf(L.paramsOfKey(k)) == "toon") { best = n; key = k; }
+      if (!L.textures.contains(path)) L.textures << path;
+      scene_.toonView.files.erase(path);
+      if (key.isEmpty()) { toonLibWrite(); return tr("added to the Material Library's textures — put a toon material on the face and pick it in its Face shadow block"); }
+      if (key.startsWith("i:")) { toon::Instance* I = L.inst(key.mid(2)); I->over["sdfPath"] = path; I->over["sdfOn"] = true; I->over["bandsOn"] = true; }
+      else { toon::Material* M = L.mat(key.mid(2)); M->params["sdfPath"] = path; M->params["sdfOn"] = true; M->params["bandsOn"] = true; }
+      QString extra;
+
+      if (!L.head.on) { double c[3], sz = 20; if (toonHeadGuessSet(set, c, sz)) { L.head.on = true; for (int i = 0; i < 3; i++) L.head.pos[i] = c[i]; L.head.size = sz; L.head.yaw = 0; L.head.pitch = 0;
+          extra = tr("; the head locator put on the head facing the front view — check it in the Material Library"); }
+        else extra = tr("; set the head locator in the Material Library — the SDF turns by it"); }
+      toonLibWrite();
+      return tr("worn by \"%1\"").arg(L.nameOfKey(key)) + extra; };
+    // (L held + drag: the sun turns about the view's up (←→) and right (↑↓) axes — it goes where the pointer goes on the screen,
+    //  from whatever side the model is seen; the camera's light is taken over as it was at the press, fixed in the world from then)
+    viewport_->lightDrag = [this](int phase, QPointF d) {
+      auto& S = scene_.toonView.lib.sun;
+      if (phase == 0) { if (S.mode == 0) { toonSunTo(toonSunNow()); S.mode = 1; } ui::hud(toonSunText(), 0); return; }
+      if (phase == 2) { toonLibWrite(); ui::hud(toonSunText(), 900); return; }
+      const Camera& C = viewport_->camera(); const double k = 0.45 * M_PI / 180;
+      auto turn = [](const Vec3& v, const Vec3& ax, double a) { const Vec3 n = ax.normalized(); return v * std::cos(a) + n.cross(v) * std::sin(a) + n * (n.dot(v) * (1 - std::cos(a))); };
+      Vec3 v = toonSunNow(); v = turn(v, C.upVec(), d.x() * k); v = turn(v, C.right(), d.y() * k); toonSunTo(v.normalized());
+      ui::hud(toonSunText(), 0); };
     toonTimer_ = new QTimer(this); toonTimer_->setSingleShot(true); toonTimer_->setInterval(250);
-    connect(toonTimer_, &QTimer::timeout, this, [this] { if (scene_.toonView.on) toonMapsRefresh(paint_->doc.activeSet()); });
-    connect(paint_, &PaintSession::pixelsChanged, this, [this] { if (scene_.toonView.on) toonTimer_->start(); });
-    connect(paint_, &PaintSession::layersChanged, this, [this] { if (scene_.toonView.on) toonTimer_->start(); }); }
+    // (02.12 rec, "still an unpleasant delay": in the Standard display the stroke reached the model only after the pen stopped — the maps
+    //  were composed 250 ms after the last change and never while a stroke went on. They are composed in parts cheaply now (the stroke's
+    //  tiles, the maps it writes, the steps sent to the GPU by parts): a stroke on the model shows as it is laid, every 40 ms. Not for a
+    //  stroke on the texture — its picture is held across the steps, and composing switches the UV sets)
+    toonLive_ = new QTimer(this); toonLive_->setSingleShot(true); toonLive_->setInterval(25);
+    connect(toonLive_, &QTimer::timeout, this, [this] {
+      if (!paintProj_ || !paintProj_->going() || (paint_->strokeGoing && paint_->strokeGoing())) return;
+      ProfScope pl("toonLive"); const std::set<QString> st = toonStale_; for (const QString& n : st) if (toonUsesSmart(n)) toonMapsRefresh(n); });
+    connect(toonTimer_, &QTimer::timeout, this, [this] {
+      // (01.12 rec 16:25, "erased on the map, not on the model": the pen held still for a moment in the middle of a long stroke let this run —
+      //  the map's make-up taken as it was then; the rest of the stroke went into the same picture, so the next time the map looked the same
+      //  and was left: the stroke's end never reached the shader (a straight-edged piece of it did). Not while a stroke is being laid)
+      if ((paint_->strokeGoing && paint_->strokeGoing()) || viewport_->paintStroking()) { toonTimer_->start(); return; }
+      { const bool ed = paint_->edits != autoEdits_; autoEdits_ = paint_->edits; matLibAutoPaintNow(ed); }   /* (instances made after the author's own edits; their maps followed after every change — an undo too) */   /* (the author's own strokes / layers — not a project's layers read in) */ if (toonUsesSmart(paint_->doc.activeSet())) toonMapsRefresh(paint_->doc.activeSet());
+      // (02.12 rec, "the brush does not paint" — blue on the shoe's gem, the Staf set, while the Manager showed the Cloth set: the stroke went in,
+      //  but only the set shown was composed again; the other set's maps stayed as they were until the room changed. Every set painted since)
+      { const std::set<QString> st = toonStale_; for (const QString& n : st) if (n != paint_->doc.activeSet() && toonUsesSmart(n)) toonMapsRefresh(n); } });   // (a SmartTexture of the set painted, worn by a material: it follows the strokes)
+    // (where the pixels changed — a stroke's tiles: only that part of the SmartTextures is composed again; none given — all of it)
+    // (02.12 rec, "drawing with a long delay — impossible to draw so": the brush's maps carried the set's count of pixel changes, the flow
+    //  among them while it was on in the brush — every colour stroke composed the flow anew: smoothed, its islands found, 0.9 s at each
+    //  pause. The flow now only when a stroke wrote it, or the change is not a stroke's (an undo, a layer — all of it))
+    auto flowMark = [this](const QString& set, const QRect& r) { if (r.isNull() || std::find(paint_->strokeMaps.begin(), paint_->strokeMaps.end(), paint::Channel::Flow) != paint_->strokeMaps.end()) flowTouched_.insert(set); };
+    connect(paint_, &PaintSession::pixelsChanged, this, [this, flowMark](const QRect& r) { const QString set = paint_->doc.activeSet(); toonStale_.insert(set); toonPixRev_[set]++; flowMark(set, r);
+      if (r.isNull()) toonDirtyWhole_.insert(set); else toonDirtyAdd(set, r); toonTimer_->start(); if (!r.isNull() && paintProj_ && paintProj_->going() && !toonLive_->isActive()) toonLive_->start(); });
+    connect(paint_, &PaintSession::layersChanged, this, [this] { toonAllStale_ = true; toonAllDone_.clear(); toonTimer_->start(); });
+    connect(paint_, &PaintSession::setPixels, this, [this, flowMark](const QString& set, const QRect& r) { toonStale_.insert(set); toonPixRev_[set]++; flowMark(set, r);
+      if (r.isNull()) toonDirtyWhole_.insert(set); else toonDirtyAdd(set, r); toonTimer_->start(); if (!r.isNull() && paintProj_ && paintProj_->going() && !toonLive_->isActive()) toonLive_->start(); });   // (another UV set painted / undone: its SmartTextures and the materials' maps follow too)
+    paint_->edited = [this] { toonTimer_->start(); };
+    paint_->openHairPanel = [this](const QString& k) {
+      if (k == "flows") { flowWearAll(); viewport_->setPaintDisp("hairgrid"); paintPop(flowsPop_, panelsBtn_, [this] { return makeHairFlowsPanel(); }, tr("Hair flows")); if (flowsPop_ && flowsPop_->isVisible()) flowsPop_->move(QCursor::pos() + QPoint(-40, 12)); }
+      else { flowWearAll(); viewport_->setPaintDisp("hair"); paintPop(shapePop_, panelsBtn_, [this] { return makeHairShapePanel(); }, tr("Highlight shape")); if (shapePop_ && shapePop_->isVisible()) shapePop_->move(QCursor::pos() + QPoint(-40, 12)); } };
+    paint_->mapGround = [this](paint::Channel ch, const QString& set) -> QColor { if (ch != paint::Channel::Shade) return {}; const QString k = toonKeyOfSet(set);
+      return k.isEmpty() ? QColor() : toon::col(scene_.toonView.lib.paramsOfKey(k), "shadeColor"); };
+    paint_->setMapGround = [this](paint::Channel ch, const QString& set, const QColor& c) { if (ch != paint::Channel::Shade) return; auto& L = scene_.toonView.lib; const QString k = toonKeyOfSet(set); if (k.isEmpty()) return;
+      // (the tint is the material's — the base for the biggest parts; an instance that has its own Tint keeps it)
+      QString mid = k.mid(2);
+      if (k.startsWith("i:")) for (auto& i : L.insts) if (i.id == mid) { if (i.over.contains("shadeColor")) { i.over["shadeColor"] = c.name(); mid.clear(); } else mid = i.material; break; }
+      if (!mid.isEmpty()) for (auto& m : L.mats) if (m.id == mid) m.params["shadeColor"] = c.name();
+      toonLibWrite(); }; }
   // (the live gradients: where the surface lies under every texel of a UV set — the bake's own picture of it, made again only when
   // the scene's shapes or UVs changed)
   paint_->doc.positionsOf = [this](const QString& set, int w, int h, const float*& p, const float*& n) {
     const auto& G = viewport_->pvBakeGeom(set, w, h); if (G.w != w || G.h != h || G.p.empty()) return false; p = G.p.data(); n = G.n.data(); return true; };
   paint_->doc.geomRevOf = [this](const QString&) { return viewport_->pvGeomRev(); };
+  // (03.12, the strands layer: the flows over a set's texels — baked again only when the flows, the shapes or the size changed)
+  paint_->doc.flowFieldOf = [this](const QString& set, int w, int h) -> QImage {
+    struct K { QByteArray sig; qint64 rev = -1; int w = 0, h = 0; QImage im; }; static std::map<QString, K> kept;
+    const QByteArray sig = flowSigOf(set); const qint64 rev = viewport_->pvGeomRev(); K& k = kept[set];
+    if (k.sig == sig && k.rev == rev && k.w == w && k.h == h) return k.im;
+    k.sig = sig; k.rev = rev; k.w = w; k.h = h; k.im = sig.isEmpty() ? QImage() : flowCoordsBake(set, QSize(w, h), true); return k.im; };
+  // (03.12, the ring highlight: the head's centre and axes — the head locator's; without it the hair's centre by the flows' hint, the world's axes)
+  paint_->doc.headFrameOf = [this](double c[3], double up[3], double right[3], double fwd[3]) {
+    const auto& H = scene_.toonView.lib.head; if (H.on) { H.axes(fwd, up, right); for (int k = 0; k < 3; k++) c[k] = H.pos[k]; return true; }
+    const Vec3 p = flow::headCenter(scene_); c[0] = p.x; c[1] = p.y; c[2] = p.z; up[0] = 0; up[1] = 1; up[2] = 0; right[0] = 1; right[1] = 0; right[2] = 0; fwd[0] = 0; fwd[1] = 0; fwd[2] = 1; return true; };
   // (an object shadow's casters: the named meshes' triangles — hidden ones too, the hair hidden to paint under it still casts)
   paint_->castersOf = [this](const QStringList& names) -> std::shared_ptr<const paint::TriMesh> {
     static QStringList kn; static qint64 kr = -1; static std::shared_ptr<const paint::TriMesh> kept;
@@ -194,7 +328,9 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
   auto* v = new QVBoxLayout(app); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(0);
   // (the two bars at the window's top, across its whole width — over the docks at its sides as well as the middle)
   { auto* bars = new QWidget(this); bars->setObjectName("barsTop"); auto* bv = new QVBoxLayout(bars); bv->setContentsMargins(0, 0, 0, 0); bv->setSpacing(0);
-    bv->addWidget(buildTopBar()); bv->addWidget(buildBar2()); setMenuWidget(bars); }
+    // (each in a strip that scrolls sideways when the window is narrower than the bar — GitHub #2 — and ends where the corner's
+    // pictures begin: the rooms, the hotkeys, the Maranspector, the FAQ — 374 px, as resizeEvent places them)
+    bv->addWidget(new ui::ScrollStrip(buildTopBar(), kCornerW, bars)); bv->addWidget(new ui::ScrollStrip(buildBar2(), kCornerW, bars)); setMenuWidget(bars); }
   auto* main = new QHBoxLayout; main->setContentsMargins(0, 0, 0, 0); main->setSpacing(0);
 
   // the Topology room's mode strip (left of the outliner — only there), the outliner: the scene tree and the Curves column
@@ -245,8 +381,9 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
       d->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable); d->setStyleSheet(paintLeft_->sheet()); d->hide();
       connect(d, &QDockWidget::dockLocationChanged, this, [this] { paintDocksSave(); }); connect(d, &QDockWidget::topLevelChanged, this, [this] { paintDocksSave(); });
       connect(d->toggleViewAction(), &QAction::toggled, this, [this] { if (!isMinimized()) paintDocksSave(); }); paintDocks_.push_back(d); };
-    mk("pdTools", tr("Tools"), paintLeft_->toolsPart()); mk("pdBrushes", tr("Brushes"), paintLeft_->brushListPart()); mk("pdSettings", tr("Tool settings"), paintLeft_->settingsPart());
-    mk("pdManager", tr("Manager"), paintLeft_->managerPart()); mk("pdPalette", tr("Palette"), scroll(makePaintPalettePanel(paint_))); mk("pdLayers", tr("Layers"), scroll(makePaintLayersPanel(paint_, viewport_)));
+    mk("pdTools", tr("Tools"), scroll(paintLeft_->toolsPart()));   // (in scroll areas: a low screen — GitHub #2 — no longer makes the window taller than it)
+    mk("pdBrushes", tr("Brushes"), paintLeft_->brushListPart()); mk("pdSettings", tr("Tool settings"), paintLeft_->settingsPart());
+    mk("pdManager", tr("Manager"), scroll(paintLeft_->managerPart())); mk("pdPalette", tr("Palette"), scroll(makePaintPalettePanel(paint_))); mk("pdLayers", tr("Layers"), scroll(makePaintLayersPanel(paint_, viewport_)));
     mk("pdReference", tr("Reference"), makePaintReferencePanel(paint_));
     { auto* paS = qobject_cast<QScrollArea*>(paintDock("pdPalette")->widget());   // (the palette's panel as tall as what it holds — no empty space left under it, the author, 17.11)
       auto fit = [paS] { QWidget* in = paS->widget(); const int wd = std::max(80, paS->viewport()->width()); const int hh = in->hasHeightForWidth() ? in->heightForWidth(wd) : in->sizeHint().height(); paS->setMaximumHeight(std::max(60, hh + 4)); };
@@ -273,6 +410,30 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
   for (QPushButton* b : {roomHair_, roomTopo_, roomPaint_, keysBtn_}) { b->setParent(this); b->setFixedSize(56, 56); b->setIconSize(QSize(50, 50)); b->setCursor(Qt::PointingHandCursor); b->setFocusPolicy(Qt::NoFocus);
     b->setStyleSheet("QPushButton{border:2px solid transparent;border-radius:12px;background:transparent;padding:0} QPushButton:hover{border-color:#5b6b88} QPushButton:checked{border-color:#6f9fe8;background:#25344d}"); b->show(); }
   keysBtn_->setToolTip(tr("Hotkeys: the hotkey manager — every key, your own pie menus; hover a button and press End to give it a key"));
+  { // (30.11, the author: "a switch of the controls from the presets — ZB-like to paint with a tablet": the camera and the brush on the
+    //  mouse at once, left of the rooms; the finer settings stay in Hotkeys → Mouse)
+    auto* m = new QMenu(ctrlBtn_);
+    struct P { const char* nav; const char* paint; const char* text; };
+    static const P presets[] = {{"standard", "coat", QT_TRANSLATE_NOOP("QObject", "Standard, like 3D-Coat — the pen on empty space orbit, Space + pen pan, Ctrl + Space + pen zoom, Alt + LMB orbit; RMB drag — the brush size")},
+                                {"zbrush", "zb", QT_TRANSLATE_NOOP("QObject", "ZBrush-like, for a tablet — the pen on empty space orbit, Alt + drag pan, Alt let go while dragging — zoom; the pen's RMB orbit; Ctrl + the pen's RMB drag — the brush size and hardness")},
+                                {"standard", "ps", QT_TRANSLATE_NOOP("QObject", "Photoshop / Substance — Ctrl + RMB drag: the size and hardness, Alt + click: the colour")},
+                                {"blender", "coat", QT_TRANSLATE_NOOP("QObject", "Blender-like — MMB orbit, Shift + MMB pan, Ctrl + MMB zoom")},
+                                {"maya", "coat", QT_TRANSLATE_NOOP("QObject", "Maya-like — Alt + LMB orbit, Alt + MMB pan, Alt + RMB zoom")},
+                                {"max", "coat", QT_TRANSLATE_NOOP("QObject", "3ds Max-like — Alt + MMB orbit, MMB pan, Ctrl + Alt + MMB zoom")}};
+    for (const P& p : presets) { QAction* a = m->addAction(QObject::tr(p.text)); a->setCheckable(true); a->setData(QStringList{p.nav, p.paint});
+      connect(a, &QAction::triggered, this, [this, nav = QString(p.nav), paint = QString(p.paint), txt = QObject::tr(p.text)] {
+        auto& K = ui::Keymap::get(); const ui::NavScheme cur = K.nav(); ui::NavScheme s = ui::Keymap::navPreset(nav); s.preset = nav; s.rotation = cur.rotation; s.paint = paint; s.mainPie = cur.mainPie;
+        if (nav != "zbrush") s.opsPie = cur.opsPie.button == 3 && cur.opsPie.mods == 3 ? ui::NavBind{3, 1} : cur.opsPie;   // (ZBrush's Ctrl + RMB zoom moved the edits' pie: given back)
+        K.setNav(s); ctrlBtnSync(); ui::toast(tr("Controls: %1").arg(txt)); }); }
+    m->addSeparator();
+    { QAction* fr = m->addAction(tr("Paint: free turning, as 3D-Coat — the model laid any way, upside down too")); fr->setCheckable(true); fr->setObjectName("navFree");
+      fr->setToolTip(tr("On: the view turns round the screen's own axes — nothing keeps the up up, so an awkward place is turned to the hand. Off: turntable — the up stays up"));
+      connect(fr, &QAction::triggered, this, [this](bool on) { ui::NavScheme s = ui::Keymap::get().nav(); s.paintRotation = on ? "trackball" : "turntable"; ui::Keymap::get().setNav(s);
+        ui::toast(on ? tr("Paint: the view turns freely, as 3D-Coat") : tr("Paint: turntable — the up stays up")); });
+      connect(m, &QMenu::aboutToShow, fr, [fr] { fr->setChecked(ui::Keymap::get().nav().paintRotation != "turntable"); }); }
+    connect(m->addAction(tr("Fine settings — Hotkeys → Mouse…")), &QAction::triggered, keysBtn_, &QPushButton::click);
+    connect(m, &QMenu::aboutToShow, this, [this] { ctrlBtnSync(); });
+    ctrlBtn_->setMenu(m); ctrlBtnSync(); }
   cornerBg_ = new QWidget(this); cornerBg_->setAttribute(Qt::WA_TransparentForMouseEvents); cornerBg_->setAttribute(Qt::WA_StyledBackground); cornerBg_->show(); cornerBg_->lower();   // (behind the corner's pictures: the bars' lines fade out before them)
   { // (the two rooms one switch: side by side, the outer corners round; the room you are in — blue, the other dark)
     const QString on = "background:qlineargradient(x1:0,y1:1,x2:1,y2:0,stop:0 #2b3a7e,stop:1 #33729a)";
@@ -282,12 +443,26 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
     for (QPushButton* b : {roomHair_, roomTopo_, roomPaint_}) b->setIconSize(QSize(46, 46)); }
   insp_ = new InspectorWindow(vpBox_, viewport_); insp_->hide();
   hist_ = new HistoryBar(vpBox_, viewport_); hist_->hide();   // (the History slider: the Inspector's ⏱ History)
+  // (01.12 rec 21:49, the author: "the history bar is always one division, however many actions I make": in the Paint room the strokes go
+  //  to its own undo — the bar showed the scene's, one step "Project opened". There it shows the Paint room's steps: the opening, every
+  //  step that can be taken back (a stroke that wrote several maps — one), then the ones undone)
+  auto paintSteps = [this] { std::vector<std::pair<QString, int>> v; v.push_back({tr("Paint: as it was"), 0}); if (!paint_) return v;   // (label, 1 — undone)
+    auto name = [this](const PaintSession::Undo& u) { if (u.list) return tr("Layers changed"); const paint::Layer* l = paint_->doc.layer(u.layer);
+      return (u.multi.empty() ? tr("Paint") : tr("Stroke on the model")) + (l ? " · " + l->name : QString()); };
+    for (size_t i = 0; i < paint_->undo.size(); i++) { const int g = paint_->undo[i].group; if (g && i > 0 && paint_->undo[i - 1].group == g) continue; v.push_back({name(paint_->undo[i]), 0}); }
+    for (size_t k = paint_->redo.size(); k-- > 0;) { const int g = paint_->redo[k].group; if (g && k + 1 < paint_->redo.size() && paint_->redo[k + 1].group == g) continue; v.push_back({name(paint_->redo[k]), 1}); }
+    return v; };
+  hist_->altOn = [this] { return scene_.room == "paint" && paint_; };
+  hist_->altCount = [paintSteps] { return int(paintSteps().size()); };
+  hist_->altIndex = [paintSteps] { const auto v = paintSteps(); int i = 0; for (size_t k = 0; k < v.size(); k++) if (!v[k].second) i = int(k); return i; };
+  hist_->altLabel = [paintSteps](int i) { const auto v = paintSteps(); return i >= 0 && size_t(i) < v.size() ? v[size_t(i)].first : QString(); };
+  hist_->altGoTo = [this](int i) { if (!paint_) return; for (int guard = 0; guard < 200; guard++) { const int cur = hist_->index(); if (cur == i) break; if (cur > i ? !paint_->undoStroke() : !paint_->redoStroke()) break; } };
   insp_->historyShown = [this] { return hist_->isVisible(); };
   insp_->historyStyled = [this] { hist_->applyStyle(); };
   insp_->toggleHistory = [this] { if (hist_->isVisible()) hist_->hide(); else { hist_->sync(); hist_->place(); hist_->show(); hist_->raise(); } };
   ui::stepHook() = [this](const QString& msg) { viewport_->noteStep(msg, true); };   // (a message right after a step names it in the history)
   connect(viewport_, &Viewport::historyOverwritten, this, [this](int n, bool bySlider) {
-    ui::toast(tr("%1 later history step%2 overwritten").arg(n).arg(n == 1 ? "" : "s")); if (bySlider) extras::grant("stones"); });   // (the achievement: only a jump back by the History slider)
+    ui::toast(tr("%1 later history step%2 overwritten").arg(n).arg(n == 1 ? "" : hm::pl("s"))); if (bySlider) extras::grant("stones"); });   // (the achievement: only a jump back by the History slider)
   connect(inspBtn_, &QPushButton::clicked, this, [this] { if (insp_->isVisible()) { insp_->hide(); return; } insp_->sync(); insp_->place(); insp_->show(); insp_->raise(); });
 
   report_ = new ReportWindow(vpBox_, viewport_, &scene_); report_->hide();
@@ -323,6 +498,7 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
       if (pendOutliner_) rebuildOutliner(); pendOutliner_ = false; syncPanels(); });   // (a moment: the step's later signals in the same remaking)
   };
   connect(viewport_, &Viewport::selectionChanged, this, [refresh](const std::vector<int>&) { refresh(true, true); });
+  connect(viewport_, &Viewport::segSelChanged, this, [refresh] { refresh(true); });   // (a braid's segments picked: its panel and its scheme)
   connect(viewport_, &Viewport::sceneEdited, this, [refresh] { refresh(true); });
   connect(viewport_, &Viewport::changed, this, [this, refresh] { updateTitle(); refresh(false); });
   connect(viewport_, &Viewport::pieRequested, this, &MainWindow::openMainPie);
@@ -370,8 +546,6 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
     CocoonSystem* cs = viewport_->hair().cocoonSystem();
     viewport_->runEdit([cs](Scene& sc, Selection& sel, const CurveCache& cc) { QString m; int k = edit::makeLiveCocoon(sc, cc, cs, sel, &m); return k < 0 ? "!" + m : m; });
   });
-  connect(tools_, &ui::ToolBox::about, this, [] { QDesktopServices::openUrl(QUrl("https://catarackta.netlify.app")); });
-  connect(tools_, &ui::ToolBox::support, this, [] { QDesktopServices::openUrl(QUrl("https://boosty.to/catarackta/donate")); });
   connect(tools_, &ui::ToolBox::selCopy, this, [this] { runAction("copySel"); });
   ttools_ = new TopoTools(this, viewport_, [this](const QString& t) { pickTool(t); }); ttools_->hide();
   htools_ = new ui::HairToolWin(this, tools_->rows()); htools_->hide();
@@ -383,12 +557,21 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
   { ViewFrame::Hooks fh;                                      // (the viewport's frame: the wire, the grids, the axes, the room's display)
     fh.view = [this] { return scene_.fileRaw.value("settings").toObject().value("view").toObject(); };
     fh.setView = [this](const QString& k, const QJsonValue& v) { setViewSetting(k, v); };
+    // (the viewport's light: the project's sun — while dragged only shown, let go — written into the project)
+    fh.light = [this] { return scene_.toonView.lib.sun; };
+    fh.setLight = [this](const toon::Sun& s, bool done) { auto& T = scene_.toonView; if (T.lib.mats.empty()) toonLoadLib();
+      T.lib.sun = s; if (done) toonLibWrite(); else { viewport_->overlayTouch(); viewport_->requestUpdate(); } };
+    fh.setLightMode = [this](int mode) { auto& T = scene_.toonView; if (T.lib.mats.empty()) toonLoadLib();
+      const Vec3 now = toonSunNow(); T.lib.sun.mode = std::clamp(mode, 0, 2); toonSunTo(now); toonLibWrite(); };
+    fh.lightText = [this] { return toonSunText(); };
+    fh.lightVec = [this] { const Vec3 v = toonSunNow(); return std::array<double, 3>{v.x, v.y, v.z}; };
     auto popAt = [](QFrame* f, const QPoint& br) { f->adjustSize(); f->move(std::max(0, br.x() - f->width() + 1), br.y() + 6); f->show(); };
     fh.openHairDisplay = [this, popAt](const QPoint& br) { if (dispStrip_->isVisible()) { dispStrip_->hide(); return; } if (syncDisplay_) syncDisplay_(); popAt(dispStrip_, br); };
     fh.strip = [this] { return static_cast<QWidget*>(dispStrip_); }; fh.syncStrip = [this] { if (syncDisplay_) syncDisplay_(); };
     fh.openTopoDisplay = [this, popAt](const QPoint& br) { if (dispTopo_->isVisible()) { dispTopo_->hide(); return; } syncTopoDisplay(dispTopo_); popAt(dispTopo_, br); };
     new ViewFrame(vpBox_, viewport_, fh); }
   connect(viewport_, &Viewport::roomChanged, this, &MainWindow::applyRoom);
+  connect(viewport_, &Viewport::roomRequested, this, [this](const QString& r) { goRoom(r); });   // (a braid's segment into the Topology room and back)
   // (Topology: the mode / its selection / the picked polygroups — the panels a moment later, once for many)
   connect(viewport_, &Viewport::topoState, this, [refresh] { refresh(false); });   // (one remaking with the edits' own — not a second after it)
   syncPanels();
@@ -397,22 +580,22 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
 QWidget* MainWindow::buildTopBar() {
   auto* bar = new QWidget; bar->setObjectName("topbar"); bar->setFixedHeight(30);
   bar->setStyleSheet("#topbar{background:#262626;border-bottom:1px solid #3a3a3a} #topbar QPushButton{padding:3px 8px}");
-  auto* h = new QHBoxLayout(bar); h->setContentsMargins(8, 0, 130, 0); h->setSpacing(6);   // (room for the Maranspector and the FAQ)
-  auto* file = btn("📁 File", tr("File: recent projects, autosaves, migration and presets (Ctrl+O). Files can also be dropped onto the window"));
-  auto* save = btn("💾 Save", tr("Save project (Ctrl+S; Ctrl+Shift+S — save as)"));
-  auto* as = btn("⏱ Autosave", tr("Autosave settings: interval, number of copies, folder"));
-  auto* rl = btn("⟳ Reload", tr("Reload: restart the program and open the same project again (unsaved changes are kept)"));
-  auto* ex = btn(tr("Export"), tr("Export: the meshes (the selected ones, or all) as OBJ, FBX, glTF, PLY or STL — the path, format, scale and the normals type in the export window")); ex->setIcon(ui::icon("export")); ex->setIconSize(QSize(18, 18));
-  auto* br = btn("🔗 Bridge ▾", tr("Bridge: send the meshes straight into another program — Maya or Blender (live, over a local port) or a folder another program watches (Unreal, Unity, Godot, ZBrush…)"));
-  auto* sd = btn("⇪ Send", tr("Send the meshes over the bridge set up in 🔗 Bridge"));
-  dispBtn_ = btn("⚙ Interface ▾", tr("Interface: the size of the buttons, text and panels (the display settings moved to the viewport's frame — move the pointer to its top edge)"));
+  auto* h = new QHBoxLayout(bar); h->setContentsMargins(8, 0, 8, 0); h->setSpacing(6);   // (the corner's pictures: the strip ends before them)
+  auto* file = btn(tr("📁 File"), tr("File: recent projects, autosaves, migration and presets (Ctrl+O). Files can also be dropped onto the window"));
+  auto* save = btn(tr("💾 Save"), tr("Save project (Ctrl+S; Ctrl+Shift+S — save as)"));
+  auto* as = btn(tr("⏱ Autosave"), tr("Autosave settings: interval, number of copies, folder"));
+  // (⟳ Reload gone from the bar, 27.11 — the HTML version's need: the restart lives on as the interface size's Apply)
+  auto* ex = btn(tr("Export"), tr("Export: the meshes (the selected ones, or all) as OBJ, FBX, glTF, PLY or STL — the path, format, scale and the normals type in the export window")); ex->setIcon(ui::lineIcon("export")); ex->setIconSize(QSize(14, 14));
+  auto* br = btn(tr("🔗 Bridge ▾"), tr("Bridge: send the meshes straight into another program — Maya or Blender (live, over a local port) or a folder another program watches (Unreal, Unity, Godot, ZBrush…)"));
+  auto* sd = btn(tr("⇪ Send"), tr("Send the meshes over the bridge set up in 🔗 Bridge"));
+  dispBtn_ = btn(tr("⚙ Interface ▾"), tr("Interface: the size of the buttons, text and panels (the display settings moved to the viewport's frame — move the pointer to its top edge)"));
 #ifdef HM_DEVTOOLS
   // (the session's record — what is done, into a file to analyse; while it runs, annotations — the
   // camera, the project's state, a note and a drawing over the window's picture)
   { auto grabWin = [this] { return windowShot(true); };
     dev_ = new DevSession(this, viewport_, &scene_, grabWin, [this] { return displayName(); });
-    recBtn_ = btn("● Rec", tr("Record this session — the tools and actions used, the window's stalls, the messages — into a folder in Documents\\HairHarpy Sessions. Nothing is sent anywhere: send the folder to the author yourself if you want to help. Again — stop"));
-    noteBtn_ = btn("✎ Note", tr("F9: a note in the session's record — the camera, the project's state, your text and a drawing over a picture of the program's window"));
+    recBtn_ = btn(tr("● Rec"), tr("Record this session — the tools and actions used, the window's stalls, the messages — into a folder in Documents\\HairHarpy Sessions. Nothing is sent anywhere: send the folder to the author yourself if you want to help. Again — stop"));
+    noteBtn_ = btn(tr("✎ Note"), tr("F9: a note in the session's record — the camera, the project's state, your text and a drawing over a picture of the program's window"));
     recBtn_->setCheckable(true); noteBtn_->setVisible(false); recBtn_->setStyleSheet("color:#ff8080;font-weight:600");
     connect(recBtn_, &QPushButton::clicked, this, [this](bool on) { if (on) dev_->start(); else dev_->stop(); });
     connect(noteBtn_, &QPushButton::clicked, this, [this] { dev_->annotate(); });
@@ -431,17 +614,25 @@ QWidget* MainWindow::buildTopBar() {
     dev_->changed = [this] { recBtn_->setChecked(dev_->recording()); recBtn_->setText(dev_->recording() ? "■ Stop" : "● Rec"); recBtn_->setStyleSheet(dev_->recording() ? "color:#fff;background:#b02a2a;font-weight:600" : "color:#ff8080;font-weight:600"); noteBtn_->setVisible(dev_->recording());  if (refCanvas_) refCanvas_->syncRec(); };
   }
 #endif
-  panelsBtn_ = btn("▦ Panels ▾", tr("The Paint room's panels: show or hide each; drag a panel by its title to any edge, onto another (tabs) or out (its own window); Reset — as they were at first"));
+  panelsBtn_ = btn(tr("▦ Panels ▾"), tr("The Paint room's panels: show or hide each; drag a panel by its title to any edge, onto another (tabs) or out (its own window); Reset — as they were at first"));
   { auto* m = new QMenu(panelsBtn_); m->setToolTipsVisible(true);
     connect(m, &QMenu::aboutToShow, this, [this, m] { m->clear(); for (QDockWidget* d : paintDocks_) m->addAction(d->toggleViewAction()); m->addSeparator();
-      QAction* r = m->addAction(tr("Reset the panels' layout")); connect(r, &QAction::triggered, this, [this] { paintDocksDefault(); paintDocksSave(); ui::toast(tr("The panels as they were at first")); }); });
+      QAction* r = m->addAction(tr("Reset the panels' layout")); connect(r, &QAction::triggered, this, [this] { paintDocksDefault(); paintDocksSave(); ui::toast(tr("The panels as they were at first")); });
+      m->addSeparator(); connect(m->addAction(tr("Bake — the high-poly into the maps…")), &QAction::triggered, this, [this] { paintPop(bakePop_, panelsBtn_, [this] { QWidget* w = makePaintBakePanel(paint_, viewport_, &scene_); return w; }); });
+      connect(m->addAction(tr("Hair flows — the highlight's coordinates…")), &QAction::triggered, this, [this] { paintPop(flowsPop_, panelsBtn_, [this] { return makeHairFlowsPanel(); }, tr("Hair flows")); });
+      connect(m->addAction(tr("Highlight shape — painted along the flows…")), &QAction::triggered, this, [this] { paintPop(shapePop_, panelsBtn_, [this] { return makeHairShapePanel(); }, tr("Highlight shape")); }); });
     connect(panelsBtn_, &QPushButton::clicked, this, [this, m] { m->popup(panelsBtn_->mapToGlobal(QPoint(0, panelsBtn_->height() + 2))); }); panelsBtn_->hide(); }
-  for (QWidget* w : std::initializer_list<QWidget*>{file, save, as, rl, vsep(), ex, br, sd, vsep(), dispBtn_, panelsBtn_}) h->addWidget(w);
+  for (QWidget* w : std::initializer_list<QWidget*>{file, save, as, vsep(), ex, br, sd, vsep(), dispBtn_, panelsBtn_}) h->addWidget(w);
+  { // (30.11 rec, the author: "not a big button — just Navigation: and a drop-down with the name"; its menu is made with the corner's)
+    auto* nl = new QLabel(tr("Navigation:")); nl->setStyleSheet("color:#8a8f99;padding-left:4px");
+    ctrlBtn_ = new QToolButton; ctrlBtn_->setPopupMode(QToolButton::InstantPopup); ctrlBtn_->setFocusPolicy(Qt::NoFocus); ctrlBtn_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    ctrlBtn_->setStyleSheet("QToolButton{padding:1px 6px;border:1px solid #3a3a3a;border-radius:3px;background:#2b2b2b;color:#d8dbe2} QToolButton:hover{border-color:#5b6b88} QToolButton::menu-indicator{image:none}");
+    h->addWidget(vsep()); h->addWidget(nl); h->addWidget(ctrlBtn_); }
 #ifdef HM_DEVTOOLS
   h->addWidget(vsep()); h->addWidget(recBtn_); h->addWidget(noteBtn_);   // (development: after Display)
 #endif
   // (PDO and the display settings: in the viewport's frame)
-  auto* gh = btn("Ghost", tr("The ghost's wire shown / hidden (hidden — nothing snaps to it either)")); gh->setCheckable(true); h->addWidget(gh);
+  auto* gh = btn(tr("Ghost"), tr("The ghost's wire shown / hidden (hidden — nothing snaps to it either)")); gh->setCheckable(true); h->addWidget(gh);
   auto syncGh = [this, gh] { gh->setVisible(viewport_->room() == "topo" && viewport_->ghostAny()); QSignalBlocker b(gh); gh->setChecked(viewport_->gho.show); };
   connect(gh, &QPushButton::clicked, this, [this, syncGh] { viewport_->gho.show = !viewport_->gho.show; viewport_->saveGhostPrefs(); viewport_->ghostChanged(); emit viewport_->topoState(); syncGh(); });
   connect(viewport_, &Viewport::topoState, this, syncGh); connect(viewport_, &Viewport::changed, this, syncGh); connect(viewport_, &Viewport::roomChanged, this, syncGh); connect(viewport_, &Viewport::sceneEdited, this, syncGh); syncGh();
@@ -451,13 +642,15 @@ QWidget* MainWindow::buildTopBar() {
   connect(viewport_, &Viewport::changed, this, [this] { syncUnhide(); });
   connect(viewport_, &Viewport::topoState, this, [this] { syncUnhide(); });
   paintTop_ = makePaintTopBar(paint_, viewport_, [this] { openMaterialEditor(this, paint_, [this] { emit paint_->settingsChanged(); }, [this] { viewport_->setPaintDisp("material"); }); }); paintTop_->hide(); h->addWidget(vsep()); h->addWidget(paintTop_);   // (the Paint room: Symmetry, the display mode, the map painted)
-  bakeBtn_ = btn(tr("Bake ▾"), tr("Bake: the high-poly's detail into the low-poly's maps (normal, AO, curvature…), all or by the Bake mask")); bakeBtn_->hide(); h->addWidget(bakeBtn_);
+  bakeBtn_ = btn(tr("Bake ▾"), tr("Bake: the high-poly's detail into the low-poly's maps (normal, AO, curvature…), all or by the Bake mask")); bakeBtn_->hide();   // (30.11 rec: off the bar — Panels ▾ → Bake…)
+  { // (30.11 rec, the author: "instead of Bake — the icons of the drawing modes that are on"; a click on one — its value / colour menu)
+    modesRow_ = new QWidget; auto* mh = new QHBoxLayout(modesRow_); mh->setContentsMargins(4, 0, 4, 0); mh->setSpacing(2); modesRow_->hide(); h->addWidget(modesRow_); }
   connect(bakeBtn_, &QPushButton::clicked, this, [this] { paintPop(bakePop_, bakeBtn_, [this] { QWidget* w = makePaintBakePanel(paint_, viewport_, &scene_); return w; }); });
   h->addStretch(1);
   connect(file, &QPushButton::clicked, this, [this] { runAction("open"); });
   connect(save, &QPushButton::clicked, this, [this] { saveProject(false); });
   connect(as, &QPushButton::clicked, this, [this] { files::openAutosaveDialog(this, files::baseName(displayName()), asMsg_, [this] { autosaveNow(true); }); });
-  connect(rl, &QPushButton::clicked, this, [this] { reloadApp(); });
+
   expBtn_ = ex; brgBtn_ = br; sendBtn_ = sd;
   connect(ex, &QPushButton::clicked, this, [this, ex] {
     if (viewport_->room() != "paint") { openExportPanel(ex, viewport_, &scene_); return; }
@@ -467,10 +660,14 @@ QWidget* MainWindow::buildTopBar() {
     if (viewport_->room() != "paint") { openBridgePanel(br, viewport_, &scene_, [this] { updateSendBtn(); }); return; }
     paintPop(bridgePop_, br, [this, br] { auto* w = new QWidget; auto* v = new QVBoxLayout(w); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(6);   // (the Paint room: the painting editors' bridge, and the meshes' one below)
       QWidget* pb = makePaintBridgePanel(paint_, viewport_, &scene_); v->addWidget(pb);
+      // (02.12 rec, the author: "why is the sending to ZBrush on the Paint room's bar — it belongs in the bridge": the meshes' send is here)
+      sendInBridge_ = new QPushButton; v->addWidget(sendInBridge_);
+      connect(sendInBridge_.data(), &QPushButton::clicked, this, [this] { if (bridgePop_) bridgePop_->hide(); runAction("bridgeSend"); }); updateSendBtn();
       auto* mb = new QPushButton(tr("Meshes: Maya / Blender / a folder…")); mb->setToolTip(tr("The meshes' bridge — as in the other rooms")); v->addWidget(mb);
       connect(mb, &QPushButton::clicked, this, [this, br] { if (bridgePop_) bridgePop_->hide(); openBridgePanel(br, viewport_, &scene_, [this] { updateSendBtn(); }); });
       return w; }); });
   connect(sd, &QPushButton::clicked, this, [this] { runAction("bridgeSend"); });
+  connect(viewport_, &Viewport::roomChanged, this, [this] { updateSendBtn(); });
   updateSendBtn();
   dispStrip_ = qobject_cast<QFrame*>(buildDisplayStrip());
   dispTopo_ = makeTopoDisplay(this, viewport_, &scene_, [this] { return scene_.fileRaw.value("settings").toObject().value("view").toObject(); }, [this](const QString& k, const QJsonValue& v) { setViewSetting(k, v); });
@@ -501,22 +698,22 @@ QWidget* MainWindow::buildDisplayStrip() {
   { auto* xr = new QHBoxLayout; xr->setSpacing(6); xr->addWidget(xl); xr->addWidget(xs); xr->addWidget(xv); h->addLayout(xr); }
   struct T { const char *key, *label, *tip, *op; double def; };
   const T ts[] = {
-    {"showAnchors", "● Anchors", "Show / hide anchors", "anchorOpacity", 1},
-    {"showCurves", "∿ Curves", "Show / hide curves", "curveOpacity", 1},
-    {"showGuides", "┼ Guides", "Show / hide guide lines", "guideOpacity", 1},
-    {"showGrid", "║ Edges", "Show / hide the lines along: the NURBS surfaces' width segments (between their two curves) and their curves' places at the edges, and the crowns' edges from the lower connector up to the parting", nullptr, 1},
-    {"showLoops", "☰ Loops", "Show / hide the loops across: the cocoons' loops on their locks and the crowns' loops (ring by ring, and the parting line). The slider — the lines' opacity (Edges too)", "gridOpacity", 1},
-    {"showSurfaces", "◧ NURBS", "Show / hide the NURBS surfaces (walls, crown, caps, fill-hole previews). The slider — their opacity: 100 — solid", "surfOpacity", 0.85},
-    {"showMods", "⬡ Modifiers", "Show / hide the profile modifiers' tubes. The slider — their opacity (100 — solid, nothing shows through). X-ray still makes them see-through", "modOpacity", 0.45},
+    {"showAnchors", QT_TRANSLATE_NOOP("QObject", "● Anchors"), QT_TRANSLATE_NOOP("QObject", "Show / hide anchors"), "anchorOpacity", 1},
+    {"showCurves", QT_TRANSLATE_NOOP("QObject", "∿ Curves"), QT_TRANSLATE_NOOP("QObject", "Show / hide curves"), "curveOpacity", 1},
+    {"showGuides", QT_TRANSLATE_NOOP("QObject", "┼ Guides"), QT_TRANSLATE_NOOP("QObject", "Show / hide guide lines"), "guideOpacity", 1},
+    {"showGrid", QT_TRANSLATE_NOOP("QObject", "║ Edges"), QT_TRANSLATE_NOOP("QObject", "Show / hide the lines along: the NURBS surfaces' width segments (between their two curves) and their curves' places at the edges, and the crowns' edges from the lower connector up to the parting"), nullptr, 1},
+    {"showLoops", QT_TRANSLATE_NOOP("QObject", "☰ Loops"), QT_TRANSLATE_NOOP("QObject", "Show / hide the loops across: the cocoons' loops on their locks and the crowns' loops (ring by ring, and the parting line). The slider — the lines' opacity (Edges too)"), "gridOpacity", 1},
+    {"showSurfaces", QT_TRANSLATE_NOOP("QObject", "◧ NURBS"), QT_TRANSLATE_NOOP("QObject", "Show / hide the NURBS surfaces (walls, crown, caps, fill-hole previews). The slider — their opacity: 100 — solid"), "surfOpacity", 0.85},
+    {"showMods", QT_TRANSLATE_NOOP("QObject", "⬡ Modifiers"), QT_TRANSLATE_NOOP("QObject", "Show / hide the profile modifiers' tubes. The slider — their opacity (100 — solid, nothing shows through). X-ray still makes them see-through"), "modOpacity", 0.45},
   };
   for (const T& t : ts) {
-    auto* b = btn(t.label, tr(t.tip)); b->setCheckable(true); dispToggles_[t.key] = b;
+    auto* b = btn(QObject::tr(t.label), QObject::tr(t.tip)); b->setCheckable(true); dispToggles_[t.key] = b;
     QString key = t.key; connect(b, &QPushButton::toggled, this, [this, key](bool on) { setViewSetting(key, on); });
     auto* g = new QHBoxLayout; g->setSpacing(4); g->addWidget(b);
     if (t.op) g->addWidget(slider(t.op, 0.05, 1, 0.05, t.def, 64, tr("Opacity")));
     h->addLayout(g);
   }
-  auto* one = btn("◐ One colour", tr("One colour: the walls, crowns, caps, meshes and imported meshes all in the colour on the right — the groups' colours are ignored (the head stays as it is). Off — the colour is for the imported meshes and for whatever is outside the coloured groups"));
+  auto* one = btn(tr("◐ One colour"), tr("One colour: the walls, crowns, caps, meshes and imported meshes all in the colour on the right — the groups' colours are ignored (the head stays as it is). Off — the colour is for the imported meshes and for whatever is outside the coloured groups"));
   one->setCheckable(true); dispToggles_["oneColor"] = one;
   connect(one, &QPushButton::toggled, this, [this](bool on) { setViewSetting("oneColor", on); });
   auto* col = btn(""); col->setFixedSize(26, 20); col->setToolTip(tr("The model colour (off: the imported meshes and whatever is outside the coloured groups)"));
@@ -547,13 +744,13 @@ QWidget* MainWindow::buildDisplayStrip() {
 QWidget* MainWindow::buildBar2() {
   auto* bar = new QWidget; bar->setObjectName("bar2"); bar->setFixedHeight(30);
   bar->setStyleSheet("#bar2{background:#262626;border-bottom:1px solid #3a3a3a} #bar2 QPushButton{padding:2px 8px}");
-  auto* h = new QHBoxLayout(bar); h->setContentsMargins(0, 0, 130, 0);   /* (room for the Maranspector and the FAQ) */ h->setSpacing(0);
+  auto* h = new QHBoxLayout(bar); h->setContentsMargins(0, 0, 8, 0);   /* (the corner's pictures: the strip ends before them) */ h->setSpacing(0);
   // the outliner's head
   auto* ol = new QWidget; ol->setFixedWidth(outliner_->paneWidth()); ol->setObjectName("olHead"); ol->setStyleSheet("#olHead{border-right:1px solid #3a3a3a}"); olHead_ = ol;
   auto* oh = new QHBoxLayout(ol); oh->setContentsMargins(6, 0, 6, 0); oh->setSpacing(4);
   auto* imp = btn("+", tr("Add: import the reference head or a mesh (OBJ / GLB / GLTF / FBX), or make a primitive — a cube, a sphere, a cylinder… (on the window's top)")); imp->setStyleSheet("font-size:16px;font-weight:bold;padding:0 9px");
   auto* wire = btn("W", tr("Wireframe: the head and the imported meshes in the Hair room; in the Topology room — every mesh that isn't a reference")); wire->setCheckable(true);
-  auto* sr = btn("Aa", tr("Smart Rename (Shift+F2): tidy names and numbers, prefixes, find & replace, sort by connections")); sr->setStyleSheet("font-size:11px");
+  auto* sr = btn(tr("Aa"), tr("Smart Rename (Shift+F2): tidy names and numbers, prefixes, find & replace, sort by connections")); sr->setStyleSheet("font-size:11px");
   auto* lab = new QLabel(tr("Outliner")); lab->setProperty("mut", true);
   auto* ccb = btn("◍", tr("Fold / unfold the Cocoons section of the outliner")); ccb->setCheckable(true); ccb->setChecked(!outliner_->cocoonsFolded());
   connect(ccb, &QPushButton::clicked, this, [this, ccb] { outliner_->toggleCocoons(); ccb->setChecked(!outliner_->cocoonsFolded()); });
@@ -567,7 +764,7 @@ QWidget* MainWindow::buildBar2() {
   // the viewport bar
   auto* vp = new QWidget; auto* vh = new QHBoxLayout(vp); vh->setContentsMargins(10, 0, 10, 0); vh->setSpacing(8);
   auto* gl = new QLabel(tr("Gizmo")); gl->setProperty("mut", true); gl->setObjectName("gzLabel"); vh->addWidget(gl);
-  gzSpace_ = btn("🌐 World", tr("Gizmo axes: World / Local (Shift+W)")); vh->addWidget(gzSpace_);
+  gzSpace_ = btn(tr("🌐 World"), tr("Gizmo axes: World / Local (Shift+W)")); vh->addWidget(gzSpace_);
   connect(gzSpace_, &QPushButton::clicked, this, [this] { runAction("gizmoSpace"); });
   { auto* gc = btn("⊙", tr("Local axes: the gizmo (pivot) of the selected meshes to the middle of their geometry")); gc->setObjectName("gzCentre"); gc->setVisible(false); vh->addWidget(gc);
     connect(gc, &QPushButton::clicked, this, [this] { int n = 0; for (int id : viewport_->selection().items) { const Item* it = scene_.item(id); const PolyMesh* B = it ? (it->base ? it->base.get() : it->poly.get()) : nullptr;
@@ -584,11 +781,11 @@ QWidget* MainWindow::buildBar2() {
     });
   }
   vh->addLayout(axes); vh->addWidget(vsep());
-  auto* cam = btn("🎥 Camera ▾", tr("Camera: reset, perspective / orthographic, views, split screen"));
+  auto* cam = btn(tr("🎥 Camera ▾"), tr("Camera: reset, perspective / orthographic, views, split screen"));
   connect(cam, &QPushButton::clicked, this, [this, cam] { if (cameraMenuOpen()) closeCameraMenu(); else openCameraMenu(this, viewport_, cam->mapToGlobal(QPoint(0, cam->height() + 2))); });
-  auto* ref = btn("🖼 Reference ▾", tr("References: a reference board window (like PureRef) and reference planes with images in the views"));
+  auto* ref = btn(tr("🖼 Reference ▾"), tr("References: a reference board window (like PureRef) and reference planes with images in the views"));
   connect(ref, &QPushButton::clicked, this, [this, ref] { if (refMenuOpen()) closeRefMenu(); else openRefMenu(this, viewport_, &scene_, board_, ref->mapToGlobal(QPoint(0, ref->height() + 2))); });
-  soloBtn_ = btn("◎ Solo", tr("Solo: only the group you work in is shown (like Ctrl+Shift+H) — select something in another group and it switches to that one. Ctrl+H / Shift+H / Ctrl+Shift+H switch it off. The Topology room: only the selected object — RMB: its folder, or the object with its high-poly"));
+  soloBtn_ = btn(tr("◎ Solo"), tr("Solo: only the group you work in is shown (like Ctrl+Shift+H) — select something in another group and it switches to that one. Ctrl+H / Shift+H / Ctrl+Shift+H switch it off. The Topology room: only the selected object — RMB: its folder, or the object with its high-poly"));
   soloBtn_->setCheckable(true); soloBtn_->setChecked(viewport_->solo());
   connect(soloBtn_, &QPushButton::clicked, this, [this](bool on) { viewport_->setSolo(on); });
   // (the Topology room, RMB: what Solo shows — the selected object, its folder, the object with its high-poly)
@@ -601,13 +798,13 @@ QWidget* MainWindow::buildBar2() {
       const QString key = k; connect(a, &QAction::triggered, this, [this, key] { viewport_->setSoloTopo(key); }); }
     menu.exec(soloBtn_->mapToGlobal(at)); });
   connect(viewport_, &Viewport::soloChanged, soloBtn_, [this](bool on) { QSignalBlocker b(soloBtn_); soloBtn_->setChecked(on); });
-  lockSelBtn_ = btn("⧉ Lock select", tr("Lock selection mode: a click on a curve, a wall or a profile modifier selects every curve of its lock (the curves joined by walls). Shift — add / remove the whole lock"));
+  lockSelBtn_ = btn(tr("⧉ Lock select"), tr("Lock selection mode: a click on a curve, a wall or a profile modifier selects every curve of its lock (the curves joined by walls). Shift — add / remove the whole lock"));
   lockSelBtn_->setCheckable(true); lockSelBtn_->setChecked(QSettings().value("lockSel").toBool());
   viewport_->lockSel = lockSelBtn_->isChecked();
   connect(lockSelBtn_, &QPushButton::toggled, this, [this](bool on) { viewport_->lockSel = on; QSettings().setValue("lockSel", on); ui::toast(on ? QObject::tr("Lock select: a click selects every curve of the lock") : QObject::tr("Lock select off")); });
   vh->addWidget(cam); vh->addWidget(ref); vh->addWidget(soloBtn_); vh->addWidget(lockSelBtn_); vh->addWidget(vsep());
   // (Floor, Axes: in the viewport's frame — ViewFrame)
-  paintMode_ = makePaintModeBar(paint_, viewport_, [this](bool on) { if (paintProj_) paintProj_->on = on; }); paintMode_->hide(); vh->addWidget(paintMode_);   // (the Paint room: the brush's quick settings, the map's own)
+  paintMode_ = scrollableBar(makePaintModeBar(paint_, viewport_, [this](bool on) { if (paintProj_) paintProj_->on = on; })); paintMode_->hide(); vh->addWidget(paintMode_);   // (the Paint room: the brush's quick settings, the map's own)
   vh->addStretch(1);
   auto* rh = btn("", tr("Hair room: curves, NURBS walls, cocoons, conversion into hair meshes")); rh->setCheckable(true); rh->setChecked(true);
   auto* rt = btn("", tr("Topology room: retopology — its own outliner, selection modes (object / polygon / edge / vertex), Cursor and gizmo")); rt->setCheckable(true);
@@ -620,7 +817,7 @@ QWidget* MainWindow::buildBar2() {
   connect(rt, &QPushButton::clicked, this, [this] { goRoom("topo"); });
   connect(rp, &QPushButton::clicked, this, [this] { goRoom("paint"); });
   // (the rooms and the hotkeys: big pictures by the FAQ — placed over the bars in the constructor, see resizeEvent)
-  auto* keys = btn("⌨ Hotkeys", tr("Hotkey manager"));
+  auto* keys = btn(tr("⌨ Hotkeys"), tr("Hotkey manager"));
   connect(keys, &QPushButton::clicked, this, [this] {   // (not modal: the window's buttons and tools can be dragged onto it)
     static QPointer<ui::HotkeyDialog> dlg; if (dlg) { dlg->raise(); dlg->activateWindow(); return; }
     dlg = new ui::HotkeyDialog(this); dlg->setAttribute(Qt::WA_DeleteOnClose); connect(dlg, &ui::HotkeyDialog::message, [](const QString& s) { ui::toast(s); }); dlg->show(); });
@@ -639,7 +836,8 @@ void MainWindow::buildActions() {
       lastQ_ = now; qFrom_ = viewport_->tool();
     }
     if (viewport_->tool() != "cursor") { prevTool_ = viewport_->tool(); viewport_->setTool("cursor"); } else viewport_->setTool(prevTool_.isEmpty() || (scene_.room == "topo" && prevTool_ == "tmask") ? "gizmo" : prevTool_); };
-  for (const char* t : {"move", "rotate", "gizmo", "draw", "cut", "brush", "guide", "modifier", "crown", "braid", "lockex", "lockfix", "edge"}) { QString id = t; A[id] = [this, id] { pickTool(id); }; }
+  for (const char* t : {"move", "rotate", "gizmo", "draw", "cut", "brush", "guide", "modifier", "crown", "braid", "lockex", "lockfix", "hguide", "pose", "edge"}) { QString id = t; A[id] = [this, id] { pickTool(id); }; }
+  for (const char* t : {"brush", "blur", "smudge", "stamp", "recolor", "fill", "text", "select", "piece"}) { const QString pt = t; A["ptool_" + pt] = [this, pt] { if (scene_.room == "paint" && paintLeft_) paintLeft_->setTool(pt); }; }   // (the Paint room's tools by their keys — 30.11)
   A["gizmoSpace"] = [this] {
     bool local = !viewport_->gizmoLocal(); viewport_->setGizmoLocal(local);
     if (auto* gc = findChild<QPushButton*>("gzCentre")) gc->setVisible(local);
@@ -669,13 +867,18 @@ void MainWindow::buildActions() {
   A["parent"] = [this] { outliner_->parentSelection(); };
   A["unparent"] = [this] { outliner_->unparentSelection(); };
   A["rename"] = [this] {                                  // (F2 over the polygroup list — or with it focused: its picked row renamed, not the mesh)
+    if (materialLibraryRename()) return;                   // (the Material Library in front or under the pointer: its picked material)
     for (QWidget* w : {QApplication::focusWidget(), QApplication::widgetAt(QCursor::pos())}) for (QWidget* x = w; x; x = x->parentWidget())
-      if (auto* t = qobject_cast<QTreeWidget*>(x); t && t->objectName() == "tgTree") { QTreeWidgetItem* c = t->currentItem(); if (!c && !t->selectedItems().isEmpty()) c = t->selectedItems().first(); if (c) { t->editItem(c, 0); return; } }
+      if (auto* t = qobject_cast<QTreeWidget*>(x); t && (t->objectName() == "tgTree" || t->objectName() == "toonTree")) { QTreeWidgetItem* c = t->currentItem(); if (!c && !t->selectedItems().isEmpty()) c = t->selectedItems().first(); if (c) { t->editItem(c, 0); return; } }
     outliner_->renameSelected(); };
   A["smartRename"] = [this] { SmartRename d(viewport_, &scene_, this); d.exec(); };
   // (the Paint room: the strokes — on the model and on the texture alike — are the room's own steps, taken back first; with none left
   // the viewport's history goes on as ever)
-  A["undo"] = [this] { if (scene_.room == "paint" && paintLeft_ && paintLeft_->overManager()) { paintLeft_->visUndo(false); ui::devLog("op", {{"name", "undo"}, {"what", "visibility"}}); return; }   // (over the manager window: the hiding taken back, not the stroke)
+  A["undo"] = [this] {
+    // (01.12 — "Ctrl+Z does not work": the shape window's own Ctrl+Z took the program's while it stayed open; now it is the canvas's only
+    //  with the pointer over that window)
+    if (shapePop_ && shapePop_->isVisible() && shapeCanvas_ && shapePop_->frameGeometry().contains(QCursor::pos())) { shapeCanvas_->undo(); return; }
+    if (scene_.room == "paint" && paintLeft_ && paintLeft_->overManager()) { paintLeft_->visUndo(false); ui::devLog("op", {{"name", "undo"}, {"what", "visibility"}}); return; }   // (over the manager window: the hiding taken back, not the stroke)
     QElapsedTimer t; t.start(); const bool pnt = scene_.room == "paint" && paint_ && paint_->undoStroke(); if (pnt) ui::hud(tr("Undo"), 500); else viewport_->undo();
     ui::devLog("op", {{"name", "undo"}, {"what", pnt ? "paint" : "scene"}, {"ms", double(t.elapsed())}}); };
   A["redo"] = [this] { if (scene_.room == "paint" && paintLeft_ && paintLeft_->overManager()) { paintLeft_->visUndo(true); ui::devLog("op", {{"name", "redo"}, {"what", "visibility"}}); return; }
@@ -697,6 +900,7 @@ void MainWindow::buildActions() {
   A["paintWire"] = [this] { if (scene_.room != "paint") return; viewport_->paintWire = !viewport_->paintWire; viewport_->showWire = viewport_->paintDisp == "wire" || viewport_->paintWire; viewport_->sceneChanged(false); ui::hud(viewport_->paintWire ? tr("Wire on") : tr("Wire off"), 600); };
   A["paintUvFull"] = [this] { if (scene_.room == "paint" && paintLeft_) paintLeft_->setFull(!paintLeft_->full()); };
   A["paintThrough"] = [this] { if (scene_.room != "paint" || !paint_) return; paint_->setThrough(!paint_->drawThrough); ui::hud(paint_->drawThrough ? tr("Through: the walls behind too") : tr("Only what the camera sees"), 700); };
+  A["paintBefore"] = [] {};                                       // (held: the event filter hides the active layer while the key is down — 03.12)
   A["paintSolo"] = [] {};                                         // (held: the event filter shows the active layer alone while the key is down)
   A["paintLocate"] = [this] {                                     // (L: the other view brought to the point under the pointer — the model ↔ the texture)
     if (scene_.room != "paint" || !paintLeft_ || paint_->doc.width() <= 0) return; const QPoint g = QCursor::pos(); PaintCanvas* cv = paintLeft_->canvas();
@@ -851,8 +1055,14 @@ void MainWindow::runAction(const QString& id) {
 void MainWindow::pickTool(const QString& t) {
   if (scene_.room == "topo" && !TOPO_TOOLS.contains(t)) return;
   if (scene_.room == "paint") { if (t == "move" && paintLeft_) paintLeft_->setTool(paint_->tool == "eraser" ? "brush" : "eraser");
-    if (t == "edge" && paintLeft_) {                            // (V: the colour under the pointer — on the model or over the texture; always the Color map's own texels, never the screen)
-      const QPoint g = QCursor::pos(); PaintCanvas* cv = paintLeft_->canvas();
+    if (t == "edge" && paintLeft_) paintPickAt(QCursor::pos());
+    return; }   // (the Paint room: nothing is moved there — E is the eraser, as over the texture)
+  pickToolRest(t);
+}
+// V in the Paint room: the colour under a point of the screen — on the model or over the texture (the map shown's texels, or the screen's pixel)
+void MainWindow::paintPickAt(const QPoint& g) {
+    {
+      PaintCanvas* cv = paintLeft_->canvas();
       const bool overCv = cv->isVisible() && QRect(cv->mapToGlobal(QPoint(0, 0)), cv->size()).contains(g), overVp = !overCv && QRect(vpBox_->mapToGlobal(QPoint(0, 0)), vpBox_->size()).contains(g);
       if (paint_->pickFrom == "screen") {                        // (the pixel of the screen: anywhere — but not the empty viewport, not the empty space round the islands)
         if (overCv) { const QPointF t = cv->texAt(cv->mapFromGlobal(g)); const paint::IslandMap* im = paint_->islands ? paint_->islands() : nullptr; if (im && !im->ids.isNull() && im->at(t) == 0) { ui::toast(tr("Nothing to take here: the empty space round the UV islands")); return; } }
@@ -864,12 +1074,21 @@ void MainWindow::pickTool(const QString& t) {
           if (!refs || (std::abs(c.red() - 0x2a) <= 3 && std::abs(c.green() - 0x2a) <= 3 && std::abs(c.blue() - 0x2a) <= 3)) { ui::toast(tr("Nothing to take here: the viewport is empty under the pointer")); return; } }
         paint_->color = c; emit paint_->brushChanged(); ui::hud(tr("Colour from the screen: %1").arg(c.name()), 700); return; }
       if (overCv) { cv->pickGlobal(g); return; }
-      const auto uv = overVp ? viewport_->paintUvAt(viewport_->fromGlobal(g)) : std::nullopt;
+      auto uv = overVp ? viewport_->paintUvAt(viewport_->fromGlobal(g)) : std::nullopt;
+      // (30.11 rec: a polygon of another UV set — the face while the hair's set is painted — gave "point at the model": its own set's colour is taken)
+      paint::Document& d = paint_->doc; QString other;
+      if (!uv && overVp) { other = viewport_->paintSetUnder(viewport_->fromGlobal(g)); if (!other.isEmpty() && other != d.activeSet() && !d.setSize(other).isEmpty()) uv = viewport_->paintUvAtSet(viewport_->fromGlobal(g), other); else other.clear(); }
       if (!uv) { ui::toast(tr("V picks the colour under the pointer — point at the model or the texture")); return; }
-      if (const auto c = paint_->pickColor(QPointF(uv->x() * paint_->doc.width(), uv->y() * paint_->doc.height()), paint_->brush.size / 2 * viewport_->paintScaleNow())) {   // (under the brush: its ring on the model, in texels)
-        paint_->color = *c; emit paint_->brushChanged(); showPickLoupe(paint_, QPointF(uv->x() * paint_->doc.width(), uv->y() * paint_->doc.height()), *c, g); }
+      const QString cur = d.activeSet(); const int cw = d.width(), chh = d.height();
+      if (!other.isEmpty()) { d.ensureLoaded(other); const QSize sz = d.setSize(other); d.setActiveSet(other, sz.width(), sz.height()); }   // (shown for the reading only: no pixel is copied)
+      const QPointF tex(uv->x() * d.width(), uv->y() * d.height());
+      const auto c = paint_->pickColor(tex, paint_->brush.size / 2 * viewport_->paintScaleNow());   // (under the brush: its ring on the model, in texels)
+      if (c) { paint_->color = *c; showPickLoupe(paint_, tex, *c, g); }
+      if (!other.isEmpty()) d.setActiveSet(cur, cw, chh);
+      if (c) emit paint_->brushChanged();
       else ui::toast(paint_->pickFrom == "layer" ? tr("The active layer has no paint here to take a colour from") : tr("No paint here to take a colour from")); }
-    return; }   // (the Paint room: nothing is moved there — E is the eraser, as over the texture)   // (the Paint room: selecting and moving the meshes; the brush is on the canvas)
+}
+void MainWindow::pickToolRest(const QString& t) {
   if (scene_.room != "topo" && t == "tmask") return;
   const QString tt = t == "draw" && viewport_->drawMode == "edges" ? QString("edge") : t;   // (the Curve tool in its Edges mode)
   if (tt != "cursor") prevTool_ = tt; viewport_->setTool(tt);
@@ -927,13 +1146,13 @@ void MainWindow::openToolPie() {
   ui::PieSpec s;
   if (scene_.room == "topo") {   // (the Topology room: its own tools — never the Hair room's)
     struct T { const char* id; const char* icon; const char* label; };
-    static const T TT[] = {{"move", "tool_move", "Move"}, {"rotate", "tool_rotate", "Rotate"}, {"gizmo", "tool_scale", "Scale"}, {"cursor", "tsel_cursor", "Select"},
-                           {"tpen", "tt_polypen", "PolyPen"}, {"tloop", "tt_loop", "Loop"}, {"tknife", "tt_knife", "Knife"}, {"tbridge", "tt_bridge", "Bridge"},
-                           {"tfill", "tt_fillhole", "Fill Hole"}, {"tweld", "tt_weld", "Weld"}, {"tslide", "tt_slide", "Slide"}, {"tbrush", "tool_brush", "Brush"}};
-    for (const T& t : TT) { ui::PieItem it; it.label = tr(t.label); it.icon = t.icon; it.cur = viewport_->tool() == t.id; const QString id = t.id; it.act = [this, id] { pickTool(id); }; s.ring.push_back(it); }
+    static const T TT[] = {{"move", "tool_move", QT_TRANSLATE_NOOP("QObject", "Move")}, {"rotate", "tool_rotate", QT_TRANSLATE_NOOP("QObject", "Rotate")}, {"gizmo", "tool_scale", QT_TRANSLATE_NOOP("QObject", "Scale")}, {"cursor", "tsel_cursor", QT_TRANSLATE_NOOP("QObject", "Select")},
+                           {"tpen", "tt_polypen", QT_TRANSLATE_NOOP("QObject", "PolyPen")}, {"tloop", "tt_loop", QT_TRANSLATE_NOOP("QObject", "Loop")}, {"tknife", "tt_knife", QT_TRANSLATE_NOOP("QObject", "Knife")}, {"tbridge", "tt_bridge", QT_TRANSLATE_NOOP("QObject", "Bridge")},
+                           {"tfill", "tt_fillhole", QT_TRANSLATE_NOOP("QObject", "Fill Hole")}, {"tweld", "tt_weld", QT_TRANSLATE_NOOP("QObject", "Weld")}, {"tslide", "tt_slide", QT_TRANSLATE_NOOP("QObject", "Slide")}, {"tbrush", "tool_brush", QT_TRANSLATE_NOOP("QObject", "Brush")}};
+    for (const T& t : TT) { ui::PieItem it; it.label = QObject::tr(t.label); it.icon = t.icon; it.cur = viewport_->tool() == t.id; const QString id = t.id; it.act = [this, id] { pickTool(id); }; s.ring.push_back(it); }
     // (the inner ring: the editing mode — Object / Polygons / Vertices / Edges; released over one it is switched to)
-    for (auto [k, lb, ic] : {std::tuple<const char*, const char*, const char*>{"object", "Object", "topo_object"}, {"poly", "Polygons", "topo_polygon"}, {"vert", "Vertices", "topo_vertex"}, {"edge", "Edges", "topo_edge"}}) {
-      ui::PieItem it; it.icon = ic; it.tip = tr("The editing mode: %1").arg(tr(lb)); it.cur = viewport_->topoMode == k; const QString key = k; it.act = [this, key] { viewport_->setTopoMode(key); }; s.inner.push_back(it); }   // (the icon alone, no name)
+    for (auto [k, lb, ic] : {std::tuple<const char*, const char*, const char*>{"object", QT_TRANSLATE_NOOP("QObject", "Object"), "topo_object"}, {"poly", QT_TRANSLATE_NOOP("QObject", "Polygons"), "topo_polygon"}, {"vert", QT_TRANSLATE_NOOP("QObject", "Vertices"), "topo_vertex"}, {"edge", QT_TRANSLATE_NOOP("QObject", "Edges"), "topo_edge"}}) {
+      ui::PieItem it; it.icon = ic; it.tip = tr("The editing mode: %1").arg(QObject::tr(lb)); it.cur = viewport_->topoMode == k; const QString key = k; it.act = [this, key] { viewport_->setTopoMode(key); }; s.inner.push_back(it); }   // (the icon alone, no name)
     ui::Pie::open(this, QCursor::pos(), s, true, ui::Keymap::get().key("toolPie").section('+', -1));
     return;
   }
@@ -945,10 +1164,11 @@ void MainWindow::openToolPie() {
   ui::Pie::open(this, QCursor::pos(), s, true, ui::Keymap::get().key("toolPie").section('+', -1));   // (held by its own key)
 }
 
+static bool g_mapSwitchOld = false;   // (checks only: the map switch as it was before 01.12 — to time the change against)
 bool MainWindow::eventFilter(QObject* o, QEvent* e) {
   if (e->type() == QEvent::MouseButtonDblClick) if (auto* s = qobject_cast<QSlider*>(o); s && s->property("dblReset").isValid()) { s->setValue(s->property("dblReset").toInt()); return true; }
   if (e->type() == QEvent::ApplicationDeactivate) {   // (a held key let go with the window gone: the snaps, R's roll, B's smoothness drag, H, the solo layer — not stuck on)
-    viewport_->setSnapHold('x', false); viewport_->setSnapHold('v', false); viewport_->keyRoll = false; viewport_->keyB = false; hDown_ = false;
+    viewport_->setSnapHold('x', false); viewport_->setSnapHold('v', false); viewport_->keyRoll = false; viewport_->keyLight = false; viewport_->keyB = false; hDown_ = false;
     if (paint_ && paint_->doc.solo >= 0) { paint_->doc.solo = -1; emit paint_->pixelsChanged({}); } }
   if (e->type() != QEvent::KeyPress && e->type() != QEvent::KeyRelease) return QMainWindow::eventFilter(o, e);
   auto* k = static_cast<QKeyEvent*>(e);
@@ -984,7 +1204,9 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
     return true; }
   if (scene_.room == "paint" && paintLeft_ && (k->key() == Qt::Key_Space || (ui::Keymap::codeOf(k) == "KeyR" && !(k->modifiers() & (Qt::ControlModifier | Qt::AltModifier))))) {
     PaintCanvas* cv = paintLeft_->canvas(); const QPoint g = QCursor::pos();
-    if (cv && cv->isVisible() && QRect(cv->mapToGlobal(QPoint(0, 0)), cv->size()).contains(g)) { if (o != cv) { QKeyEvent c(k->type(), k->key(), k->modifiers(), k->nativeScanCode(), k->nativeVirtualKey(), k->nativeModifiers(), k->text(), k->isAutoRepeat()); QCoreApplication::sendEvent(cv, &c); } else return false; return true; } }
+    if (cv && cv->isVisible() && QRect(cv->mapToGlobal(QPoint(0, 0)), cv->size()).contains(g)) { if (o != cv) { QKeyEvent c(k->type(), k->key(), k->modifiers(), k->nativeScanCode(), k->nativeVirtualKey(), k->nativeModifiers(), k->text(), k->isAutoRepeat()); QCoreApplication::sendEvent(cv, &c); } else return false; return true; }
+    // (over the model: Space held — the pen moves the camera, Ctrl + Space — zooms, as over the texture and in 3D-Coat; 30.11)
+    if (k->key() == Qt::Key_Space) { if (!k->isAutoRepeat()) viewport_->keySpace = e->type() == QEvent::KeyPress; return true; } }
   // (Alt+Backspace in the Paint room: as Photoshop — the active layer filled with the colour wherever it is not frozen; the author, 17.11)
   if (scene_.room == "paint" && paintLeft_ && k->key() == Qt::Key_Backspace && (k->modifiers() & Qt::AltModifier) && !(k->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
     if (e->type() == QEvent::KeyPress && !k->isAutoRepeat()) paintLeft_->tools()->fillAll(); return true; }
@@ -998,6 +1220,11 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
   // A in the Paint room: held — the favourite alphas on a ring (the Hair room's A — Curve modifiers — means nothing there)
   if (scene_.room == "paint" && paint_ && ui::Keymap::codeOf(k) == "KeyA" && !k->isAutoRepeat() && !(k->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier))) {
     if (e->type() == QEvent::KeyPress && !ui::Pie::current()) openAlphaRing(); return true; }
+  // X in the Paint room: the colour and the second colour change places — over the model as over the texture (01.12: it worked over the
+  //  texture window only, when it held the keyboard). Taken here, so the texture window does not swap them back again
+  if (scene_.room == "paint" && paint_ && ui::Keymap::codeOf(k) == "KeyX" && !(k->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier))) {
+    if (e->type() == QEvent::KeyPress && !k->isAutoRepeat()) { std::swap(paint_->color, paint_->color2); emit paint_->brushChanged(); ui::hud(tr("Colours swapped"), 500); }
+    return true; }
   // (E in the Paint room stays the eraser — pickTool("move") there: the brush ↔ the eraser, over the model as over the texture)
   // R in the Paint room over the model: held + drag — the view rolls (as over the texture); Shift+R — upright again. The Hair room's
   // R (Rotate) means nothing in this room
@@ -1006,6 +1233,11 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
     else if (!paintLeft_->full() && vpBox_->rect().contains(vpBox_->mapFromGlobal(QCursor::pos()))) {
       if (k->modifiers() & Qt::ShiftModifier) { viewport_->rollView(0); ui::hud(tr("View upright"), 600); } else viewport_->keyRoll = true;
       return true; } }
+  // L in the shader mode (Topology, Paint), the pointer over the model's view: held + LMB drag — the sun turns round the model
+  if (scene_.toonView.on && (scene_.room == "paint" || scene_.room == "topo") && ui::Keymap::codeOf(k) == "KeyL" && !k->isAutoRepeat()
+      && !(k->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier)) && viewport_->camera().view != "uv") {
+    if (e->type() == QEvent::KeyRelease) { const bool was = viewport_->keyLight; viewport_->keyLight = false; if (was) { ui::hud({}); return true; } }
+    else if (vpBox_ && vpBox_->rect().contains(vpBox_->mapFromGlobal(QCursor::pos()))) { viewport_->keyLight = true; ui::hud(toonSunText() + tr("  —  drag to turn the sun"), 0); return true; } }
   // H: a tap — hide / show the selected; held — the ring of every hiding and isolating function
   if (ui::Keymap::codeOf(k) == "KeyH" && !k->isAutoRepeat() && !(k->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier))) {
     if (e->type() == QEvent::KeyPress) { hDown_ = true; hPie_ = false; QTimer::singleShot(230, this, [this] { if (hDown_ && !hPie_) { hPie_ = true; openIsolatePie(); } }); return true; }
@@ -1024,10 +1256,15 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
   // The Paint room's looks on a key: the wire, a display mode — a short press switches it, a held key shows it only while it is down
   // (a glance at the wire and back); the active layer alone — only while its key is held
   if (scene_.room == "paint" && paint_ && !k->isAutoRepeat() && !(k->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier))) {
-    const QString id0 = ui::Keymap::get().actionFor(ui::Keymap::codeOf(k));
+    const QString id0 = ui::Keymap::get().actionFor(ui::Keymap::codeOf(k), scene_.room);
     if (id0 == "paintSolo") {
       if (e->type() == QEvent::KeyPress) { if (paint_->layer >= 0) { paint_->doc.solo = paint_->layer; emit paint_->pixelsChanged({}); ui::hud(tr("Only the layer %1").arg(paint_->active() ? paint_->active()->name : QString())); } }
       else if (paint_->doc.solo >= 0) { paint_->doc.solo = -1; emit paint_->pixelsChanged({}); ui::hud({}); }
+      return true; }
+    if (id0 == "paintBefore") {                                 // (03.12, the recolor kit: held — the picture without the active layer, released — with it again)
+      static int hidden = -1;
+      if (e->type() == QEvent::KeyPress) { if (paint::Layer* l = paint_->active(); l && l->visible) { hidden = l->id; l->visible = false; emit paint_->pixelsChanged({}); ui::hud(tr("Without %1").arg(l->name), 0); } }
+      else if (hidden >= 0) { if (paint::Layer* l = paint_->doc.layer(hidden)) { l->visible = true; emit paint_->pixelsChanged({}); } hidden = -1; ui::hud({}); }
       return true; }
     if (id0 == "paintThrough") {                                // (a tap switches it; held — only while the key is down, then back)
       static QElapsedTimer held;
@@ -1046,8 +1283,11 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
   if ((k->key() == Qt::Key_QuoteLeft || k->key() == Qt::Key_AsciiTilde) && !k->isAutoRepeat()) { faqForHovered(); return true; }   // (~: the help of what is under the pointer)
   if (k->key() == Qt::Key_Escape) { if (dispStrip_->isVisible()) { dispStrip_->hide(); return true; } return viewport_->escape(); }
   if ((k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) && viewport_->drawingCurve() >= 0) { viewport_->finishDrawing(); return true; }
+  if ((k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) && scene_.room == "hair" && viewport_->tool() == "hguide") { viewport_->hgConvert(); return true; }   // (Hair Guide: Convert)
+  if ((k->key() == Qt::Key_Escape || k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) && scene_.room == "paint" && paintLeft_ && paintLeft_->tools() && paintLeft_->tools()->fillLive()) {
+    paintLeft_->tools()->endFillLive(); ui::hud(tr("The fill is fixed — pick the next colour"), 1200); return true; }   // (30.11 rec: the last fill let go — a new colour no longer recolours it)
   if (viewport_->surfCutting() && (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter || k->key() == Qt::Key_Backspace) && viewport_->surfCutKey(k->key())) return true;
-  QString combo = ui::Keymap::comboOf(k), id = ui::Keymap::get().actionFor(combo);
+  QString combo = ui::Keymap::comboOf(k), id = ui::Keymap::get().actionFor(combo, scene_.room);
   if (id.isEmpty()) return false;
   const ui::ActionDef* d = ui::Keymap::get().def(id);
   if (k->isAutoRepeat() && !(d && d->repeatable)) return true;
@@ -1055,14 +1295,293 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
   return true;
 }
 
+// a part of a set's maps changed: kept apart from the others (merged when it touches one); many — one rectangle round them all
+void MainWindow::toonDirtyAdd(const QString& set, const QRect& r) {
+  auto& v = toonDirtyRect_[set]; QRect a = r;
+  for (bool merged = true; merged;) { merged = false; for (auto it = v.begin(); it != v.end(); ++it) if (it->adjusted(-16, -16, 16, 16).intersects(a)) { a = a.united(*it); v.erase(it); merged = true; break; } }
+  v.push_back(a);
+  if (v.size() > 64) { QRect u; for (const QRect& q : v) u = u.united(q); v.assign(1, u); }
+}
+// ---- the highlight's shape (01.12) ----
+int MainWindow::flowWearAll() {
+  auto& L = scene_.toonView.lib; if (L.mats.empty()) toonLoadLib(); int n = 0; std::set<QString> sets;
+  for (const auto& [ks, cnt] : viewport_->matLibSetCounts()) { const auto& [key, set] = ks; (void)cnt;
+    if (key.isEmpty() || set.isEmpty() || flowSigOf(set).isEmpty() || !L.hasKey(key) || !toon::str(L.paramsOfKey(key), "mapFlowUV").isEmpty()) continue;
+    const QString ref = toon::smartRefOf(set, toon::SFlowUV);
+    if (key.startsWith("i:")) { for (auto& I : L.insts) if (I.id == key.mid(2)) { I.over["mapFlowUV"] = ref; I.over["anisoFlows"] = true; n++; sets.insert(set); } }
+    else if (key.startsWith("m:")) { for (auto& M : L.mats) if (M.id == key.mid(2)) { M.params["mapFlowUV"] = ref; M.params["anisoFlows"] = true; n++; sets.insert(set); } } }
+  if (n) { toonLibWrite(); for (const QString& st : sets) toonMapsRefresh(st); }
+  return n;
+}
+int MainWindow::hairShapeWear(const QString& path) {
+  if (!path.isEmpty()) flowWearAll();
+  auto& L = scene_.toonView.lib; if (L.mats.empty()) toonLoadLib(); int n = 0;
+  auto flowOn = [](const QJsonObject& P) { return !toon::str(P, "mapFlowUV").isEmpty(); };
+  for (auto& I : L.insts) { const QJsonObject P = L.paramsOf(I.id);
+    if (path.isEmpty()) { if (I.over.contains("mapHairShape")) { I.over.remove("mapHairShape"); n++; } }
+    else if (flowOn(P)) { I.over["mapHairShape"] = path; n++; } }
+  for (auto& M : L.mats) {
+    if (path.isEmpty()) { if (M.params.contains("mapHairShape")) { M.params.remove("mapHairShape"); n++; } }
+    else if (flowOn(M.params)) { M.params["mapHairShape"] = path; n++; } }
+  if (!path.isEmpty() && n) scene_.toonView.files[path] = QImage(path).convertToFormat(QImage::Format_ARGB32);
+  if (n) toonLibWrite();
+  return n;
+}
+QWidget* MainWindow::makeHairShapePanel() {
+  auto* w = new QWidget; auto* v = new QVBoxLayout(w); v->setContentsMargins(10, 8, 10, 10); v->setSpacing(6); w->setMinimumWidth(340);
+  w->setProperty("help", QStringList{
+    tr("The highlight's shape, VNShader's way: one picture repeated over every strip of every strand. Across — one strip (its neighbours shown dimmed either side), along — the band, the root at the top; white is the highlight. The dashed line is where the band stands (Shift, the view's slide move it on the model)."),
+    tr("It needs the hair flows (Panels → Hair flows): the materials that wear the flow coordinates wear the shape too. Shape height in the material (Anisotropic block) — how much of the strand it covers."),
+    tr("Shapes are pictures in Documents / HairHarpy Hair Shapes — any other shader can read them by the flow coordinates (UV3). Mirror paints both halves of the strip.")});
+  auto* head = new QLabel(tr("Highlight shape")); head->setStyleSheet("font-weight:bold"); v->addWidget(head);
+  const QString dir = HairShapeCanvas::folder(); QDir().mkpath(dir);
+  if (QDir(dir).entryList({"*.png"}, QDir::Files).isEmpty()) { HairShapeCanvas::preset(HairShapeCanvas::Toon).save(dir + "/Toon band.png"); HairShapeCanvas::preset(HairShapeCanvas::Teeth).save(dir + "/Teeth.png"); }
+  auto* top = new QHBoxLayout; auto* pick = new QComboBox; pick->setFocusPolicy(Qt::NoFocus); top->addWidget(pick, 1);
+  auto* add = new QToolButton; add->setText("+"); add->setToolTip(tr("A new shape")); top->addWidget(add);
+  auto* load = new QToolButton; load->setText(QString::fromUtf8("📂")); load->setToolTip(tr("A picture as the shape…")); top->addWidget(load);
+  v->addLayout(top);
+  auto* cv = new HairShapeCanvas; v->addWidget(cv, 1);
+  auto* row = new QHBoxLayout;
+  auto* pre = new QToolButton; pre->setText(tr("Ready shapes")); pre->setPopupMode(QToolButton::InstantPopup); auto* pm = new QMenu(pre); pre->setMenu(pm);
+  const QStringList pn = {tr("Soft band"), tr("Toon band"), tr("Teeth toward the tip"), tr("Two lines"), tr("Sparkle"), tr("Clear")};
+  for (int k = 0; k < pn.size(); k++) QObject::connect(pm->addAction(pn[k]), &QAction::triggered, cv, [cv, k] { cv->applyPreset(k); });
+  auto* ers = new QToolButton; ers->setCheckable(true); ers->setText(tr("Eraser")); ers->setToolTip(tr("Off: the brush paints the highlight; on: it wipes it"));
+  auto* mir = new QToolButton; mir->setCheckable(true); mir->setChecked(true); mir->setText(tr("Mirror")); mir->setToolTip(tr("Both halves of the strip at once"));
+  auto* und = new QToolButton; und->setText(QString::fromUtf8("↶")); und->setToolTip(tr("Undo (Ctrl+Z with the pointer over this window)")); shapeCanvas_ = cv;
+  row->addWidget(pre); row->addWidget(ers); row->addWidget(mir); row->addStretch(1); row->addWidget(und); v->addLayout(row);
+  auto slider = [&](const QString& name, int lo, int hi, int val) { auto* h = new QHBoxLayout; auto* l = new QLabel(name); l->setMinimumWidth(70); auto* s = new QSlider(Qt::Horizontal); s->setRange(lo, hi); s->setValue(val); h->addWidget(l); h->addWidget(s, 1); v->addLayout(h); return s; };
+  auto* size = slider(tr("Size"), 2, 120, 18); auto* hard = slider(tr("Hardness"), 0, 100, 60);
+  auto brush = [cv, size, hard] { cv->setBrush(size->value(), hard->value() / 100.0); }; brush();
+  QObject::connect(size, &QSlider::valueChanged, cv, brush); QObject::connect(hard, &QSlider::valueChanged, cv, brush);
+  QObject::connect(ers, &QToolButton::toggled, cv, [cv](bool on) { cv->setErase(on); });
+  QObject::connect(mir, &QToolButton::toggled, cv, [cv](bool on) { cv->setMirror(on); });
+  QObject::connect(und, &QToolButton::clicked, cv, [cv] { cv->undo(); });
+  auto* wear = new QPushButton(tr("Worn by the hair")); wear->setCheckable(true); v->addWidget(wear);
+  wear->setToolTip(tr("The materials with the hair flows' coordinates wear this shape — the band on the model as painted here; off: the band of the sliders"));
+  auto path = std::make_shared<QString>();
+  auto refill = [pick, dir](const QString& want) { const QSignalBlocker b(pick); pick->clear();
+    for (const QFileInfo& f : QDir(dir).entryInfoList({"*.png"}, QDir::Files, QDir::Name)) pick->addItem(f.completeBaseName(), f.absoluteFilePath());
+    const int i = pick->findData(want); if (i >= 0) pick->setCurrentIndex(i); };
+  // (what the materials wear now: that shape picked; the button shows it)
+  QString worn; { const auto& L = scene_.toonView.lib; for (const auto& I : L.insts) if (const QString s = toon::str(I.over, "mapHairShape"); !s.isEmpty()) worn = s;
+    for (const auto& M : L.mats) if (const QString s = toon::str(M.params, "mapHairShape"); !s.isEmpty() && worn.isEmpty()) worn = s; }
+  refill(worn); if (!worn.isEmpty() && pick->findData(worn) < 0) { pick->addItem(QFileInfo(worn).completeBaseName(), worn); pick->setCurrentIndex(pick->count() - 1); }
+  { const QSignalBlocker b(wear); wear->setChecked(!worn.isEmpty()); }
+  auto open = [this, cv, pick, path, wear] { *path = pick->currentData().toString(); cv->setImage(QImage(*path));
+    if (wear->isChecked() && !path->isEmpty()) hairShapeWear(*path); };
+  open();
+  QObject::connect(pick, &QComboBox::currentIndexChanged, w, open);
+  auto tried = std::make_shared<bool>(false);
+  QObject::connect(cv, &HairShapeCanvas::changed, w, [this, cv, path, wear, tried](bool final) {
+    if (path->isEmpty()) return; auto& F = scene_.toonView.files;
+    if (final && !wear->isChecked() && !*tried) { *tried = true; cv->image().save(*path); wear->setChecked(true); return; }   /* (the first stroke: the hair wears what is painted) */
+    if (const auto f = F.find(*path); f != F.end()) { f->second = cv->image().convertToFormat(QImage::Format_ARGB32); viewport_->requestUpdate(); }   // (worn: the model follows the brush)
+    if (final) cv->image().save(*path); });
+  QObject::connect(add, &QToolButton::clicked, w, [dir, refill, cv, pick] { int n = 1; QString f; do f = QString("%1/Shape %2.png").arg(dir).arg(n++); while (QFileInfo::exists(f));
+    HairShapeCanvas::preset(HairShapeCanvas::Toon).save(f); refill(f); emit pick->currentIndexChanged(pick->currentIndex()); (void)cv; });
+  QObject::connect(load, &QToolButton::clicked, w, [this, dir, refill, pick] { const QString src = QFileDialog::getOpenFileName(this, tr("A picture as the highlight shape"), dir, tr("Pictures (*.png *.jpg *.jpeg *.tga *.bmp)"));
+    if (src.isEmpty()) return; QImage im(src); if (im.isNull()) { ui::toast(tr("The picture can't be read")); return; }
+    QString f = dir + "/" + QFileInfo(src).completeBaseName() + ".png"; int n = 2; while (QFileInfo::exists(f) && QFileInfo(f) != QFileInfo(src)) f = QString("%1/%2 %3.png").arg(dir, QFileInfo(src).completeBaseName()).arg(n++);
+    im.convertToFormat(QImage::Format_Grayscale8).save(f); refill(f); emit pick->currentIndexChanged(pick->currentIndex()); });
+  QObject::connect(wear, &QPushButton::toggled, w, [this, path, wear](bool on) {
+    if (!on) { hairShapeWear(QString()); ui::toast(tr("The hair's band as the sliders make it again")); return; }
+    const int n = path->isEmpty() ? 0 : hairShapeWear(*path);
+    if (!n) { const QSignalBlocker b(wear); wear->setChecked(false); ui::toast(tr("No material has the hair flows' coordinates yet — make the flows first (Panels → Hair flows)")); return; }
+    ui::toast(tr("%n material(s) wear the shape", nullptr, n)); });
+  return w;
+}
+// ---- the hair flows ----
+std::vector<int> pvPolyToBaseOf(const Item& it);   // (ViewportPaint.cpp: the shown polygons → the mesh's own)
+std::vector<int> MainWindow::flowIslandFaces(const PolyMesh& B, int face) const {
+  if (face < 0 || face >= B.faceCount()) return {};
+  int si = -1; if (size_t(face) < B.faceSets.size()) for (int k = 0; k < 32; k++) if (B.faceSets[size_t(face)] >> k & 1u) { si = k; break; }
+  const bool haveSet = si >= 0 && size_t(si) < B.setUV.size() && B.setUV[size_t(si)].size() == B.faceVerts.size(), haveCorner = B.cornerUV.size() == B.faceVerts.size();
+  auto uvOf = [&](int f, int k) -> std::array<float, 2> { if (si >= 0 && size_t(f) < B.faceLive.size() && B.faceLive[size_t(f)] == si && haveCorner) return B.cornerUV[size_t(k)];
+    return haveSet ? B.setUV[size_t(si)][size_t(k)] : haveCorner ? B.cornerUV[size_t(k)] : std::array<float, 2>{0.f, 0.f}; };
+  // (an edge's two vertices and their UVs: a polygon across it with the same UVs lies on the same island)
+  struct EKey { int a, b; long long ua, ub; bool operator<(const EKey& o) const { return std::tie(a, b, ua, ub) < std::tie(o.a, o.b, o.ua, o.ub); } };
+  auto q = [](const std::array<float, 2>& u) { return (long long)(std::llround(u[0] * 1e5)) * 4000003LL + (long long)(std::llround(u[1] * 1e5)); };
+  std::map<EKey, std::vector<int>> edges;
+  for (int f = 0; f < B.faceCount(); f++) { if (si >= 0 && (size_t(f) >= B.faceSets.size() || !(B.faceSets[size_t(f)] >> si & 1u))) continue;
+    const int s0 = B.faceStart[size_t(f)], s1 = B.faceStart[size_t(f) + 1];
+    for (int k = s0; k < s1; k++) { const int k2 = k + 1 < s1 ? k + 1 : s0; int va = B.faceVerts[size_t(k)], vb = B.faceVerts[size_t(k2)]; long long ua = q(uvOf(f, k)), ub = q(uvOf(f, k2));
+      if (va > vb) { std::swap(va, vb); std::swap(ua, ub); } edges[{va, vb, ua, ub}].push_back(f); } }
+  std::vector<std::vector<int>> nb(size_t(B.faceCount())); for (const auto& [k, fs] : edges) for (int a : fs) for (int b : fs) if (a != b) nb[size_t(a)].push_back(b);
+  std::vector<char> seen(size_t(B.faceCount()), 0); std::vector<int> out, st{face}; seen[size_t(face)] = 1;
+  while (!st.empty()) { const int f = st.back(); st.pop_back(); out.push_back(f); for (int g : nb[size_t(f)]) if (!seen[size_t(g)]) { seen[size_t(g)] = 1; st.push_back(g); } }
+  return out;
+}
+void MainWindow::flowFromCurve(const std::vector<Vec3>& pts, const std::vector<QPointF>& scr) {
+  int meshId = -1; for (const QPointF& p : scr) { const auto h = viewport_->pvFaceAt(p); if (h.mesh >= 0) { meshId = h.mesh; break; } }
+  Item* it = scene_.item(meshId); if (!it || !it->poly) { ui::toast(tr("Draw along a strand on the model, from its root to its tip")); return; }
+  const PolyMesh* B = it->base ? it->base.get() : it->poly.get(); const std::vector<int> map = it->base ? pvPolyToBaseOf(*it) : std::vector<int>();
+  auto toBase = [&](int pf) { return map.empty() ? pf : (pf >= 0 && size_t(pf) < map.size() ? map[size_t(pf)] : -1); };
+  std::set<int> faces;
+  if (const auto s = viewport_->pvSel.find(meshId); s != viewport_->pvSel.end() && !s->second.empty()) { for (int f : s->second) if (const int b = toBase(f); b >= 0) faces.insert(b); }
+  else for (const QPointF& p : scr) { const auto h = viewport_->pvFaceAt(p); if (h.mesh != meshId) continue; const int b = toBase(h.face); if (b < 0 || faces.count(b)) continue; for (int f : flowIslandFaces(*B, b)) faces.insert(f); }
+  if (faces.empty()) { ui::toast(tr("No polygon under the curve")); return; }
+  flow::FlowSet fs = flow::readFlows(*it);
+  for (auto& f : fs.flows) f.faces.erase(std::remove_if(f.faces.begin(), f.faces.end(), [&](int x) { return faces.count(x) > 0; }), f.faces.end());
+  fs.flows.erase(std::remove_if(fs.flows.begin(), fs.flows.end(), [](const flow::Flow& f) { return f.faces.empty(); }), fs.flows.end());
+  int n = 1; for (const auto& f : fs.flows) if (!f.autoMade) n++;
+  flow::Flow nf; nf.name = tr("Strand %1").arg(n); nf.autoMade = false; nf.faces.assign(faces.begin(), faces.end()); flow::Curve c; c.pts = pts; nf.curves.push_back(c); fs.flows.push_back(nf);
+  flow::writeFlows(*it, fs); flowsChanged(); if (flowsRefill_) flowsRefill_();
+  ui::toast(tr("%1: %n polygons, from the root to the tip as drawn", nullptr, int(faces.size())).arg(nf.name));
+}
+std::vector<int> MainWindow::flowMeshesOf(const QString& set) const {
+  std::vector<int> o; for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh || !it.poly) continue; const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); if (!B) continue;
+    for (size_t k = 0; k < B->uvSetNames.size(); k++) if (B->uvSetNames[k] == set) { o.push_back(id); break; } }
+  return o;
+}
+QByteArray MainWindow::flowSigOf(const QString& set) const {
+  QByteArray s;
+  for (int id : flowMeshesOf(set)) { const Item* it = scene_.item(id); if (!it || !it->raw.contains("flow")) continue; const flow::FlowSet fs = flow::readFlows(*it); if (fs.flows.empty()) continue;
+    const PolyMesh* B = it->base ? it->base.get() : it->poly.get();
+    s += QByteArray::number(id) + ':' + QJsonDocument(fs.toJson()).toJson(QJsonDocument::Compact) + ':' + QByteArray::number(quintptr(B)) + ':' + QByteArray::number(qulonglong(B->pos.size())) + ';'; }
+  return s;
+}
+Vec3 MainWindow::flowRootHint() const {
+  const auto& H = scene_.toonView.lib.head; if (H.on) return Vec3(H.pos[0], H.pos[1], H.pos[2]);
+  return flow::headCenter(scene_);
+}
+// the flows' coordinates in the set's texture: r — across the strand 0…1, g — 0.5 + (along − the flow's phase) / 2, ba — the strand's direction
+// in the UV (the shader's along-U and along-V); clear where no flow lies (a few texels round each island filled from it — no seam)
+QImage MainWindow::flowCoordsBake(const QString& set, QSize sz, bool field) const {
+  if (sz.isEmpty()) return {}; const int W = sz.width(), H = sz.height();
+  // (01.12 rec, "all of it pixelated": 8 bits a channel were 255 steps over a strand's whole length — the band's edge a staircase of
+  //  2–3 mm; 16 bits now)
+  QImage out(W, H, QImage::Format_RGBA64); out.fill(0); bool any = false;
+  const double headSize = scene_.toonView.lib.head.on ? scene_.toonView.lib.head.size * 4 : 0;
+  for (int id : flowMeshesOf(set)) { const Item* it = scene_.item(id); if (!it || !it->raw.contains("flow")) continue; const flow::FlowSet fs = flow::readFlows(*it); if (fs.flows.empty()) continue;
+    const PolyMesh* B = it->base ? it->base.get() : it->poly.get(); int si = -1; for (size_t k = 0; k < B->uvSetNames.size(); k++) if (B->uvSetNames[k] == set) si = int(k); if (si < 0) continue;
+    const flow::Field F = flow::solve(*B, fs, headSize);
+    const bool haveSet = size_t(si) < B->setUV.size() && B->setUV[size_t(si)].size() == B->faceVerts.size();
+    auto uvOf = [&](int f, int k) -> std::array<float, 2> { if (size_t(f) < B->faceLive.size() && B->faceLive[size_t(f)] == si && B->cornerUV.size() == B->faceVerts.size()) return B->cornerUV[size_t(k)];
+      return haveSet ? B->setUV[size_t(si)][size_t(k)] : (B->cornerUV.size() == B->faceVerts.size() ? B->cornerUV[size_t(k)] : std::array<float, 2>{0.f, 0.f}); };
+    for (int f = 0; f < B->faceCount(); f++) {
+      if (size_t(f) >= B->faceSets.size() || !(B->faceSets[size_t(f)] >> si & 1u)) continue; const int fl = size_t(f) < F.faceFlow.size() ? F.faceFlow[size_t(f)] : -1; if (fl < 0) continue;
+      const double phase = fs.flows[size_t(fl)].phase; const int s0 = B->faceStart[size_t(f)], s1 = B->faceStart[size_t(f) + 1];
+      // (03.12, the strands: a flow covers a whole piece — its curve's tangent leans off the locks that fan out of it, up to 45° (the strands
+      //  came out as feathers). A quad's own edge flow is the lock's: of its two sides' directions the one nearer the flow's, in the texture)
+      bool snap = false; double snx = 0, sny = 0;
+      if (field && s1 - s0 == 4) { std::array<double, 2> q[4]; Vec3 Q[4], tq(0, 0, 0);
+        for (int j = 0; j < 4; j++) { const auto uv = uvOf(f, s0 + j); q[j] = {uv[0] * W, (B->flipY ? 1.0 - uv[1] : uv[1]) * H}; Q[j] = B->pos[size_t(B->faceVerts[size_t(s0 + j)])]; const auto& tt = F.tangent[size_t(s0 + j)]; tq = tq + Vec3(tt[0], tt[1], tt[2]); }
+        const Vec3 A3 = (Q[1] - Q[0]) + (Q[2] - Q[3]), B3 = (Q[3] - Q[0]) + (Q[2] - Q[1]); const double la = A3.length(), lb = B3.length(), lt = tq.length();
+        if (la > 1e-12 && lb > 1e-12 && lt > 1e-12) { const double ca = tq.dot(A3) / (la * lt), cb = tq.dot(B3) / (lb * lt); const bool useA = std::abs(ca) >= std::abs(cb); const double sg = (useA ? ca : cb) < 0 ? -1.0 : 1.0;
+          snx = sg * (useA ? (q[1][0] - q[0][0]) + (q[2][0] - q[3][0]) : (q[3][0] - q[0][0]) + (q[2][0] - q[1][0])); sny = sg * (useA ? (q[1][1] - q[0][1]) + (q[2][1] - q[3][1]) : (q[3][1] - q[0][1]) + (q[2][1] - q[1][1]));
+          const double l = std::hypot(snx, sny); if (l > 1e-9) { snx /= l; sny /= l; snap = true; } } }
+      for (int t = s0 + 1; t + 1 < s1; t++) { const int ks[3] = {s0, t, t + 1};
+        double px[3], py[3], R[3], G[3], V[3]; Vec3 P3[3]; for (int j = 0; j < 3; j++) { const auto uv = uvOf(f, ks[j]); px[j] = uv[0] * W; py[j] = (B->flipY ? 1.0 - uv[1] : uv[1]) * H;   /* (as the viewport draws it: V turned) */ P3[j] = B->pos[size_t(B->faceVerts[size_t(ks[j])])];
+          R[j] = std::clamp(double(F.uv[size_t(ks[j])][0]), 0.0, 1.0); G[j] = field ? std::clamp(double(F.along[size_t(ks[j])]), 0.0, 1.0) : std::clamp(0.5 + 0.5 * (double(F.along[size_t(ks[j])]) - phase), 0.0, 1.0);
+          V[j] = std::clamp(double(F.uv[size_t(ks[j])][1]) / 64.0, 0.0, 1.0); }
+        // (the strand's direction in this triangle's UV: its tangent read along the surface's ∂P/∂u and ∂P/∂v)
+        const double d1x = px[1] / W - px[0] / W, d1y = py[1] / H - py[0] / H, d2x = px[2] / W - px[0] / W, d2y = py[2] / H - py[0] / H, det = d1x * d2y - d2x * d1y; if (std::abs(det) < 1e-14) continue;
+        const Vec3 e1 = P3[1] - P3[0], e2 = P3[2] - P3[0]; Vec3 dPdu = (e1 * d2y - e2 * d1y) * (1.0 / det), dPdv = (e2 * d1x - e1 * d2x) * (1.0 / det);
+        const double lu = dPdu.length(), lv = dPdv.length(); if (lu < 1e-12 || lv < 1e-12) continue; dPdu = dPdu * (1.0 / lu); dPdv = dPdv * (1.0 / lv);
+        Vec3 tg(0, 0, 0); for (int j = 0; j < 3; j++) { const auto& tt = F.tangent[size_t(ks[j])]; tg = tg + Vec3(tt[0], tt[1], tt[2]); }
+        double a = tg.dot(dPdu), b = tg.dot(dPdv); const double l = std::hypot(a, b); if (l < 1e-9) continue; a /= l; b /= l;
+        if (snap) { a = snx; b = sny; }
+        const quint16 bb = quint16(std::clamp(int(std::lround((a * 0.5 + 0.5) * 65535)), 1, 65535)), aa = quint16(std::clamp(int(std::lround((b * 0.5 + 0.5) * 65535)), 1, 65535));
+        const double den = (py[1] - py[2]) * (px[0] - px[2]) + (px[2] - px[1]) * (py[0] - py[2]); if (std::abs(den) < 1e-12) continue;
+        const int x0 = std::max(0, int(std::floor(std::min({px[0], px[1], px[2]})))), x1 = std::min(W - 1, int(std::ceil(std::max({px[0], px[1], px[2]}))));
+        const int y0 = std::max(0, int(std::floor(std::min({py[0], py[1], py[2]})))), y1 = std::min(H - 1, int(std::ceil(std::max({py[0], py[1], py[2]}))));
+        for (int y = y0; y <= y1; y++) { quint16* row = reinterpret_cast<quint16*>(out.scanLine(y));
+          for (int x = x0; x <= x1; x++) { const double cx = x + 0.5, cy = y + 0.5;
+            const double w0 = ((py[1] - py[2]) * (cx - px[2]) + (px[2] - px[1]) * (cy - py[2])) / den, w1 = ((py[2] - py[0]) * (cx - px[2]) + (px[0] - px[2]) * (cy - py[2])) / den, w2 = 1 - w0 - w1;
+            if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
+            quint16* o = row + x * 4; o[0] = quint16(std::clamp(int(std::lround((R[0] * w0 + R[1] * w1 + R[2] * w2) * 65535)), 0, 65535)); o[1] = quint16(std::clamp(int(std::lround((G[0] * w0 + G[1] * w1 + G[2] * w2) * 65535)), 0, 65535));
+            if (field) { o[0] = bb; o[2] = aa; o[3] = quint16(std::clamp(int(std::lround((V[0] * w0 + V[1] * w1 + V[2] * w2) * 65535)), 0, 65535)); }   /* (the strands' field: the strand's direction in the texture, along in units) */
+            else { o[2] = bb; o[3] = aa; } any = true; } } } } }
+  if (!any) return {};
+  // (the islands' edges: four texels round them filled from their nearest neighbour — the texture's filtering finds no hole at a seam)
+  for (int pass = 0; pass < 4; pass++) { const QImage src = out;
+    for (int y = 0; y < H; y++) { quint16* o = reinterpret_cast<quint16*>(out.scanLine(y)); for (int x = 0; x < W; x++) { if (o[x * 4 + 2] || o[x * 4 + 3]) continue;
+        for (const auto& [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) { const int nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          const quint16* q = reinterpret_cast<const quint16*>(src.constScanLine(ny)) + nx * 4; if (q[2] || q[3]) { std::memcpy(o + x * 4, q, 8); break; } } } } }
+  return out;
+}
+void MainWindow::flowsChanged() {
+  viewport_->bumpChanges(); matLibAutoPaintNow(false); flowWearAll();   /* (01.12: MI_Hair, an instance of the model's own M_Hair, never wore them — only the painted instances did) */
+  for (const auto& [set, M] : scene_.toonView.maps) (void)M;
+  if (paint_) for (const QString& n : viewport_->uvSetNamesAll()) if (!n.isEmpty() && !flowMeshesOf(n).empty()) toonMapsRefresh(n);
+  if (paint_) for (const paint::Layer& l : paint_->doc.layers()) if (l.gradLive && l.liveKind == QLatin1String("strands")) { emit paint_->pixelsChanged({}); break; }   // (the strands follow the flows)
+  viewport_->requestUpdate();
+}
+// the Hair flows panel (VNShader's Flow Coordinates, the first part): the hair mesh, its flows made automatically — one per piece, from its
+// root (by the head) to its tip — each one's phase (the band moved along it), turned round, taken off
+QWidget* MainWindow::makeHairFlowsPanel() {
+  auto* w = new QWidget; auto* v = new QVBoxLayout(w); v->setContentsMargins(10, 8, 10, 10); v->setSpacing(6); w->setMinimumWidth(320);
+  auto* head = new QLabel(tr("Hair flows")); head->setStyleSheet("font-weight:bold"); v->addWidget(head);
+  auto* mesh = new QComboBox; mesh->setFocusPolicy(Qt::NoFocus); v->addWidget(mesh);
+  for (const auto& [id, it] : scene_.items) if (it.type == ItemType::IMesh && it.poly) mesh->addItem(it.name, id);
+  { int pick = -1; for (int i = 0; i < mesh->count(); i++) if (mesh->itemText(i).compare("Hair", Qt::CaseInsensitive) == 0) pick = i; if (pick >= 0) mesh->setCurrentIndex(pick); }
+  auto* row = new QHBoxLayout; auto* make = new QPushButton(tr("Make flows")); auto* clear = new QPushButton(tr("Take all off")); row->addWidget(make); row->addWidget(clear); row->addStretch(1); v->addLayout(row);
+  auto* draw = new QPushButton(tr("✎ Draw a flow")); draw->setCheckable(true); v->addWidget(draw);
+  draw->setToolTip(tr("On: draw along a strand on the model, from its root to its tip — a flow of its own over the polygons selected (the Select tool), or over the UV islands the curve passes; they leave the flows they were in. Alt / RMB — the camera as ever"));
+  QObject::connect(draw, &QPushButton::toggled, w, [this](bool on) { if (!paintLeft_ || !paintLeft_->tools()) return; PaintTools* t = paintLeft_->tools(); t->flowDraw = on;
+    t->onFlowCurve = [this](const std::vector<Vec3>& p, const std::vector<QPointF>& s) { flowFromCurve(p, s); };
+    if (on && paint_->tool != "brush") paintLeft_->setTool("brush"); ui::hud(on ? tr("Draw a flow: along a strand, root → tip") : QString(), on ? 2500 : 0); });
+  QObject::connect(w, &QObject::destroyed, this, [this] { if (paintLeft_ && paintLeft_->tools()) paintLeft_->tools()->flowDraw = false; });
+  // (the window closed: drawing flows ends with it — the brush paints again)
+  struct HideWatch : QObject { QPushButton* b; explicit HideWatch(QPushButton* x, QObject* p) : QObject(p), b(x) {}
+    bool eventFilter(QObject*, QEvent* e) override { if (e->type() == QEvent::Hide && b->isChecked()) b->setChecked(false); return false; } };
+  w->installEventFilter(new HideWatch(draw, w));
+  make->setToolTip(tr("One flow on every piece of the mesh, from its root (nearest the head locator) to its tip; the flows already there are made anew"));
+  auto* list = new QListWidget; list->setMinimumHeight(220); list->setFocusPolicy(Qt::NoFocus); v->addWidget(list, 1);
+  auto* ph = new SliderRow(tr("Phase"), -1, 1, 0.01, 0, [](double x) { return QString::number(x, 'f', 2); }); ph->setTip(tr("The picked flows' band moved along them: − toward the root, + toward the tip")); v->addWidget(ph);
+  auto* r2 = new QHBoxLayout; auto* rev = new QPushButton(tr("Turn round")); auto* del = new QPushButton(tr("Take off")); r2->addWidget(rev); r2->addWidget(del); r2->addStretch(1); v->addLayout(r2);
+  rev->setToolTip(tr("Root and tip swapped on the picked flows")); list->setSelectionMode(QAbstractItemView::ExtendedSelection);
+  auto* note = new QLabel; note->setStyleSheet("color:#8a8f99;font-size:11px"); note->setWordWrap(true); v->addWidget(note);
+  auto meshId = [mesh] { return mesh->currentData().toInt(); };
+  auto refill = [this, list, meshId, note] { list->clear(); Item* it = scene_.item(meshId()); if (!it) return; const flow::FlowSet fs = flow::readFlows(*it);
+    for (size_t i = 0; i < fs.flows.size(); i++) { const auto& f = fs.flows[i]; auto* r = new QListWidgetItem(QString(f.autoMade ? "%1 · %2" : QString::fromUtf8("✎ %1 · %2")).arg(f.name.isEmpty() ? tr("Flow %1").arg(i + 1) : f.name).arg(tr("%n polygons", nullptr, int(f.faces.size())))
+        + (f.reversed ? tr(" · turned") : QString()) + (std::abs(f.phase) > 1e-3 ? QString(" · %1").arg(f.phase, 0, 'f', 2) : QString())); r->setData(Qt::UserRole, int(i)); list->addItem(r); }
+    note->setText(fs.flows.empty() ? tr("No flows yet") : tr("%n flows · the band in the shader: Materials → Hair highlight; Display → Hair highlight", nullptr, int(fs.flows.size()))); };
+  auto edit = [this, list, meshId, refill](const std::function<void(flow::Flow&)>& f) { Item* it = scene_.item(meshId()); if (!it) return; flow::FlowSet fs = flow::readFlows(*it); bool any = false;
+    for (QListWidgetItem* r : list->selectedItems()) { const int i = r->data(Qt::UserRole).toInt(); if (i >= 0 && i < int(fs.flows.size())) { f(fs.flows[size_t(i)]); any = true; } }
+    if (!any) return; std::vector<int> keep; for (QListWidgetItem* r : list->selectedItems()) keep.push_back(r->data(Qt::UserRole).toInt());
+    flow::writeFlows(*it, fs); flowsChanged(); refill(); for (int i = 0; i < list->count(); i++) if (std::find(keep.begin(), keep.end(), list->item(i)->data(Qt::UserRole).toInt()) != keep.end()) list->item(i)->setSelected(true); };
+  QObject::connect(mesh, &QComboBox::currentIndexChanged, w, [refill](int) { refill(); });
+  QObject::connect(make, &QPushButton::clicked, w, [this, meshId, refill] { Item* it = scene_.item(meshId()); if (!it || !it->poly) return; const PolyMesh* B = it->base ? it->base.get() : it->poly.get();
+    QApplication::setOverrideCursor(Qt::WaitCursor); const flow::FlowSet had = flow::readFlows(*it); const flow::FlowSet fs = flow::autoFlows(*B, flowRootHint(), &had); flow::writeFlows(*it, fs); flowsChanged(); QApplication::restoreOverrideCursor(); refill();   /* (the hand-drawn flows kept) */
+    ui::toast(tr("%n flows made on %1", nullptr, int(fs.flows.size())).arg(it->name)); });
+  QObject::connect(clear, &QPushButton::clicked, w, [this, meshId, refill] { Item* it = scene_.item(meshId()); if (!it) return; flow::writeFlows(*it, flow::FlowSet{}); it->raw.remove("flow"); flowsChanged(); refill(); });
+  QObject::connect(list, &QListWidget::itemSelectionChanged, w, [this, list, meshId, ph] { Item* it = scene_.item(meshId()); if (!it || list->selectedItems().isEmpty()) return; const flow::FlowSet fs = flow::readFlows(*it);
+    const int i = list->selectedItems().first()->data(Qt::UserRole).toInt(); if (i >= 0 && i < int(fs.flows.size())) { QSignalBlocker b(ph); ph->setValue(fs.flows[size_t(i)].phase); } });
+  QObject::connect(ph, &SliderRow::changed, w, [edit](double x) { edit([x](flow::Flow& f) { f.phase = float(x); }); });
+  QObject::connect(rev, &QPushButton::clicked, w, [edit] { edit([](flow::Flow& f) { f.reversed = !f.reversed; }); });
+  QObject::connect(del, &QPushButton::clicked, w, [this, list, meshId, refill] { Item* it = scene_.item(meshId()); if (!it) return; flow::FlowSet fs = flow::readFlows(*it); std::vector<int> gone;
+    for (QListWidgetItem* r : list->selectedItems()) gone.push_back(r->data(Qt::UserRole).toInt()); std::sort(gone.rbegin(), gone.rend());
+    for (int i : gone) if (i >= 0 && i < int(fs.flows.size())) fs.flows.erase(fs.flows.begin() + i); flow::writeFlows(*it, fs); flowsChanged(); refill(); });
+  flowsRefill_ = refill; refill(); return w;
+}
+// the drawing modes that are on, as icons on the bar (30.11 rec): the palette's one framed; a click — that map's menu (its value, its colour, off)
+void MainWindow::modesRowSync() {
+  if (!modesRow_ || !paint_) return; auto* lay = static_cast<QHBoxLayout*>(modesRow_->layout());
+  while (QLayoutItem* it = lay->takeAt(0)) { if (it->widget()) it->widget()->deleteLater(); delete it; }
+  auto* cap = new QLabel(tr("Modes:")); cap->setStyleSheet("color:#8a8f99"); lay->addWidget(cap);
+  const paint::Channel pal = paint_->paletteMap();
+  for (paint::Channel c : paint_->brushMaps()) { auto* b = new QToolButton; b->setAutoRaise(true); b->setFocusPolicy(Qt::NoFocus); b->setIcon(QIcon(paintMapIcon(c, 18))); b->setIconSize(QSize(18, 18));
+    b->setStyleSheet(c == pal ? "QToolButton{border:1px solid #6f9fe8;border-radius:3px}" : "QToolButton{border:1px solid transparent}");
+    b->setToolTip(tr("%1 — the brush writes it%2. A click: its value, colour, off").arg(tr(paint::mapInfo(c).name), c == pal ? tr(" with the palette's colour; the pipette takes it") : QString()));
+    connect(b, &QToolButton::clicked, this, [this, b, c] { inkMenu(paint_, c, b, b->mapToGlobal(QPoint(0, b->height()))); });
+    lay->addWidget(b); }
+}
+void MainWindow::ctrlBtnSync() {
+  if (!ctrlBtn_) return; const auto& n = ui::Keymap::get().nav(); QString code = tr("Own");
+  if (QMenu* m = ctrlBtn_->menu()) for (QAction* a : m->actions()) { const QStringList d = a->data().toStringList(); const bool on = d.size() == 2 && d[0] == n.preset && d[1] == n.paint; a->setChecked(on);
+    if (on) code = n.preset == "zbrush" ? tr("ZBrush") : n.paint == "ps" ? tr("Photoshop / Substance") : n.preset == "blender" ? tr("Blender") : n.preset == "maya" ? tr("Maya") : n.preset == "max" ? tr("3ds Max") : tr("Standard (3D-Coat)"); }
+  ctrlBtn_->setText(code + QString::fromUtf8(" ▾")); ctrlBtn_->setToolTip(tr("The controls: the camera and the brush on the mouse or the pen — a preset (now: %1). Hotkeys → Mouse holds each of them").arg(code));
+}
 void MainWindow::resizeEvent(QResizeEvent* e) {
   QMainWindow::resizeEvent(e);
   // (the corner's pictures over the bars at the window's top right — the bars are the window's toolbars, across its whole width)
   if (faq_) { faq_->move(width() - 60, 2); faq_->raise(); }
   if (inspBtn_) { inspBtn_->move(width() - 120, 2); inspBtn_->raise(); }
   { const int x = width() - 180; if (keysBtn_) { keysBtn_->move(x, 2); keysBtn_->raise(); }   // (Hotkeys, then the rooms' switch — its two halves touching)
-    if (roomPaint_) { roomPaint_->move(x - 62, 2); roomPaint_->raise(); } if (roomTopo_) { roomTopo_->move(x - 118, 2); roomTopo_->raise(); } if (roomHair_) { roomHair_->move(x - 174, 2); roomHair_->raise(); } }
-  if (cornerBg_) { const int icons = width() - 180 - 174, F = 160, G = 20, x0 = icons - G;
+    if (roomPaint_) { roomPaint_->move(x - 62, 2); roomPaint_->raise(); } if (roomTopo_) { roomTopo_->move(x - 118, 2); roomTopo_->raise(); } if (roomHair_) { roomHair_->move(x - 174, 2); roomHair_->raise(); }
+  }
+  if (cornerBg_) { const int icons = width() - 180 - 174, F = 160, G = 20, x0 = icons - G;   // (x0 = width() - kCornerW)
     // (under the corner's pictures the bars' own colour; the bars' lines (their bottom borders, y 29 and 59) fade out over
     // 160 px before it — only the lines: what stands on the bars there stays as it is)
     cornerBg_->setGeometry(x0, 0, width() - x0, 61); cornerBg_->setStyleSheet("background:#262626"); cornerBg_->raise(); cornerBg_->stackUnder(faq_);
@@ -1115,6 +1634,8 @@ bool MainWindow::openProject(const QString& path) {
   viewport_->sceneChanged(true);                             // (the hair — cocoons — rebuilt on the new scene first: the outliner reads them; before, it read the cocoons of the project closed — a crash)
   rebuildOutliner();
   if (paint_) { paint_->fromJson(scene_.fileRaw.value("paint").toObject()); paint_->loadFiles(path); }
+  toonLoadLib(); toonAllStale_ = true; toonAllDone_.clear(); toonStale_.clear(); if (paint_) autoEdits_ = paint_->edits;                                                   // (the materials and the viewport's light of this project — every room is lit by it)
+  QTimer::singleShot(0, this, [this] { matLibMigrate(); matLibAdoptNow(); if (toonUsesSmart()) toonMapsRefresh(); });   // (the shader mode's assignments of 26.11 onto the polygons; the SmartTextures worn composed)
   if (paintLeft_) paintLeft_->historyReset();                      // (the visibility's undo history: of this project only)
   { const QString rm = scene_.fileRaw.value("room").toString(); if (rm == "topo" || rm == "paint") { goRoom(rm); } }
   savedChanges_ = changeTotal();
@@ -1123,9 +1644,12 @@ bool MainWindow::openProject(const QString& path) {
   if (syncDisplay_) syncDisplay_();
   QString msg = tr("%1 opened — %2 ms").arg(QFileInfo(path).fileName()).arg(t.elapsed());
   if (!r.warnings.isEmpty()) msg += "  ·  " + r.warnings.join("; ");
+  { std::set<int> outside; viewport_->eachRoomItem([&outside](Item& it) { if (meshfiles::adoptFile(it)) outside.insert(it.id); });   // (a mesh file changed outside since the save: shown as it is now)
+    if (!outside.empty()) msg += "  ·  " + tr("%1 mesh file(s) changed outside the program since the last save — shown as they are now").arg(outside.size()); }
   ui::toast(msg);
   looks::projectTexDir(scene_); afterLoad(path);
   QTimer::singleShot(0, this, [this] { offerBrokenWalls(); });
+  QTimer::singleShot(200, this, [] { if (auto* zl = ZBrushLink::get(); zl && zl->receiving()) zl->checkNow(); });   // (ZBrush's return waiting for this project)
   return true;
 }
 
@@ -1141,6 +1665,20 @@ bool MainWindow::saveProject(bool saveAs) {
     if (path.isEmpty()) return false;
     if (!path.endsWith(".hairmesh", Qt::CaseInsensitive)) path += ".hairmesh";
     st.setValue("lastDir", QFileInfo(path).absolutePath());
+  }
+  // (meshes kept in files of their own and changed since: their files written anew — or the project keeps its version)
+  if (const std::set<int> ch = meshfiles::changedIds(viewport_, true); !ch.empty()) {
+    QStringList names = meshfiles::namesOf(viewport_, ch); const int more = int(names.size()) - 8; if (more > 0) { names = names.mid(0, 8); names << tr("… and %1 more").arg(more); }
+    QMessageBox box(QMessageBox::Question, tr("Mesh files"), tr("These meshes are kept in files of their own and were changed since:\n\n%1\n\nWrite the changes into their files?").arg(names.join("\n")), QMessageBox::NoButton, this);
+    QPushButton* yes = box.addButton(tr("Write the files"), QMessageBox::YesRole);
+    QPushButton* keep = box.addButton(tr("Keep in the project"), QMessageBox::NoRole);
+    box.addButton(QMessageBox::Cancel); box.setDefaultButton(yes);
+    keep->setToolTip(tr("The changed meshes are saved inside the project file; their files stay as they are (not asked again till they change again)"));
+    box.exec();
+    if (box.clickedButton() == yes) { QString err; QApplication::setOverrideCursor(Qt::WaitCursor); const int n = meshfiles::updateFiles(viewport_, ch, &err); QApplication::restoreOverrideCursor();
+      if (!err.isEmpty()) ui::toast(tr("Mesh files: %1 written, failed: %2 — the rest kept in the project").arg(n).arg(err)); }
+    else if (box.clickedButton() == keep) meshfiles::keepInProject(viewport_, ch);
+    else return false;
   }
   return saveProjectTo(path);
 }
@@ -1166,6 +1704,7 @@ bool MainWindow::saveProjectTo(const QString& path) {
       }
       src.insert("ref", ref); it.raw.insert("src", src);
     } }
+  viewport_->eachRoomItem([&path](Item& it) { meshfiles::setProjectRel(it, path); });   // (a group's mesh files: found from the project's folder too, the two moved together)
   SaveExtras x; x.camera = viewport_->cameraJson(); x.thumb = thumbDataUrl(); x.cocoons = viewport_->hair().cocoonSystem();
   x.convChecked = convChecked(scene_, viewport_->hair(), viewport_->selection().items);
   QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -1215,14 +1754,14 @@ Scene MainWindow::fileScene() const {
 
 QWidget* MainWindow::uiScaleControl() {
   auto* w = new QWidget; auto* h = new QHBoxLayout(w); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(4);
-  const double now = QSettings().value("ui/scale", 0.9).toDouble();
+  const double now = QSettings().value("ui/scale", 1.0).toDouble();
   auto* l = new QLabel(tr("Interface")); l->setProperty("mut", true);
-  const QString tip = tr("The size of the interface (buttons, text, panels). 90% is the standard. A change applies after a restart — Apply (⟳ Reload: the project stays as it is)");
+  const QString tip = tr("The size of the interface (buttons, text, panels). 100% is the standard. A change applies after a restart — Apply (the project stays as it is, unsaved changes too)");
   l->setToolTip(tip);
   auto* s = new QSlider(Qt::Horizontal); s->setRange(12, 30); s->setValue(int(std::lround(now * 20))); s->setFixedWidth(80); s->setToolTip(tip);   // (steps of 5 %)
   s->setProperty("dblReset", 18); s->installEventFilter(this);
   auto* v = new QLabel; v->setFixedWidth(34); v->setProperty("mut", true);
-  auto* ap = btn(tr("Apply"), tr("Restart with the new interface size (⟳ Reload: the project stays as it is)")); ap->setEnabled(false);
+  auto* ap = btn(tr("Apply"), tr("Restart with the new interface size: the project stays as it is, unsaved changes too")); ap->setEnabled(false);
   auto show = [s, v, ap, now] { v->setText(QString("%1%").arg(s->value() * 5)); ap->setEnabled(std::abs(s->value() / 20.0 - now) > 1e-6); };
   show();
   connect(s, &QSlider::valueChanged, w, [s, show] { QSettings().setValue("ui/scale", s->value() / 20.0); show(); });
@@ -1337,18 +1876,20 @@ void MainWindow::paintImportTexture(bool quiet) {
 }
 
 // (into a room: the viewport's switch calls applyRoom by its signal — applied here only when it did not, the room being the same)
-void MainWindow::goRoom(const QString& room) { const int n = roomApplies_; viewport_->switchRoom(room); if (roomApplies_ == n) applyRoom(scene_.room); }
+void MainWindow::goRoom(const QString& room) { const int n = roomApplies_; viewport_->switchRoom(room); if (roomApplies_ == n) applyRoom(scene_.room);
+  if (scene_.room == "paint") QTimer::singleShot(0, this, [this] { matLibInspect(false); }); else if (report_ && report_->materialsShown()) report_->dismiss(); }   // (the Paint room: the materials that show their set empty named)
 
 void MainWindow::applyRoom(const QString& room) {
   roomApplies_++; ui::DevOp roomT("room", 0, {{"room", room}});
   const bool topo = room == "topo", pnt = room == "paint", hairR = !topo && !pnt;
+  if (topo || pnt) QTimer::singleShot(0, this, [this] { matLibAdoptNow(); });   // (a model brought in since: its own materials into the library)
   { QSignalBlocker a(roomHair_), b(roomTopo_), c(roomPaint_); roomHair_->setChecked(hairR); roomTopo_->setChecked(topo); roomPaint_->setChecked(pnt); roomHair_->setText({}); roomTopo_->setText({}); roomPaint_->setText({}); }   // (the active room named, the other — its picture)
   tmodes_->setVisible(topo); tools_->setRoom(room); viewport_->syncCursor();
   for (QWidget* w : std::initializer_list<QWidget*>{srBtn_, ccBtn_, lockSelBtn_}) if (w) w->setVisible(hairR);
   dpConv_->setWanted(hairR); dpTtab_->setWanted(topo); for (auto* p : dpPaint_) p->setWanted(pnt);
   viewport_->showWire = pnt && (viewport_->paintDisp == "wire" || viewport_->paintWire);   // (the room's "Standard + wireframe" display, or W)
   outliner_->setVisible(!pnt); paintLeft_->setVisible(false); dock_->setVisible(!pnt); if (panelsBtn_) panelsBtn_->setVisible(pnt);
-  if (pnt) paintDocksEnter(); else paintDocksLeave(); paintTop_->setVisible(pnt); paintMode_->setVisible(pnt); if (bakeBtn_) bakeBtn_->setVisible(pnt);   // (the Paint room's panels: the window's docks, as the user left them)
+  if (pnt) paintDocksEnter(); else paintDocksLeave(); paintTop_->setVisible(pnt); paintMode_->setVisible(pnt); if (modesRow_) { modesRow_->setVisible(pnt); modesRowSync(); }   // (the Paint room's panels: the window's docks, as the user left them)
   dpProps_->setWanted(!pnt); tools_->setVisible(!pnt);        // (the Paint room: the palette and the layers in the right column — no object settings, no transform tools)
   for (QWidget* x : std::initializer_list<QWidget*>{gzSpace_, gzAx_[0], gzAx_[1], gzAx_[2], soloBtn_, findChild<QLabel*>("gzLabel")}) if (x) x->setVisible(!pnt);
   if (pnt) { if (!paintCanvas_) { paintCanvas_ = paintLeft_;
@@ -1394,14 +1935,16 @@ void MainWindow::applyRoom(const QString& room) {
             *last = {cam.pos, cam.quat}; push(); }); tm->start(); }
         // (the other UV sets' paint on the model: the set left — composed as it is; another map shown — all of them anew)
         connect(paint_, &PaintSession::setLeaving, this, [this] { auto& pv = scene_.paintView; const QString cur = paint_->doc.activeSet(); if (scene_.room != "paint" || cur.isEmpty() || paint_->view.startsWith("bake:")) return;
-          bool any = false; for (const paint::Layer& l : paint_->doc.layers()) any |= !l.image.isNull(); const QImage f = any ? paintSetPicture(cur, {}) : QImage(); if (f.isNull()) pv.others.erase(cur); else pv.others[cur] = {f, ++paintOtherRev_}; });
+          bool any = false; for (const paint::Layer& l : paint_->doc.layers()) any |= !l.image.isNull();
+          QImage f; if (any) { f = paintLeft_ && paintLeft_->canvas() ? paintLeft_->canvas()->leaveShown() : QImage(); if (f.isNull()) f = paintSetPicture(cur, {}); }   /* (as the canvas shows it — not composed again) */ if (f.isNull()) pv.others.erase(cur); else { pv.others[cur] = {f, ++paintOtherRev_}; othersFresh_.insert(cur); } });   // (fresh: the refresh after the switch takes it as it is)
         connect(paint_, &PaintSession::setPixels, this, [this](const QString& set, const QRect& r) { paintOtherChanged(set, r); });
         // (the layers changed - one shown or hidden, its blend, its opacity, one added or deleted: the other sets' pictures made anew, once the changes have settled)
         { auto* tm = new QTimer(this); tm->setSingleShot(true); tm->setInterval(200);
           connect(tm, &QTimer::timeout, this, [this, tm] { if (scene_.room != "paint") return; if (QApplication::mouseButtons() != Qt::NoButton) { tm->start(); return; } paintOthersRefresh(); });
           connect(paint_, &PaintSession::layersChanged, tm, [tm] { tm->start(); }); }
         connect(paint_, &PaintSession::viewChanged, this, [this] { static QString last; if (scene_.room == "paint" && last != paint_->view) { last = paint_->view; paintOthersRefresh(); } });
-        connect(paint_, &PaintSession::viewChanged, this, [this] { if (scene_.room == "paint") paintImportTexture(); });   // (a UV set shown for the first time: the model's own texture under the paint)
+        connect(paint_, &PaintSession::viewChanged, this, [this] { if (scene_.room == "paint") paintImportTexture(); });
+        connect(paint_, &PaintSession::viewChanged, this, [this] { const bool m = paint_->view == "color" || paint_->view == "flow";   /* (30.11: the flow combed — the hair's highlight seen on the model as it is combed; its directions in the 2D window) */ if (scene_.paintView.material != m) { scene_.paintView.material = m; viewport_->requestUpdate(); } });   // (another map shown: it, not the material)   // (a UV set shown for the first time: the model's own texture under the paint)
         connect(paint_, &PaintSession::viewChanged, this, push); connect(viewport_, &Viewport::paintVisChanged, this, [this, push] { static QString last; if (last != viewport_->paintDisp) { last = viewport_->paintDisp; push(); } });
         // (Symmetry: the stroke's mirrored point in the texture — between two points of the stroke the dabs' mirrors lie between the two mirrors)
         struct Mir { bool on = false, had = false; QPointF a, b; std::vector<QPointF> a2, b2; }; auto mir = std::make_shared<Mir>();
@@ -1442,7 +1985,8 @@ void MainWindow::applyRoom(const QString& room) {
           const auto t = viewport_->uvSetProps(set); if (t.w <= 0 || t.h <= 0) return false; if (ask) return true;
           paint_->setSet(set, t.w, t.h); ui::hud(tr("UV set: %1").arg(set), 700); return paint_->doc.activeSet() == set; };
         viewport_->paintInput = [this, cv](int phase, const QPointF& uv, bool inv) { cv->strokeTex(phase, uv, inv, viewport_->paintScaleNow(), viewport_->paintPressureNow(), viewport_->paintPenNow()); };   // (the pen's pressure on the model, as on the texture)
-        connect(paint_, &PaintSession::brushChanged, this, [this] { viewport_->paintRingPx = paint_->brush.size; });
+        connect(paint_, &PaintSession::brushChanged, this, [this] { viewport_->paintRingPx = paint_->brush.size; modesRowSync(); });
+        connect(paint_, &PaintSession::viewChanged, this, [this] { modesRowSync(); });
         viewport_->paintThrough = paint_->drawThrough;
         connect(paint_, &PaintSession::throughChanged, this, [this] { viewport_->paintThrough = paint_->drawThrough; viewport_->paintOverlayChanged(); });
         // (RMB drag over the model: the brush's size sideways, its opacity up / down — the values as they were at the press)
@@ -1473,6 +2017,10 @@ void MainWindow::applyRoom(const QString& room) {
           if (!t || paint_->doc.width() <= 0) { viewport_->paintRemoteAt(std::nullopt, 0); return; }
           viewport_->paintRemoteAt(QPointF(t->x() / paint_->doc.width(), t->y() / paint_->doc.height()), std::max(4.0, double(paint_->brush.size) * 0.5 / std::max(1e-3f, viewport_->paintScaleNow()))); };
         paint_->islands = [this]() -> const paint::IslandMap* { if (paint_->doc.width() <= 0) return nullptr; return &viewport_->paintIslands(paint_->doc.activeSet(), paint_->doc.width(), paint_->doc.height()); };
+        paint_->parts = [this](const QString& kind) -> const paint::IslandMap* { if (paint_->doc.width() <= 0) return nullptr; return &viewport_->paintParts(paint_->doc.activeSet(), paint_->doc.width(), paint_->doc.height(), kind); };
+        // (a short RMB click on the model: the detail's menu — Copy to all the same: the active layer's paint on this piece carried, polygon
+        // by polygon, onto every piece of the same make in the UV set shown; 25.11, Staf: one chain link stamped onto 13 in Photoshop)
+        viewport_->paintRmbClick = [this](const QPointF& m) { if (paint_) paintPieceMenu(paint_, viewport_, m); };
         // (projection painting: the stroke laid on the screen and carried into the texture; the stencil, the strip; the view to Photoshop)
         paintProj_ = new PaintProj(paint_, viewport_, cv, vpBox_); paintProj_->on = QSettings().value("paint/projection", true).toBool(); paintLeft_->setProj(paintProj_);
         viewport_->paintProj = [this](int ph, const QPointF& m, bool inv) { return paintProj_->input(ph, m, inv); };
@@ -1552,7 +2100,7 @@ void MainWindow::applyRoom(const QString& room) {
     // (a project not painted yet whose model has UV sets: its first set shown, not the single texture nothing of it lies in)
     if (paint_->doc.activeSet().isEmpty() && paint_->undo.empty() && paint_->texIn.isEmpty() && paint_->doc.sets().size() <= 1) { const auto names = viewport_->uvSetNamesAll(); if (!names.empty()) { const auto t = viewport_->uvSetProps(names[0]); paint_->setSet(names[0], t.w, t.h); } }
     paintImportTexture(); paintImportAll(); paintOthersRefresh(); emit paint_->viewChanged(); paintLeft_->refresh();
-    if (scene_.toonView.on) toonMapsRefresh(); }
+    if (toonUsesSmart()) toonMapsRefresh(); }
   else { paintLeft_->setFull(false); if (scene_.paintView.on) { scene_.paintView.on = false; scene_.paintView.flat = {}; viewport_->paintOnModel = false; viewport_->paintViewChanged(); } }
   if (topo) { ttools_->place(vpBox_); ttools_->show(); ttools_->raise(); ttools_->sync(); } else ttools_->hide();
   if (hairR) { htools_->place(vpBox_); htools_->show(); htools_->raise(); } else htools_->hide();
@@ -1634,6 +2182,71 @@ void MainWindow::selectItems(const std::set<int>& ids) { viewport_->setSelectedI
 // px, "a<anchor>[+dx+dy]" — where that anchor is on screen, "m<a>_<b>" — half way between two anchors), undo, redo,
 // weld=<choice>, frame, convert, check, autofix, fix <i> before|after|accept|reject, fixall accept|reject,
 // lockweld=0|1, ignore <i>, tool <name>, action <id>, save <path>, winshot <png>
+// (checks) a group's curves: their length, the sharpest kink between samples, the total turn, the anchors
+static QString curveStatOf(const Scene& sc, const CurveCache& cc, int g) {
+  double L = 0, kink = 0, turn = 0; int n = 0, an = 0; QStringList worst;
+  for (auto& [id, c] : sc.items) {
+    if (c.type != ItemType::Curve || c.hasPath() || (id != g && (!c.conn.isEmpty() || !sc.isDescendant(id, g)))) continue;   // (a curve's own id: that curve alone)
+    auto f = cc.find(id); if (f == cc.end() || f->second.p.size() < 3) continue; const auto& P = f->second.p; double ck = 0; size_t at = 0;
+    for (size_t i = 1; i + 1 < P.size(); i++) { const Vec3 a = (P[i] - P[i - 1]).normalized(), b = (P[i + 1] - P[i]).normalized(); const double t = std::acos(std::clamp(a.dot(b), -1.0, 1.0)) * 57.2958; if (t > ck) { ck = t; at = i; } turn += t; }
+    L += f->second.arc.back(); kink = std::max(kink, ck); n++; an += int(c.anchors.size());
+    if (ck > 10) worst << QString("%1:%2@%3.%4/%5").arg(c.name).arg(ck, 0, 'f', 0).arg(at < f->second.seg.size() ? f->second.seg[at] : -1).arg(at % 24).arg(c.anchors.size());
+  }
+  return QString("curvestat %1: %2 curves, %3 anchors, length %4, sharpest kink %5, total turn %6 %7").arg(g).arg(n).arg(an).arg(L, 0, 'f', 1).arg(kink, 0, 'f', 1).arg(turn, 0, 'f', 0).arg(worst.join(" "));
+}
+
+// (checks: the braids' build times, a wall's root on a connector, a lock's curves' kinks) — apart from runEvents, whose
+// loop is at the compiler's limit of blocks
+bool MainWindow::checkEvent(const QStringList& w, QStringList& log) {
+    if (w.size() == 4 && w[0] == "segbench") {   // segbench <braid> <n> <pairs>: built n times, each with one pair more (cold: a new assembly each)
+      const Item* b0 = scene_.item(w[1].toInt());
+      for (int i = 0; b0 && i < w[2].toInt(); i++) { Item b = *b0; QJsonObject p = b.raw.value("p").toObject(); p.insert("fit", 0); p.insert("pairs", w[3].toInt() + i); b.raw.insert("p", p);
+        QElapsedTimer t; t.start(); braid::buildSegments(scene_, viewport_->hair().curves, b, viewport_->camera().sceneCenter); log << QString("segbench cold %1 pairs: %2 ms · %3").arg(w[3].toInt() + i).arg(t.elapsed()).arg(braid::segProf()); }
+      return true; }
+    if (w.size() == 3 && w[0] == "segbench") {   // segbench <braid> <n>: the braid built n times anew (a moved centre — past the cache), each stage's time
+      const Item* b = scene_.item(w[1].toInt());
+      for (int i = 0; b && i < w[2].toInt(); i++) { QElapsedTimer t; t.start(); Vec3 c = viewport_->camera().sceneCenter + Vec3(1e-7 * (i + 1), 0, 0); braid::buildSegments(scene_, viewport_->hair().curves, *b, c); log << QString("segbench %1: %2 ms · %3").arg(i).arg(t.elapsed()).arg(braid::segProf()); }
+      return true; }
+    if (w.size() == 2 && w[0] == "wallroot") {   // wallroot <wall>: each grid's end rows — how far each column's end is from the nearest braid connector point (◌ Segments to the connector)
+      viewport_->beforeFrame(); const int id = w[1].toInt(); QStringList q;
+      std::vector<Vec3> ring; for (auto& [kid, k] : scene_.items) if (k.type == ItemType::Curve && k.conn == "braid") for (int a : k.anchors) if (const Anchor* x = scene_.anchor(a)) ring.push_back(x->pos);
+      if (auto wi = viewport_->hair().walls.find(id); wi != viewport_->hair().walls.end()) { const auto& m = wi->second; for (const auto& g : m.grids) for (int k : {0, g.R - 1}) {
+        double mx = 0; for (int j = 0; j < g.M; j++) { double d = 1e300; for (auto& r : ring) d = std::min(d, r.distanceTo(m.pos[size_t(g.start + k * g.M + j)])); mx = std::max(mx, d); }
+        q << QString("%1row %2: %3 columns, farthest from a ring point %4").arg(g.twin ? "twin " : "").arg(k).arg(g.M).arg(mx, 0, 'g', 3); } }
+      log << "wallroot " + w[1] + ": " + q.join("; "); return true; }
+    if (w.size() >= 2 && w[0] == "amulti") {   // amulti <id>=x,y,z …: several anchors moved in one edit (as Move / Rotate moves a selection)
+      std::vector<std::pair<int, Vec3>> mv; for (int i = 1; i < w.size(); i++) { const auto kv = w[i].split('='); if (kv.size() != 2) continue; const auto q = kv[1].split(QChar(0x2c)); if (q.size() == 3) mv.push_back({kv[0].toInt(), Vec3(q[0].toDouble(), q[1].toDouble(), q[2].toDouble())}); }
+      viewport_->runEdit([mv](Scene& s, Selection&, const CurveCache&) { for (auto& [a, p] : mv) if (Anchor* A = s.anchor(a)) A->pos = p; return QString(); }, true);
+      for (int i = 0; i < 6; i++) { viewport_->beforeFrame(); QApplication::processEvents(); } log << QString("amulti %1 anchors").arg(mv.size()); return true; }
+    if (w.size() >= 1 && w[0] == "uitexts") {   // uitexts [all]: every shown (all: made) button's / label's text and tooltip (translation checks — HM_LANG)
+      const bool every = w.value(1) == "all";
+      QList<QWidget*> ws; if (every) ws = QApplication::allWidgets(); else for (QWidget* t : QApplication::topLevelWidgets()) if (t->isVisible()) ws += t->findChildren<QWidget*>();
+      for (QWidget* x : ws) { if (!every && !x->isVisible()) continue;
+        QString s; if (auto* b = qobject_cast<QAbstractButton*>(x)) s = b->text(); else if (auto* l = qobject_cast<QLabel*>(x)) s = l->text(); else if (x->toolTip().isEmpty()) continue;
+        if (s.trimmed().isEmpty() && x->toolTip().isEmpty()) continue;
+        log << QString("uitext %1 | %2 | %3").arg(x->metaObject()->className(), s.simplified(), x->toolTip().simplified().left(90)); }
+      return true; }
+    if (w.size() >= 2 && (w[0] == "uiclick" || w[0] == "uimenu")) {   // uiclick <text> — a shown button with that text pressed; uimenu <text>|<action>[|<typed>] — its RMB menu, that action (a dialog after it gets <typed>)
+      const QStringList parts = w.mid(1).join(' ').split('|'); const QString text = parts.value(0).trimmed();
+      QAbstractButton* hit = nullptr; for (QWidget* x : findChildren<QWidget*>()) if (auto* b = qobject_cast<QAbstractButton*>(x); b && b->isVisible() && (text.startsWith("tip:") ? b->toolTip().startsWith(text.mid(4)) : b->text().trimmed() == text)) { hit = b; break; }   // (tip:… — by its tooltip)
+      if (!hit) { QStringList seen; for (QWidget* x : findChildren<QWidget*>()) if (auto* b = qobject_cast<QAbstractButton*>(x); b && b->isVisible() && !b->text().isEmpty()) seen << "[" + b->text() + "]"; log << w[0] + ": no button " + text + " · shown: " + seen.mid(0, 60).join(' '); return true; }
+      if (w[0] == "uiclick") { hit->click(); QApplication::processEvents(); viewport_->beforeFrame(); log << "uiclick " + text; return true; }
+      const QString act = parts.value(1).trimmed(), typed = parts.value(2).trimmed();
+      QTimer::singleShot(150, this, [act, typed] {
+        for (QWidget* t : QApplication::topLevelWidgets()) if (auto* m = qobject_cast<QMenu*>(t); m && m->isVisible()) { for (QAction* a : m->actions()) if (a->text().startsWith(act)) { m->close(); a->trigger(); break; } break; }
+        if (!typed.isEmpty()) QTimer::singleShot(250, [typed] { for (QWidget* t : QApplication::topLevelWidgets()) if (auto* d = qobject_cast<QInputDialog*>(t); d && d->isVisible()) { d->setTextValue(typed); d->accept(); break; } }); });
+      emit hit->customContextMenuRequested(QPoint(10, 10)); for (int i = 0; i < 5; i++) QApplication::processEvents(); viewport_->beforeFrame();
+      log << "uimenu " + text + " → " + act; return true; }
+    if (w.size() >= 3 && w[0] == "segpreset") {   // segpreset picked|all|rename|delete <name>[|<new name>]: a shape preset's menu, without the menu
+      const QStringList a = w.mid(2).join(' ').split('|'); log << "segpreset " + braidPresetOp(viewport_, &scene_, w[1], a.value(0).trimmed(), a.value(1).trimmed()); viewport_->beforeFrame(); return true; }
+    if (w.size() == 3 && w[0] == "posedbg") { viewport_->beforeFrame(); log << "posedbg " + pose::debugPieces(scene_, viewport_->hair().curves, w[1].toInt(), w[2]); return true; }   // posedbg <core> <curve name>
+    if (w.size() == 4 && w[0] == "posew") { viewport_->poseSetWidth(w[1].toInt(), {w[2].toInt()}, w[3].toDouble(), true); log << "posew " + w.mid(1).join(' '); return true; }   // posew <core> <anchor> <×>: the lock's thickness there
+    if (w.size() == 4 && w[0] == "poseopt") {   // poseopt <core> <key> <number>: a core's option (tol, add)
+      const int c = w[1].toInt(); const QString k = w[2]; const double x = w[3].toDouble(); viewport_->runEdit([c, k, x](Scene& s, Selection&, const CurveCache&) { pose::setOption(s, c, k, k == "add" ? QJsonValue(x != 0) : QJsonValue(x)); return QString(); }, false); log << "poseopt " + w.mid(1).join(' '); return true; }
+    if (w.size() == 2 && w[0] == "curvestat") { viewport_->beforeFrame(); log << curveStatOf(scene_, viewport_->hair().curves, w[1].toInt()); return true; }   // (checks: a lock's curves — kinks, turns)
+  return false;
+}
+
 QString MainWindow::runEvents(const QString& script) {
   QStringList log; QElapsedTimer clock_; clock_.start();   // (clock: the ms since the script began — what took long)
   auto pointOf = [&](const QString& spec) -> std::optional<QPointF> {
@@ -1657,6 +2270,14 @@ QString MainWindow::runEvents(const QString& script) {
       ScreenPt s = Projector(viewport_->camera(), viewport_->width(), viewport_->height()).toScreen(a->pos);
       return QPointF(s.x + (p.size() > 1 ? p[1].toDouble() : 0), s.y + (p.size() > 2 ? p[2].toDouble() : 0));
     }
+    if (spec.startsWith("bv")) {                             // bv<braid>_<vertex>: a braid of segments' vertex on the screen
+      const QStringList p = spec.mid(2).split('_'); const Item* b = p.size() == 2 ? scene_.item(p[0].toInt()) : nullptr; if (!b) return std::nullopt;
+      auto B = braid::buildSegments(scene_, viewport_->hair().curves, *b, viewport_->camera().sceneCenter); const int v = p[1].toInt(); if (!B || v < 0 || v >= int(B->mesh.pos.size())) return std::nullopt;
+      const ScreenPt s = Projector(viewport_->camera(), viewport_->width(), viewport_->height()).toScreen(B->mesh.pos[size_t(v)]); return QPointF(s.x, s.y); }
+    if (spec.startsWith("iv")) {                             // iv<mesh>_<vertex>: an imported mesh's vertex (as shown) on the screen
+      const QStringList p = spec.mid(2).split('_'); const Item* it = p.size() == 2 ? scene_.item(p[0].toInt()) : nullptr; if (!it || !it->poly) return std::nullopt;
+      const int v = p[1].toInt(); if (v < 0 || v >= int(it->poly->pos.size())) return std::nullopt;
+      const ScreenPt s = Projector(viewport_->camera(), viewport_->width(), viewport_->height()).toScreen(it->poly->pos[size_t(v)]); return QPointF(s.x, s.y); }
     if (spec.startsWith('g')) {                              // g[+dx+dy]: from the gizmo's centre
       auto g = viewport_->gizmoScreen(); if (!g) return std::nullopt;
       QStringList p = spec.mid(1).split('+', Qt::SkipEmptyParts);
@@ -1761,11 +2382,24 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() == 3 && w[0] == "xadd") { int t = w[1].toInt(); QString k = w[2];
       viewport_->runEdit([t, k](Scene& s, Selection& sl, const CurveCache& c) { sl.items = {t}; return tube::addExtra(s, c, sl, k); }, true); viewport_->beforeFrame(); log << "xadd " + w[1] + " " + k; continue; }
     if (w.size() == 3 && w[0] == "viewset") { const QJsonValue v = w[2] == "true" ? QJsonValue(true) : w[2] == "false" ? QJsonValue(false) : QJsonValue(w[2].toDouble()); setViewSetting(w[1], v); viewport_->beforeFrame(); log << "viewset " + w[1] + " " + w[2]; continue; }   // (viewset key true|false|number — a Display setting)
+    if (w.size() >= 5 && w[0] == "graphdrag") {   // graphdrag <anchor> <part 0|1|2> <dx> <dy> [alt]: the panel's graph — that knob pressed, dragged by dx, dy px, let go
+      QApplication::processEvents(); GraphEdit* g = nullptr; for (QWidget* xw : findChildren<QWidget*>()) if (auto* x = dynamic_cast<GraphEdit*>(xw); x && x->isVisible()) { g = x; break; }
+      if (!g) { log << "graphdrag: no graph shown"; continue; }
+      const QPointF a = g->knob(w[1].toInt(), w[2].toInt()), b = a + QPointF(w[3].toDouble(), w[4].toDouble()); const Qt::KeyboardModifiers md = w.contains("alt") ? Qt::AltModifier : Qt::NoModifier;
+      QMouseEvent pe(QEvent::MouseButtonPress, a, g->mapToGlobal(a), Qt::LeftButton, Qt::LeftButton, md); QCoreApplication::sendEvent(g, &pe);
+      for (int k = 1; k <= 4; k++) { const QPointF q = a + (b - a) * (k / 4.0); QMouseEvent me(QEvent::MouseMove, q, g->mapToGlobal(q), Qt::NoButton, Qt::LeftButton, md); QCoreApplication::sendEvent(g, &me); }
+      QMouseEvent re(QEvent::MouseButtonRelease, b, g->mapToGlobal(b), Qt::LeftButton, Qt::NoButton, md); QCoreApplication::sendEvent(g, &re);
+      viewport_->beforeFrame(); log << QString("graphdrag %1 %2: %3,%4 → %5,%6").arg(w[1], w[2]).arg(a.x()).arg(a.y()).arg(b.x()).arg(b.y()); continue; }
+    if (w.size() >= 4 && w[0] == "xsetj") {          // xsetj <item> <key> <json>: a JSON value (a graph: [[0,1],[1,0]]) into raw p
+      const int id = w[1].toInt(); const QString key = w[2]; const QByteArray js = w.mid(3).join(" ").toUtf8();
+      const QJsonDocument d = QJsonDocument::fromJson("[" + js + "]"); const QJsonValue val = d.isArray() && !d.array().isEmpty() ? d.array()[0] : QJsonValue();
+      viewport_->runEdit([id, key, val](Scene& s, Selection&, const CurveCache&) { Item* it = s.item(id); if (!it) return QString("!"); QJsonObject p = it->raw.value("p").toObject(); p.insert(key, val); it->raw.insert("p", p); return QString(); }, false);
+      viewport_->liveTubes(); viewport_->beforeFrame(); log << "xsetj " + w[1] + " " + key; continue; }
     if (w.size() >= 3 && w[0] == "xset") {           // xset <item> key=value,key=value (numbers into raw p)
-      int id = w[1].toInt(); QString kv = w.mid(2).join(" ");
+      int id = w[1].toInt(); QString kv = w.mid(2).join(" "); QElapsedTimer xt; xt.start(); const int xr0 = viewport_->tubeRebuilds;
       viewport_->runEdit([id, kv](Scene& s, Selection&, const CurveCache&) { Item* it = s.item(id); QJsonObject p = it->raw.value("p").toObject();
         for (const QString& e : kv.split(",")) { auto pr = e.split("="); if (pr.size() == 2) { bool ok; double v = pr[1].toDouble(&ok); p.insert(pr[0], ok ? QJsonValue(v) : QJsonValue(pr[1] == "true")); } }
-        it->raw.insert("p", p); return QString(); }, false); viewport_->liveTubes(); if (const Item* x = scene_.item(id); x && x->type == ItemType::Surface) viewport_->liveWalls({id}); viewport_->beforeFrame(); log << "xset " + w[1]; continue; }
+        it->raw.insert("p", p); return QString(); }, false); viewport_->liveTubes(); if (const Item* x = scene_.item(id); x && x->type == ItemType::Surface) viewport_->liveWalls({id}); viewport_->beforeFrame(); log << QString("xset %1 · %2 ms, braids rebuilt %3").arg(w[1]).arg(xt.elapsed()).arg(viewport_->tubeRebuilds - xr0); continue; }
     if (w.size() == 3 && w[0] == "xmasksin") {        // a test mask: sin(i / 10) × k
       int id = w[1].toInt(); double k = w[2].toDouble();
       viewport_->runEdit([id, k](Scene& s, Selection&, const CurveCache&) { QJsonArray a; for (int i = 0; i < tube::MASK_N; i++) a.append(std::sin(i / 10.0) * k); s.item(id)->raw.insert("mask", a); return QString(); }, false);
@@ -1777,10 +2411,14 @@ QString MainWindow::runEvents(const QString& script) {
       QStringList L; L << QString("tube %1: NR %2 n %3").arg(w[1]).arg(it->second.NR).arg(it->second.n);
       for (int i : {0, it->second.NR / 3, it->second.NR - 1}) { QStringList r; for (int j = 0; j < it->second.n; j++) { const Vec3& p = it->second.pos[size_t(i * it->second.n + j)]; r << QString("%1,%2,%3").arg(p.x, 0, 'f', 3).arg(p.y, 0, 'f', 3).arg(p.z, 0, 'f', 3); } L << QString("ring %1: %2").arg(i).arg(r.join(" ")); }
       log << L.join("\n"); continue; }
-    if (w.size() >= 2 && (w[0] == "import" || w[0] == "importhead")) { importFiles(w.mid(1).join(' ').split('|'), w[0] == "importhead", viewport_, &scene_); viewport_->beforeFrame(); log << w[0]; continue; }
+    if (w.size() >= 2 && (w[0] == "import" || w[0] == "importhead")) { importFiles(w.mid(1).join(' ').split('|'), w[0] == "importhead", viewport_, &scene_); viewport_->beforeFrame();
+      Box3 bx; for (auto& [id, it] : scene_.items) if (it.poly && (it.type == ItemType::IMesh || it.type == ItemType::Mesh || it.type == ItemType::Head)) bx.unite(it.poly->bounds());   // (the meshes' size: GitHub #1)
+      log << w[0] + QString(" · meshes %1 × %2 × %3").arg(bx.max.x - bx.min.x, 0, 'g', 4).arg(bx.max.y - bx.min.y, 0, 'g', 4).arg(bx.max.z - bx.min.z, 0, 'g', 4); continue; }
     if (w.size() >= 3 && w[0] == "exportf") {         // exportf <fmt> <path> — every visible mesh
       auto list = exportMeshes(scene_, {}, "all"); QFile f(w.mid(2).join(' ')); bool ok = f.open(QIODevice::WriteOnly) && f.write(exportText(w[1] == "fbxg" ? QString("fbx") : w[1], list, 1, w[1] == "fbxg")) >= 0;
-      log << QString("exportf %1: %2 meshes %3").arg(w[1]).arg(list.size()).arg(ok ? "ok" : "FAILED"); continue; }
+      QStringList fl; for (const auto& em : list) if (!em.flow.empty()) { int c = 0; for (const auto& u : em.flow) if (u[0] >= 0) c++; fl << QString("%1 %2/%3").arg(em.name).arg(c).arg(em.flow.size()); }
+      for (const auto& [id, it] : scene_.items) if (it.raw.contains("flow")) fl << QString("[raw flow on %1 base %2 poly f %3 base f %4]").arg(it.name).arg(bool(it.base)).arg(it.poly ? it.poly->faceCount() : -1).arg(it.base ? it.base->faceCount() : -1);
+      log << QString("exportf %1: %2 meshes %3 · flow: %4").arg(w[1]).arg(list.size()).arg(ok ? "ok" : "FAILED", fl.join(", ")); continue; }
     if (w.size() == 1 && w[0] == "fbxcheck") {        // a cube through the FBX writer and back through ufbx
       PolyMesh c; c.pos = {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}, {0, 1, 0}, {1, 1, 0}, {1, 1, 1}, {0, 1, 1}};
       const int F[6][4] = {{0, 1, 2, 3}, {4, 7, 6, 5}, {0, 4, 5, 1}, {1, 5, 6, 2}, {2, 6, 7, 3}, {3, 7, 4, 0}};
@@ -1803,6 +2441,7 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() >= 2 && w[0] == "split") { viewport_->setSplit(w[1] == "1"); if (w.size() > 2) viewport_->setSplitLayout(w[2]); viewport_->requestUpdate(); log << "split " + w.mid(1).join(' '); continue; }
     if (w.size() == 3 && w[0] == "paneview") { viewport_->setPaneView(w[1].toInt(), w[2]); log << "paneview " + w[1] + " " + w[2]; continue; }
     if (w.size() == 4 && w[0] == "panewire") { QJsonArray a = scene_.fileRaw.value("settings").toObject().value("view").toObject().value("paneWire").toArray(); while (a.size() < 4) a.append(QJsonArray{false, false}); a[w[1].toInt() & 3] = QJsonArray{w[2] == "1", w[3] == "1"}; setViewSetting("paneWire", a); QElapsedTimer t; t.start(); while (t.elapsed() < 200) QApplication::processEvents(); log << "panewire " + w.mid(1).join(QChar(32)); continue; }   // panewire <pane> <only 0|1> <wire 0|1>: a view.s wireframe (checks)
+    if (w.size() == 3 && w[0] == "panecull") { QJsonArray a = scene_.fileRaw.value("settings").toObject().value("view").toObject().value("paneCull").toArray(); while (a.size() < 4) a.append(false); a[w[1].toInt() & 3] = w[2] == "1"; setViewSetting("paneCull", a); QElapsedTimer t; t.start(); while (t.elapsed() < 200) QApplication::processEvents(); log << "panecull " + w.mid(1).join(QChar(32)); continue; }   // panecull <pane> <0|1>: a view's backface culling (GitHub #6)
     if (w.size() == 2 && w[0] == "pane") { viewport_->activatePane(w[1].toInt()); log << QString("pane %1: %2").arg(w[1]).arg(viewport_->camera().view); continue; }
     if (w.size() >= 3 && w[0] == "refplane") {        // refplane <view> <image> — a plane with a picture, behind the model
       QString url; int iw = 0, ih = 0; bool ok = refImageFromFile(w.mid(2).join(' '), &url, &iw, &ih);
@@ -1827,15 +2466,28 @@ QString MainWindow::runEvents(const QString& script) {
     if ((w.size() == 7 || w.size() == 10) && w[0] == "campt") {   // campt px py pz tx ty tz [ux uy uz]: the perspective camera from a recording's HMC-CAM
       Camera& c = viewport_->camera(); c.setView("persp"); c.pos = {w[1].toDouble(), w[2].toDouble(), w[3].toDouble()}; c.pivot = {w[4].toDouble(), w[5].toDouble(), w[6].toDouble()};
       c.up = w.size() == 10 ? Vec3(w[7].toDouble(), w[8].toDouble(), w[9].toDouble()) : Vec3(0, 1, 0); c.lookAt(c.pivot); viewport_->requestUpdate(); log << "campt"; continue; }
+    if (w.size() == 1 && w[0] == "autosavenow") { QElapsedTimer t0; t0.start(); autosaveNow(true); log << QString("autosave %1 ms").arg(t0.elapsed()); continue; }   // (checks: an autosave now, timed)
+    if (w.size() >= 2 && w[0] == "camset") { log << QString("camset %1").arg(applyCamPos(viewport_, "HMC-CAM " + w.mid(1).join(' '))); continue; }   // (checks: a camera as a recording's note had it)
     if (w.size() == 1 && w[0] == "camtext") { log << camPosText(viewport_); continue; }
     if (w.size() == 4 && w[0] == "cam") { Camera& c = viewport_->camera(); c.pos.x = c.pivot.x = w[1].toDouble(); c.pos.y = c.pivot.y = w[2].toDouble(); c.zoom = w[3].toDouble();   // cam <x> <y> <zoom>: the flat (front) view centred there
       viewport_->sceneChanged(false); viewport_->beforeFrame(); QApplication::processEvents(); log << "cam: " + camPosText(viewport_); continue; }
     // the Topology room: room <hair|topo>, tmode <object|poly|edge|vert>, tsel <f|e|v> <i,j,…>, tg <op> <mesh> <group> [<group2>], topodump
     // (the Paint room's checks) paintmode <map key>: the map painted · paintset <UV set name | -> [w h]: the UV set · paintdab <x y> [gray 0-255]: a dab of the
     // brush in hand into the active layer at that texel · paintinfo: the layers and their pixels
-    if (w.size() == 2 && w[0] == "paintmode" && paint_) { paint_->setView(w[1]); QApplication::processEvents(); log << QString("paintmode %1: layer %2").arg(paint_->view).arg(paint_->layer); continue; }
-    if (w.size() >= 2 && w[0] == "paintset" && paint_) { const QString n = w[1] == "-" ? QString() : w[1]; const auto t = viewport_->uvSetProps(n); paint_->setSet(n, w.size() > 3 ? w[2].toInt() : t.w, w.size() > 3 ? w[3].toInt() : t.h); QApplication::processEvents();
-      log << QString("paintset '%1': %2x%3").arg(paint_->doc.activeSet()).arg(paint_->doc.width()).arg(paint_->doc.height()); continue; }
+    if (w.size() == 2 && w[0] == "mapswitchold") { g_mapSwitchOld = w[1] == "1"; log << "mapswitchold " + w[1]; continue; }
+    if (w.size() == 2 && w[0] == "mapswitch" && paint_) {   // (checks: the map shown changed — the canvas, the other sets' pictures, the frame with their textures: all of it timed)
+      othersTotalMs_ = 0; othersPasses_ = 0; QElapsedTimer t; t.start(); paint_->setView(w[1]); QApplication::processEvents(); const qint64 view = t.elapsed();
+      for (int i = 0; i < 40; i++) { QApplication::processEvents(QEventLoop::AllEvents, 5); if (!othersMore_ && i > 2) break; }
+      const int f0 = viewport_->framesDrawn; viewport_->requestUpdate(); QElapsedTimer ft; ft.start(); while (viewport_->framesDrawn == f0 && ft.elapsed() < 5000) QApplication::processEvents(QEventLoop::AllEvents, 2);
+      qint64 big = 0; int small = 0; for (const auto& [k, v] : scene_.paintView.others) { if (v.first.width() <= 8) small++; else big += v.first.sizeInBytes(); }
+      qint64 st = 0; for (const auto& s : othersStashes_) for (const auto& [k, v] : s.pics) st += v.first.sizeInBytes();
+      log << QString("mapswitch %1: %2 ms in all · the view %3 ms · the other sets %4 ms in %5 passes · the frame %6 ms · flat sets %7, full pictures %8 MB, kept of other maps %9 MB")
+               .arg(w[1]).arg(t.elapsed()).arg(view).arg(othersTotalMs_).arg(othersPasses_).arg(ft.elapsed()).arg(small).arg(big >> 20).arg(st >> 20); continue; }
+    if (w.size() == 2 && w[0] == "paintmode" && paint_) { QElapsedTimer pt; pt.start(); paint_->setView(w[1]); QApplication::processEvents();
+      const qint64 t1 = pt.elapsed(); for (int k = 0; k < 40 && othersMore_; k++) QApplication::processEvents();   // (the other sets' pictures made too: the time of the switch as a whole)
+      log << QString("paintmode %1: layer %2 · %3 ms (shown set %4 ms)").arg(paint_->view).arg(paint_->layer).arg(pt.elapsed()).arg(t1); continue; }
+    if (w.size() >= 2 && w[0] == "paintset" && paint_) { QElapsedTimer pst; pst.start(); const QString n = w[1] == "-" ? QString() : w[1]; const auto t = viewport_->uvSetProps(n); paint_->setSet(n, w.size() > 3 ? w[2].toInt() : t.w, w.size() > 3 ? w[3].toInt() : t.h); QApplication::processEvents();
+      log << QString("paintset '%1': %2x%3 · %4 ms").arg(paint_->doc.activeSet()).arg(paint_->doc.width()).arg(paint_->doc.height()).arg(pst.elapsed()); continue; }
     if (w.size() >= 3 && w[0] == "paintdab" && paint_) { paint::Layer* l = paint_->active(); if (!l) { paint_->ensureDoc(); paint_->layer = paint_->doc.addPaint(paint_->modeChannel(), {}, paint_->layer); l = paint_->active(); emit paint_->layersChanged(); }
       paint_->doc.ensurePixels(l->id); paint::Brush b = paint_->brush; b.mode = paint_->effectiveMode(); b.pressureSize = false; const int g = w.size() > 3 ? w[3].toInt() : -1;
       paint::Stroke st(l->image, b, g >= 0 ? QColor(g, g, g) : paint_->color); if (st.valid()) { st.begin(QPointF(w[1].toDouble(), w[2].toDouble())); st.move(QPointF(w[1].toDouble() + 3 * b.size, w[2].toDouble() + b.size)); emit paint_->pixelsChanged(st.takeDirty()); }
@@ -1852,7 +2504,9 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() == 2 && w[0] == "paintcolor" && paint_) { paint_->color = QColor(w[1]); emit paint_->brushChanged(); log << "paintcolor " + paint_->color.name(); continue; }   // (checks) the brush's colour
     if (w.size() == 2 && w[0] == "paintlock" && paint_) { paint_->islandLock = w[1] == "1"; log << QString("paintlock %1").arg(paint_->islandLock); continue; }   // (checks) the stroke kept in its island
     if (w.size() == 2 && w[0] == "paintsel" && paintLeft_) {    // (checks) paintsel <face|loop|ring|fill|part|group>: the select tool's kind (and H's)
-      paintLeft_->setTool("select"); paintLeft_->tools()->selKind = w[1]; viewport_->pvHKind = (w[1] == "loop" || w[1] == "ring" || w[1] == "fill" || w[1] == "group") ? w[1] : QString("part"); log << "paintsel " + w[1]; continue; }
+      paintLeft_->setTool("select"); paintLeft_->tools()->selKind = w[1]; viewport_->pvHKind = (w[1] == "loop" || w[1] == "ring" || w[1] == "fill" || w[1] == "shell" || w[1] == "lock" || w[1] == "group") ? w[1] : QString("part"); log << "paintsel " + w[1]; continue; }
+    if (w.size() == 2 && w[0] == "pvothersave") { for (const auto& [k, v] : scene_.paintView.others) if (!v.first.isNull()) v.first.scaled(512, 512).save(w[1] + "_" + k + ".png"); log << "saved others"; continue; }
+    if (w.size() == 1 && w[0] == "pvothers") { QStringList o; for (const auto& [k, v] : scene_.paintView.others) o << QString("%1:%2").arg(k).arg(v.first.isNull() ? "null" : QString::number(v.first.width())); log << "pvothers active=" + scene_.paintView.set + " " + o.join(" ") + QString(" material=%1").arg(scene_.paintView.material); continue; }
     if (w.size() == 1 && w[0] == "pvinfo") { int n = 0, h = 0; for (const auto& [m, fs] : viewport_->pvSel) n += int(fs.size()); for (const auto& [m, fs] : viewport_->pvHover_) h += int(fs.size());
       const paint::IslandMap* im = paint_ && paint_->islands ? paint_->islands() : nullptr; int ni = 0; if (im) ni = int(im->angle.size()) - 1;
       QString ang; if (im) for (size_t i = 1; i < im->angle.size(); i++) ang += QString(" %1").arg(im->angle[i], 0, 'f', 0);
@@ -1863,25 +2517,164 @@ QString MainWindow::runEvents(const QString& script) {
       log << QString("paintbrush tool %1 size %2 opacity %3 hardness %4 smooth %5 colour %6 · cam %7 %8 %9 %10").arg(paint_->tool).arg(paint_->brush.size, 0, 'f', 1).arg(paint_->brush.opacity, 0, 'f', 3).arg(paint_->brush.hardness, 0, 'f', 2)
                .arg(paint_->brush.smoothing, 0, 'f', 2).arg(paint_->color.name()).arg(q.x, 0, 'f', 4).arg(q.y, 0, 'f', 4).arg(q.z, 0, 'f', 4).arg(q.w, 0, 'f', 4); continue; }
     if (w.size() == 1 && w[0] == "paintinfo" && paint_) { QString o = QString("set '%1' %2x%3 mode %4 · on the model %5 (view on %6 rev %7 %8x%9, brush %10) ·").arg(paint_->doc.activeSet()).arg(paint_->doc.width()).arg(paint_->doc.height()).arg(paint_->view).arg(paint_->onModel).arg(scene_.paintView.on).arg(scene_.paintView.rev).arg(scene_.paintView.flat.width()).arg(scene_.paintView.flat.height()).arg(viewport_->paintOnModel);
-      for (const auto& l : paint_->doc.layers()) o += QString(" [%1 %2 %3 px %4 parked %5]").arg(l.id).arg(l.name).arg(paint::mapInfo(l.channel).key).arg(l.image.isNull() ? 0 : 1).arg(l.other.size()); log << o; continue; }
+      for (const auto& l : paint_->doc.layers()) o += QString(" [%1 %2 %3 px %4 parked %5%6%7]").arg(l.id).arg(l.name).arg(paint::mapInfo(l.channel).key).arg(l.image.isNull() ? 0 : 1).arg(l.other.size()).arg(l.mask.isNull() ? "" : " mask").arg(l.clip ? " clip" : ""); log << o; continue; }
     if (w.size() == 2 && w[0] == "dragout") { std::vector<int> ids; for (const QString& x : w[1].split(',')) ids.push_back(x.toInt()); log << "dragout " + w[1] + ": " + QString::fromUtf8(exportDragItems(ids)); continue; }   // (checks: the file another HairHarpy would get)
     if (w.size() >= 2 && w[0] == "dragin") { const QString p = cmd.trimmed().mid(7).trimmed(); const int before = int(scene_.items.size()); importDragItems(p); viewport_->beforeFrame(); log << QString("dragin: items %1 → %2").arg(before).arg(scene_.items.size()); continue; }
     if (w.size() == 1 && w[0] == "new") { newProject(false); for (int i = 0; i < 6; i++) { viewport_->beforeFrame(); QApplication::processEvents(); } log << QString("new · room %1 · items %2").arg(scene_.room).arg(scene_.items.size()); continue; }   // (checks: a new project, as at a start with none)
     if (w.size() >= 2 && w[0] == "open") {                    // (checks) open <project>: as the File window opens one — after the window has drawn
       const QString p = cmd.trimmed().mid(5).trimmed(); const bool ok = openProject(p); for (int i = 0; i < 6; i++) { viewport_->beforeFrame(); QApplication::processEvents(); }
       log << QString("open %1: %2 · room %3").arg(p).arg(ok).arg(scene_.room); continue; }
+    // (setguess <file>: the UV set Layers from a file offers first — 3D-Coat's Albedo_<model>_<set>.psd)
+    if (w.size() >= 2 && w[0] == "setguess") { log << "setguess " + w.mid(1).join(' ') + ": '" + importSetGuess(viewport_->uvSetNamesAll(), w.mid(1).join(QChar(0x20))) + "'"; continue; }
+    // (facesdf <out.png>|<a.png>|<b.png>|… — the face SDF from pictures (any order); facesdflayers <out.png>|<layer>|<layer>|… — from the
+    //  Paint layers of the set shown, worn in the shader: recording SDF 26.11. Parts split by "|": the paths hold spaces)
+    if (w.size() >= 2 && (w[0] == "facesdf" || w[0] == "facesdflayers") && paint_) {
+      const QStringList p = w.mid(1).join(' ').split('|'); QString r;
+      if (p.size() < 3) r = "too few";
+      else if (w[0] == "facesdf") { std::vector<QImage> pics; for (int i = 1; i < p.size(); i++) pics.push_back(QImage(p[i].trimmed())); r = faceSdfMake(paint_, paint::sortStepsByLight(pics), 0, 1, p[0].trimmed(), false); }
+      else { std::vector<int> ids; for (int i = 1; i < p.size(); i++) for (const auto& l : paint_->doc.layers()) if (l.name == p[i].trimmed()) ids.push_back(l.id);
+        r = faceSdfMake(paint_, faceSdfSteps(paint_, ids), 0, 1, p[0].trimmed(), true); }
+      log << w[0] + ": " + QString(r).replace('\n', " / "); continue; }
+    // (facesdfdialog <step>|<layer>|<layer>|… — the Face SDF window opened, those layers ticked, the step slider moved there: the layers
+    //  shown at that step and after the window closed (their eyes put back) — the author's 27.11 "листать ступени ползунком")
+    if (w.size() >= 2 && w[0] == "facesdfdialog" && paint_) { const QStringList p = w.mid(1).join(' ').split('|'); auto shown = std::make_shared<QString>();
+      QTimer::singleShot(400, this, [this, p, shown] { auto* dlg = qobject_cast<QDialog*>(QApplication::activeModalWidget()); if (!dlg) { *shown = "no window"; return; }
+        auto* list = dlg->findChild<QListWidget*>(); auto* sl = dlg->findChild<QSlider*>();
+        if (list) for (int i = 0; i < list->count(); i++) list->item(i)->setCheckState(p.mid(1).contains(list->item(i)->text()) ? Qt::Checked : Qt::Unchecked);
+        if (sl) sl->setValue(p[0].toInt()); QApplication::processEvents();
+        QStringList on; for (const auto& l : paint_->doc.layers()) if (p.mid(1).contains(l.name) && l.visible) on << l.name;
+        *shown = QString("slider %1..%2 at %3, shown: %4").arg(sl ? sl->minimum() : -1).arg(sl ? sl->maximum() : -1).arg(sl ? sl->value() : -1).arg(on.join(","));
+        dlg->reject(); });
+      faceSdfDialog(paint_, viewport_);
+      QStringList on; for (const auto& l : paint_->doc.layers()) if (p.mid(1).contains(l.name) && l.visible) on << l.name;
+      log << "facesdfdialog: " + *shown + " | after: " + on.join(","); continue; }
+    if (w.size() >= 2 && w[0] == "facesdfwear") { const QStringList p = w.mid(1).join(' ').split('|'); auto* hub = ToonHub::get();   // (facesdfwear <set>|<picture>: as the dialog's "Worn in the shader")
+      log << "facesdfwear: " + (p.size() == 2 && hub->useFaceSdf ? hub->useFaceSdf(p[0].trimmed(), p[1].trimmed()) : QString("?")); continue; }
     // (toon on|off · toon set <param> <value> — the default instance's material · toon menu: the shader mode checked from a script)
+    // (checks of the Material Library: mlib new <name> [preset] · inst <material> <name> · preset <name> <preset> · set <name> <key> <value> ·
+    //  put <name> <object part | sel> [from to] · off · counts · list · open · grab <png> [name] · die <name> <png> · select <name> · del <name>)
+    if (w.size() >= 2 && w[0] == "mlib") { QString r; auto& L = scene_.toonView.lib;
+      auto keyOf = [&](const QString& n) { for (const auto& m : L.mats) if (m.name == n || m.name == toon::Lib::prefixed(n, false)) return "m:" + m.id;
+        for (const auto& i : L.insts) if (i.name == n || i.name == toon::Lib::prefixed(n, true)) return "i:" + i.id; return QString(); };
+      const QString op = w[1];
+      if (op == "new" && w.size() > 2) { QJsonObject p = toon::applyPreset(toon::defaults(), w.value(3, "standard")); if (w.value(3, "standard") == "standard") p["baseTint"] = "#9a9a9a";
+        toon::Material m{L.newId("m"), toon::Lib::prefixed(w[2], false), toon::merged(p, {}), {}}; L.mats.push_back(m); toonLibWrite(); r = "m:" + m.id + " " + m.name; }
+      else if (op == "inst" && w.size() > 3) { const QString mk = keyOf(w[2]); if (!mk.startsWith("m:")) r = "no material"; else { toon::Instance i{L.newId("i"), toon::Lib::prefixed(w[3], true), mk.mid(2), {}}; L.insts.push_back(i); toonLibWrite(); r = "i:" + i.id + " " + i.name; } }
+      else if (op == "preset" && w.size() > 3) { const QString k = keyOf(w[2]); if (auto* m = k.startsWith("m:") ? L.mat(k.mid(2)) : nullptr) { m->params = toon::applyPreset(m->params, w[3]); toonLibWrite(); r = "preset " + w[3]; } else r = "no material"; }
+      else if (op == "set" && w.size() > 4) { const QString k = keyOf(w[2]); bool ok = false; const double d = w[4].toDouble(&ok); const QString sv = w.mid(4).join(' ');
+        const QJsonValue v = ok ? QJsonValue(d) : (sv == "true" || sv == "false") ? QJsonValue(sv == "true") : QJsonValue(sv);
+        if (k.startsWith("m:")) L.mat(k.mid(2))->params[w[3]] = v; else if (k.startsWith("i:")) L.inst(k.mid(2))->over[w[3]] = v; else { r = "no such"; }
+        if (r.isEmpty()) { toonLibWrite(); r = "set"; } }
+      else if (op == "put" && w.size() > 3) { const QString k = keyOf(w[2]); if (k.isEmpty()) r = "no such";
+        else if (w[3] == "sel") r = viewport_->matLibAssign(k, L.nameOfKey(k));
+        else { std::vector<std::pair<int, std::vector<int>>> T; for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh || it.headTag || !it.name.contains(w[3], Qt::CaseInsensitive)) continue;
+            const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); if (!B) continue; const int a = w.size() > 5 ? w[4].toInt() : 0, b = w.size() > 5 ? std::min(w[5].toInt(), B->faceCount() - 1) : B->faceCount() - 1;
+            std::vector<int> fs; for (int f = a; f <= b; f++) fs.push_back(f); T.push_back({id, fs}); }
+          r = viewport_->matLibAssign(k, L.nameOfKey(k), &T); } }
+      else if (op == "off") r = viewport_->matLibRemove();
+      else if (op == "adopt") { const QStringList made = viewport_->matLibAdopt(); if (!made.isEmpty()) toonLibWrite(); QStringList o; for (const QString& k : made) o << L.nameOfKey(k); r = QString("%1 made: %2").arg(made.size()).arg(o.join(", ")); }
+      else if (op == "who") { QStringList o; for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh || !it.poly) continue; const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); const QJsonObject LS = it.raw.value("libSlots").toObject();
+          std::map<QString, int> c; for (int f = 0; f < B->faceCount(); f++) { const int k = size_t(f) < B->faceMat.size() ? B->faceMat[size_t(f)] : -1; const int s = size_t(f) < B->faceLive.size() ? B->faceLive[size_t(f)] : -1;
+            const QString key = k >= 0 && size_t(k) < B->matNames.size() ? LS.value(B->matNames[size_t(k)]).toString() : QString(); c[(s >= 0 && size_t(s) < B->uvSetNames.size() ? B->uvSetNames[size_t(s)] : QString("-")) + ">" + (key.isEmpty() ? QString("none") : L.nameOfKey(key))]++; }
+          QStringList cs; for (const auto& [k, n] : c) cs << QString("%1=%2").arg(k).arg(n); o << it.name + "{" + cs.join(" ") + "}"; } r = o.join(" | "); }
+      else if (op == "auto") { const QStringList made = viewport_->matLibAutoPaint(); toonLibWrite(); if (toonUsesSmart()) toonMapsRefresh(); QStringList o; for (const QString& k : made) o << L.nameOfKey(k); r = QString("%1 made: %2").arg(o.size()).arg(o.join(", ")); }
+      else if (op == "reset") { const QStringList made = viewport_->matLibResetToBase(); toonLibWrite(); if (toonUsesSmart()) toonMapsRefresh(); QStringList o; for (const QString& k : made) o << L.nameOfKey(k); r = QString("reset, %1 made: %2").arg(o.size()).arg(o.join(", ")); }
+      else if (op == "clear") { std::set<QString> ks; for (const auto& m : L.mats) ks.insert("m:" + m.id); for (const auto& i : L.insts) ks.insert("i:" + i.id); viewport_->matLibForget(ks); L.mats.clear(); L.insts.clear(); L.assign = {}; L.roles = {}; L.def.clear(); toonLibWrite(); r = "cleared"; }
+      else if (op == "over" && w.size() > 2) { QStringList o; for (const auto& i : L.insts) if (i.name == w[2]) for (auto it = i.over.begin(); it != i.over.end(); ++it) if (it.key().startsWith("map")) o << it.key() + "=" + it.value().toString(); r = o.join(" "); }
+      else if (op == "edits") { r = QString("edits %1 seen %2").arg(paint_ ? paint_->edits : -1).arg(autoEdits_); }
+      else if (op == "fix") { r = QString("fixed %1").arg(matLibAutoFix()); }
+      else if (op == "inspect") { matLibInspect(true); r = report_->materialsShown() ? "shown: " + report_->materialLines().join(" // ") : "not shown"; }
+      else if (op == "unlinked") { QStringList o; for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh) continue; const auto u = viewport_->matLibUnlinked(it); int n = 0; for (char c : u) n += c; if (n) o << QString("%1=%2").arg(it.name).arg(n); } r = o.isEmpty() ? "none" : o.join(", "); }
+      else if (op == "counts") { QStringList o; for (const auto& [k, n] : viewport_->matLibCounts()) o << L.nameOfKey(k) + "=" + QString::number(n); r = o.join(", "); }
+      else if (op == "list") { QStringList o; for (const auto& m : L.mats) { QStringList is; for (const auto& i : L.insts) if (i.material == m.id) is << i.name; o << QString("%1 [%2|%3] {%4}").arg(m.name, toon::shaderOf(toon::merged(m.params, {})), m.params.value("preset").toString(), is.join(" ")); } r = o.join("; "); }
+      else if (op == "open") { QElapsedTimer et; et.start(); materialLibrary(&scene_, viewport_, [this] { toonLibWrite(); }, this); r = QString("open %1 ms").arg(et.elapsed()); }
+      else if (op == "grab" && w.size() > 2) { materialLibrary(&scene_, viewport_, [this] { toonLibWrite(); }, this); r = materialLibraryGrab(w[2], w.size() > 3 ? keyOf(w.mid(3).join(' ')) : QString()) ? "grabbed" : "not grabbed"; }
+      else if (op == "die" && w.size() > 3) { const QString k = keyOf(w[2]); r = matpreview::dice(L.paramsOfKey(k), 160, [this](const QString& ref) { return ToonHub::get()->picture ? ToonHub::get()->picture(ref) : QImage(); }).save(w[3]) ? "saved" : "not saved"; }
+      else if (op == "shapes" && w.size() > 3) { const QString k = keyOf(w[2]); QImage strip(5 * 160, 160, QImage::Format_ARGB32); strip.fill(QColor(0x26, 0x26, 0x26)); QPainter sp(&strip);   // (mlib shapes <name> <png>: the five previews side by side)
+        for (int s = 0; s < 5; s++) sp.drawImage(s * 160, 0, matpreview::dice(L.paramsOfKey(k), 160, [](const QString& ref) { return ToonHub::get()->picture ? ToonHub::get()->picture(ref) : QImage(); }, s)); sp.end(); r = strip.save(w[3]) ? "saved" : "not saved"; }
+      else if (op == "tile" && w.size() > 2) r = materialLibraryClickTile(w.mid(2).join(' ')) ? "clicked" : "no tile";
+      else if (op == "shot" && w.size() > 2) r = materialLibraryShot(w.mid(2).join(' ')) ? "saved" : "no window";   // (checks: mlib shot <png>)   // (checks: mlib tile <name> — a real press on it)
+      else if (op == "select" && w.size() > 2) { const QString k = keyOf(w[2]); r = viewport_->matLibSelect({k}); }
+      else if (op == "del" && w.size() > 2) { const QString k = keyOf(w[2]); viewport_->matLibForget({k}); if (k.startsWith("i:")) { const QString id = k.mid(2); L.insts.erase(std::remove_if(L.insts.begin(), L.insts.end(), [&](const toon::Instance& x) { return x.id == id; }), L.insts.end()); } toonLibWrite(); r = "deleted"; }
+      else r = "?";
+      viewport_->beforeFrame(); log << w.join(' ') + ": " + r; continue; }
     if (w.size() >= 2 && w[0] == "toon") { QString r;
-      if (w[1] == "on" || w[1] == "off") { toonSetOn(w[1] == "on"); r = QString("on %1 sets %2").arg(scene_.toonView.on).arg(scene_.toonView.maps.size()); }
+      if (w[1] == "on" || w[1] == "off") { QElapsedTimer tt; tt.start(); toonSetOn(w[1] == "on"); r = QString("on %1 sets %2 · %3 ms").arg(scene_.toonView.on).arg(scene_.toonView.maps.size()).arg(tt.elapsed()); }
       else if (w[1] == "set" && w.size() > 3) { auto& L = scene_.toonView.lib; if (const auto* i = L.inst(L.def)) if (auto* m = L.mat(i->material)) { bool ok = false; const double v = w[3].toDouble(&ok);
           m->params[w[2]] = ok ? QJsonValue(v) : (w[3] == "true" || w[3] == "false") ? QJsonValue(w[3] == "true") : QJsonValue(w[3]); toonLibWrite(); r = "set"; } }
-      else if (w[1] == "export" && w.size() > 2) r = toonExport(w[2]);
+      // (toon setall <key> <value> — on every material and instance: checks on a model whose parts wear their own instances — 01.12)
+      else if (w[1] == "setall" && w.size() > 3) { auto& L = scene_.toonView.lib; bool ok = false; const double v = w[3].toDouble(&ok);
+        const QJsonValue jv = ok ? QJsonValue(v) : (w[3] == "true" || w[3] == "false") ? QJsonValue(w[3] == "true") : QJsonValue(w[3]);
+        for (auto& m : L.mats) m.params[w[2]] = jv; for (auto& i : L.insts) i.over[w[2]] = jv; toonLibWrite(); r = QString("set on %1 + %2").arg(L.mats.size()).arg(L.insts.size()); }
+      // (toon iset <instance name> <key> <value> — one instance's change: checks of one part's look)
+      else if (w[1] == "iset" && w.size() > 4) { auto& L = scene_.toonView.lib; bool ok = false; const double v = w[4].toDouble(&ok);
+        const QJsonValue jv = ok ? QJsonValue(v) : (w[4] == "true" || w[4] == "false") ? QJsonValue(w[4] == "true") : QJsonValue(w[4]);
+        for (auto& i : L.insts) if (i.name == w[2]) { i.over[w[3]] = jv; r = "set"; } if (r.isEmpty()) r = "no instance " + w[2]; else toonLibWrite(); }
+      else if (w[1] == "export" && w.size() > 2) { ToonExportOpts o; if (w.size() > 3) o.targets = w[3].split(',');   // toon export <dir> [unreal,unity,web] [size=2048 pack=1 hier=master model=X folder=/Game/X outline=0 nanite=0 rebuild=1 pull=4]
+        for (int k = 4; k < w.size(); k++) { const QString kk = w[k].section('=', 0, 0), vv = w[k].section('=', 1);
+          if (kk == "size") o.maxSize = vv.toInt(); else if (kk == "pack") o.packMasks = vv == "1"; else if (kk == "hier") o.hierarchy = vv; else if (kk == "model") o.ueModel = vv;
+          else if (kk == "folder") o.ueFolder = vv; else if (kk == "outline") o.ueOutline = vv == "1"; else if (kk == "nanite") o.ueNaniteOff = vv == "1";
+          else if (kk == "rebuild") o.ueRebuild = vv == "1"; else if (kk == "pull") o.ueOverPull = vv.toDouble(); }
+        r = toonExport(w[2], o); }
+      // (toon exportdlg <png> — the export's window pictured and closed; toon exportmara <dir> <targets> <png> [<png mid>] — the export with Mara's window, pictured at the end)
+      else if (w[1] == "exportdlg" && w.size() > 2) { const QString png = w[2]; QTimer::singleShot(900, this, [png] { if (QWidget* m = QApplication::activeModalWidget()) { m->grab().save(png); m->close(); } }); toonExportDialog(this); r = "dialog pictured"; }
+      else if (w[1] == "exportmara" && w.size() > 4) { auto* pr = new MaraProgress(this, tr("Exporting the shader"), 1); const QString mid = w.size() > 5 ? w[5] : QString();
+        if (!mid.isEmpty()) { auto* tm = new QTimer(pr); tm->setInterval(1500); tm->setSingleShot(true); connect(tm, &QTimer::timeout, pr, [pr, mid] { pr->grab().save(mid); }); tm->start(); }
+        r = toonExport(w[2], w[3].split(','), pr); pr->finish(tr("The shader is exported"), r, !r.startsWith('!'), w[2]); pr->grab().save(w[4]); pr->close(); }
+      // (toon sun cam|world|head [yaw pitch] · toon sundrag dx dy — as L + drag by that many pixels)
+      else if (w[1] == "sun" && w.size() > 2) { auto& S = scene_.toonView.lib.sun; S.mode = w[2] == "head" ? 2 : w[2] == "world" ? 1 : 0;
+        if (w.size() > 4) { S.yaw = w[3].toDouble(); S.pitch = w[4].toDouble(); } toonLibWrite(); r = toonSunText(); }
+      // (toon light <bright> <on 0|1> — the viewport's light's strength · toon lighticons <png> — its three icons drawn as they are now)
+      else if (w[1] == "light" && w.size() > 3) { auto& S = scene_.toonView.lib.sun; S.bright = w[2].toDouble(); S.on = w[3] != "0"; toonLibWrite(); r = toonSunText(); }
+      // (toon importlist <path>[|<path>…] — what an import finds: each material, its kind, its pictures and their roles; toon import … — and
+      //  puts them all into the library)
+      else if ((w[1] == "importlist" || w[1] == "import") && w.size() > 2) {
+        const QStringList paths = w.mid(2).join(' ').split('|', Qt::SkipEmptyParts); auto res = readForImport(paths); QStringList out;
+        for (auto& R : res) { if (!R.error.isEmpty()) out << "ERROR " + R.error; for (const QString& n : R.notes) out << "note: " + n;
+          for (const auto& m : R.mats) { QStringList ms; for (const auto& mp : m.maps) ms << QString("%1=%2%3%4").arg(mp.role, mp.name, mp.missing ? "(missing)" : "", mp.directX ? "(dx)" : "");
+            out << QString("[%1] %2 <%3> toon:%4 | %5").arg(R.source, m.name, m.kind, QString::fromUtf8(QJsonDocument(m.toon).toJson(QJsonDocument::Compact)), ms.join(", ")); } }
+        if (w[1] == "import") { auto& T = scene_.toonView; if (T.lib.mats.empty()) toonLoadLib(); QStringList notes, made;
+          for (auto& R : res) made << importIntoLib(T.lib, R, {}, &notes);
+          toonLibWrite(); out << QString("imported %1 instance(s)").arg(made.size()); for (const QString& n : notes) out << "problem: " + n;
+          if (!made.isEmpty()) { const QJsonObject P = T.lib.paramsOf(made.first()); QStringList ks; for (int s = 0; s < toon::SlotCount; s++) { const QString p = toon::str(P, toon::slotFileKey(s)); if (!p.isEmpty()) ks << QString("%1=%2 (%3)").arg(toon::slotFileKey(s), p, T.files.count(p) && !T.files[p].isNull() ? QString("%1x%2").arg(T.files[p].width()).arg(T.files[p].height()) : QString("NOT LOADED")); } out << "first: " + ks.join(", "); } }
+        r = "\n" + out.join("\n"); }
+      // (toon wear <part of an object's name> <instance name> — every UV set of the objects whose name holds it wears that instance)
+      else if (w[1] == "wear" && w.size() > 3) { auto& L = scene_.toonView.lib; QString inst; const QString iname = w.mid(3).join(' ');
+        for (const auto& i : L.insts) if (i.name == iname) inst = i.id;
+        if (inst.isEmpty()) r = "no instance " + iname;
+        else { QStringList got; for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh || !it.poly || it.headTag || !it.name.contains(w[2], Qt::CaseInsensitive)) continue;
+            for (const auto& s : viewport_->uvSets(id)) { L.assign[QString("%1:%2").arg(id).arg(s.name)] = inst; got << it.name + ":" + s.name; } }
+          toonLibWrite(); r = "wears: " + got.join(", "); } }
+      else if (w[1] == "importui" && w.size() > 3) { materialImportGrab(this, w[2], w.mid(3).join(' ').split('|', Qt::SkipEmptyParts), &scene_.toonView.lib); r = "grabbed"; }
+      else if (w[1] == "objects") { QStringList o; for (const auto& [id, it] : scene_.items) if (it.type == ItemType::IMesh && it.poly) { QStringList ss; for (const auto& s : viewport_->uvSets(id)) ss << s.name; o << QString("%1 [%2] sets: %3").arg(it.name).arg(id).arg(ss.join("/")); } r = "\n" + o.join("\n"); }
+      else if (w[1] == "lighticons" && w.size() > 2) r = QString("saved %1").arg(ViewFrame::lightIcons(scene_.toonView.lib.sun).save(w[2]));
+      else if (w[1] == "wireicons" && w.size() > 3) r = QString("saved %1").arg(ViewFrame::wireIcons(w[2] == "1").save(w[3]));   // (… wireicons <cull 0|1> <png>)
+      else if (w[1] == "sundrag" && w.size() > 3) { viewport_->lightDrag(0, {}); viewport_->lightDrag(1, QPointF(w[2].toDouble(), w[3].toDouble())); viewport_->lightDrag(2, {}); r = toonSunText(); }
       else if (w[1] == "role" && w.size() > 4) { int id = -1; for (const auto& [i, it] : scene_.items) if (it.name == w[2] && it.type == ItemType::IMesh) id = i;
         if (id >= 0) { const QString k = QString("%1:%2").arg(id).arg(w[3]); if (w[4] == "-") scene_.toonView.lib.roles.remove(k); else scene_.toonView.lib.roles[k] = w[4]; toonLibWrite(); r = "role " + k; } else r = "no object"; }
       else if (w[1] == "head") { double c[3], sz; auto& H = scene_.toonView.lib.head; if (toonHeadGuess(c, sz)) { H.on = true; for (int i = 0; i < 3; i++) H.pos[i] = c[i]; H.size = sz; }
         const Vec3 d = viewport_->camera().dir() * -1.0; H.yaw = std::atan2(d.x, d.z) * 180 / M_PI; H.pitch = 0; toonLibWrite(); r = QString("head %1 %2 %3 yaw %4").arg(H.pos[0]).arg(H.pos[1]).arg(H.pos[2]).arg(H.yaw); }
       else if (w[1] == "menu") { QWidget* tw = toonWindow(&scene_, viewport_, [this] { toonLibWrite(); }, this); QApplication::processEvents(); r = "menu";
         if (w.size() > 2) r += QString(" saved %1").arg(tw->grab().save(w[2])); }
+      // (toon menuat x y — the window moved there, over the view: the view's overlays must leave it out · toon find <words> — its search)
+      else if (w[1] == "menuat" && w.size() > 3) { QWidget* tw = toonWindow(&scene_, viewport_, [this] { toonLibWrite(); }, this); tw->move(vpBox_->mapToGlobal(QPoint(w[2].toInt(), w[3].toInt()))); QApplication::processEvents(); r = QString("at %1,%2").arg(tw->x()).arg(tw->y()); }
+      else if (w[1] == "find") { QWidget* tw = toonWindow(&scene_, viewport_, [this] { toonLibWrite(); }, this);
+        if (auto* le = tw->findChild<QLineEdit*>("toonFind")) { le->setText(w.mid(2).join(' ')); r = "find " + le->text(); } QApplication::processEvents(); }
+      // (toon addmat — the ＋M button · toon rename <row>|<new name> — the row picked, F2 (the main window's rename), the name typed, Enter
+      //  · toon tree — the list's rows: the author's note 26.11, a material that could not be renamed)
+      else if (w[1] == "addmat" || w[1] == "rename" || w[1] == "tree") { QWidget* tw = toonWindow(&scene_, viewport_, [this] { toonLibWrite(); }, this); QApplication::processEvents();
+        auto* tree = tw->findChild<QTreeWidget*>("toonTree");
+        if (w[1] == "addmat") { for (auto* b : tw->findChildren<QToolButton*>()) if (b->text() == QString::fromUtf8("＋M")) { b->click(); r = "added"; } }
+        else if (w[1] == "rename" && tree && w.size() > 2) { QTreeWidgetItem* hit = nullptr;   // (toon rename <row>|<new name>; ">row" — an instance's row)
+          const QStringList rp = w.mid(2).join(' ').split('|'); QString row = rp[0].trimmed(); const bool child = row.startsWith('>'); if (child) row = row.mid(1);
+          for (QTreeWidgetItemIterator it(tree); *it; ++it) if (((*it)->parent() != nullptr) == child && ((*it)->text(0) == row || (*it)->text(0) == QString::fromUtf8("★ ") + row)) { hit = *it; break; }
+          if (!hit) r = "no row " + row;
+          else { tree->setCurrentItem(hit); tree->setFocus(); QApplication::processEvents(); runAction("rename"); QApplication::processEvents();
+            auto* ed = tree->findChild<QLineEdit*>(); QString via = "F2";
+            if (!ed || !ed->isVisible()) { tree->editItem(hit, 0); QApplication::processEvents(); ed = tree->findChild<QLineEdit*>(); via = "editItem (a check run is never the active window)"; }
+            if (!ed || !ed->isVisible()) r = "no editor"; else { r = via + ", "; ed->setText(rp.value(1).trimmed());
+              QKeyEvent kp(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier); QApplication::sendEvent(ed, &kp); for (int k = 0; k < 4; k++) QApplication::processEvents(); r += "renamed"; } } }
+        if (tree) { QStringList rows; for (QTreeWidgetItemIterator it(tree); *it; ++it) rows << ((*it)->parent() ? "  " : "") + (*it)->text(0); r += " | " + rows.join(" / "); } }
       viewport_->beforeFrame(); QApplication::processEvents(); log << "toon " + w.mid(1).join(' ') + ": " + r; continue; }
     if (w.size() == 2 && w[0] == "room") { goRoom(w[1]); viewport_->beforeFrame(); log << "room " + scene_.room + QString(": items %1").arg(scene_.items.size()); continue; }
     if (w.size() == 4 && w[0] == "tt") { auto tg = viewport_->ttTarget(); viewport_->ttSet(tg, w[1].toInt(), w[2].toInt(), w[3].toDouble()); viewport_->ttDone(tg); viewport_->beforeFrame();
@@ -2127,6 +2920,41 @@ QString MainWindow::runEvents(const QString& script) {
         int folds = 0, nonMan = 0, open = 0; for (auto& [e, fs] : ef) { if (fs.size() == 1) open++; else if (fs.size() > 2) nonMan++; else if (fn[size_t(fs[0])].dot(fn[size_t(fs[1])]) < -0.5) { folds++; log << QString("  areas %1 %2 (mean %3)").arg(area[size_t(fs[0])], 0, 'g', 3).arg(area[size_t(fs[1])], 0, 'g', 3).arg(meanA, 0, 'g', 3); const Vec3 c = (M.pos[size_t(e.first)] + M.pos[size_t(e.second)]) * 0.5; log << QString("  fold at (%1 %2 %3)").arg(c.x, 0, 'f', 3).arg(c.y, 0, 'f', 3).arg(c.z, 0, 'f', 3); } }
         log << QString("meshcheck \"%1\": v %2 f %3, folded edges %4, open edges %5, edges of 3+ polygons %6").arg(it.name).arg(M.pos.size()).arg(M.faceCount()).arg(folds).arg(open).arg(nonMan); }
       continue; }
+    if (w.size() == 2 && w[0] == "bridgepanel") {   // bridgepanel <png>: Bridge → (its program) panel shot (bridgepanel zbrush … — set the target first with zbtarget)
+      openBridgePanel(brgBtn_, viewport_, &scene_, [this] { updateSendBtn(); });   // (grabbed at once: a popup of a program in the background closes itself)
+      const auto pops = findChildren<QFrame*>("xpBar"); QWidget* pop = pops.isEmpty() ? nullptr : pops.last(); if (pop) { pop->adjustSize(); pop->ensurePolished(); }
+      if (!pop) for (QWidget* t : QApplication::topLevelWidgets()) if (t->objectName() == "xpBar") pop = t;
+      log << (pop && pop->grab().save(w[1]) ? "bridgepanel " + w[1] : QString("bridgepanel FAILED: %1 %2").arg(brgBtn_ != nullptr).arg(pops.size())); if (pop) pop->close(); continue; }
+    if (w.size() == 2 && w[0] == "zbtarget") { QSettings().setValue("bridge/target", w[1]); log << "bridge target " + w[1]; continue; }
+    if (w.size() >= 1 && w[0] == "zbpick") {   // zbpick [ZBrush.exe | auto]: the version picked; the list and the way it gives
+      if (w.size() > 1) zb::setZbrushChosen(w[1] == "auto" ? QString() : w.mid(1).join(' '));
+      QStringList L; for (const QString& e : zb::zbrushList()) L << zb::zbrushLabel(e) + (goz::usesPython(e) ? "(py)" : "");
+      log << QString("zbpick: list [%1] · exe %2 · way %3").arg(L.join(", "), zb::zbrushExe(), zb::viaGoZ() ? "goz" : "plugin"); continue; }
+    if (w.size() >= 1 && w[0] == "zbvia") { if (w.size() > 1) zb::setVia(w[1]); log << QString("zbvia %1 → %2").arg(zb::via(), zb::viaGoZ() ? "goz" : "plugin"); continue; }   // zbvia [auto|plugin|goz]
+    if (w.size() == 3 && w[0] == "gozwrite") {   // gozwrite <in.obj> <out.GoZ>: GoZ's writer alone
+      QFile in(w[1]); QString err; const bool ok = in.open(QIODevice::ReadOnly) && goz::objToGoz(in.readAll(), QFileInfo(w[2]).completeBaseName(), w[2], &err);
+      log << QString("gozwrite: %1 %2").arg(ok ? "ok" : "FAILED", err); continue; }
+    if (w.size() == 3 && w[0] == "gozread") {   // gozread <in.GoZ> <out.obj>: GoZ's reader alone
+      QString nm; const QByteArray o = goz::gozToObj(w[1], &nm); QFile f(w[2]); const bool ok = !o.isEmpty() && f.open(QIODevice::WriteOnly) && f.write(o) > 0;
+      log << QString("gozread %1: %2").arg(nm, ok ? "ok" : "FAILED"); continue; }
+    if (w.size() == 1 && w[0] == "gozreg") { const QString r = goz::registerApp(); log << "gozreg: " + (r.isEmpty() ? QString("ok") : r) + (goz::registered() ? " (registered)" : " (NOT registered)"); continue; }
+    if (w.size() >= 1 && w[0] == "zbsend") {   // zbsend [vis|sel|all] [both|mesh|hair] [density %]: Bridge → ZBrush → Send
+      if (w.size() > 1) zb::setScope(w[1]); if (w.size() > 2) zb::setKind(w[2]); if (w.size() > 3) zb::setHairDensity(w[3].toDouble() / 100);
+      log << "zbsend: " + zb::send(this, viewport_, &scene_); continue; }
+    if (w.size() >= 2 && w[0] == "dumpanchors") {   // dumpanchors <file>: every anchor's id and place (JSON) — checks
+      QJsonObject o; for (auto& [id, a] : scene_.anchors) o.insert(QString::number(id), QJsonArray{a.pos.x, a.pos.y, a.pos.z});
+      QFile f(w.mid(1).join(' ')); const bool ok = f.open(QIODevice::WriteOnly) && f.write(QJsonDocument(o).toJson(QJsonDocument::Compact)) > 0;
+      log << QString("dumpanchors %1: %2").arg(int(o.size())).arg(ok ? "ok" : "FAILED"); continue; }
+    if (w.size() >= 1 && w[0] == "zbtake") {   // zbtake [ms]: wait for ZBrush's return, take it, report the anchors' spread
+      QElapsedTimer t; t.start(); const int ms = w.size() > 1 ? w[1].toInt() : 0; const QDir inbox(QDir(ZBrushLink::root()).filePath("inbox"));
+      const bool gozRet = !inbox.entryList({"goz_list_*.txt"}, QDir::Files).isEmpty();   // (GoZ's: its list unpacked, the OBJs taken once settled)
+      while (!gozRet && t.elapsed() < ms && inbox.entryList({"ret_*"}, QDir::Dirs | QDir::NoDotAndDotDot).filter(QRegularExpression("^ret_[0-9]+_[0-9]+$")).isEmpty()) QApplication::processEvents(QEventLoop::AllEvents, 100);
+      std::map<int, Vec3> before; for (auto& [id, a] : scene_.anchors) before[id] = a.pos;
+      if (auto* zl = ZBrushLink::get()) { zl->setReceiving(true); zl->checkNow(); }
+      while (gozRet && t.elapsed() < ms && !(inbox.entryList({"goz_list_*.txt"}, QDir::Files).isEmpty() && inbox.entryList({"*.obj"}, QDir::Files).isEmpty())) QApplication::processEvents(QEventLoop::AllEvents, 100);
+      viewport_->beforeFrame();
+      int moved = 0; double mx = 0; for (auto& [id, a] : scene_.anchors) { auto f = before.find(id); if (f == before.end()) continue; const double d = (a.pos - f->second).length(); if (d > 0) { moved++; mx = std::max(mx, d); } }
+      log << QString("zbtake: %1 anchors moved (max %2), toast \"%3\"").arg(moved).arg(mx, 0, 'g', 4).arg(ui::lastToast()); continue; }
     if (w.size() == 1 && w[0] == "zbon") { if (auto* zl = ZBrushLink::get()) { zl->setReceiving(true); zl->checkNow(); } int n = 0; for (auto& [id, it] : scene_.items) if (it.type == ItemType::IMesh) n++; log << QString("zbon: meshes %1, toast \"%2\"").arg(n).arg(ui::lastToast()); continue; }   // (the inbox taken now)
     if (w.size() == 2 && w[0] == "refmenu") { openRefMenu(this, viewport_, &scene_, board_, mapToGlobal(QPoint(300, 80))); QApplication::processEvents(); log << (refMenuShot(w[1]) ? "ref menu shot " + w[1] : QString("ref menu shot FAILED")); closeRefMenu(); continue; }
     if (w.size() >= 2 && w[0] == "refcanvas") { log << "refcanvas " + refCanvas_->testCmd(w); continue; }
@@ -2181,6 +3009,11 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() == 3 && w[0] == "amove") { const int a = w[1].toInt(); auto q = w[2].split(QChar(0x2c)); if (q.size() == 3 && scene_.anchor(a)) { const Vec3 p(q[0].toDouble(), q[1].toDouble(), q[2].toDouble());
         viewport_->runEdit([a, p](Scene& s, Selection&, const CurveCache&) { s.anchor(a)->pos = p; return QString(); }, true); }
       for (int i = 0; i < 4; i++) { viewport_->beforeFrame(); QApplication::processEvents(); } log << "amove " + w[1]; continue; }
+    if (checkEvent(w, log)) continue;
+    if (w.size() == 2 && w[0] == "cenlog") {   // (checks) cenlog <frames>: the scene centre and how many braids were rebuilt, frame by frame
+      for (int i = 0; i < w[1].toInt(); i++) { const Vec3 c0 = viewport_->camera().sceneCenter; const int r0 = viewport_->tubeRebuilds; QElapsedTimer tt; tt.start(); viewport_->beforeFrame(); const qint64 ms = tt.elapsed(); QApplication::processEvents();
+        const Vec3 c = viewport_->camera().sceneCenter; log << QString("frame %1: centre %2 %3 %4 (moved %5) · braids rebuilt %6").arg(i).arg(c.x, 0, 'f', 4).arg(c.y, 0, 'f', 4).arg(c.z, 0, 'f', 4).arg(c.distanceTo(c0), 0, 'g', 3).arg(viewport_->tubeRebuilds - r0) + QString(" · beforeFrame %1 ms").arg(ms); }
+      continue; }
     if (w.size() == 2 && w[0] == "apos") { const Anchor* A = scene_.anchor(w[1].toInt()); log << (A ? QString("apos %1: %2 %3 %4").arg(w[1]).arg(A->pos.x, 0, 'f', 3).arg(A->pos.y, 0, 'f', 3).arg(A->pos.z, 0, 'f', 3) : QString("apos: none")); continue; }
     if (w.size() >= 3 && w[0] == "mkcurve") {   // (a curve through the points x,y,z … — selected)
       std::vector<Vec3> pts; for (int i = 1; i < w.size(); i++) { auto q = w[i].split(QChar(0x2c)); if (q.size() == 3) pts.push_back(Vec3(q[0].toDouble(), q[1].toDouble(), q[2].toDouble())); }
@@ -2188,12 +3021,118 @@ QString MainWindow::runEvents(const QString& script) {
       viewport_->runEdit([&](Scene& s, Selection& sl, const CurveCache&) { Item& c = s.addItem(ItemType::Curve, -1, "Curve T"); made = c.id; std::vector<int> as; for (auto& p : pts) as.push_back(s.addAnchor(p).id);
         s.item(made)->anchors = as; s.reindex(); sl.items = {made}; sl.anchors.clear(); return QString(); }, true);
       viewport_->beforeFrame(); log << QString("mkcurve: %1").arg(made); continue; }
+    if (w.size() == 3 && w[0] == "braidattach") {   // (braidattach <braid> <end>: the selected curves' (and groups' curves') ends nearest that end attached to its connector — as a drag onto it does)
+      const int bid = w[1].toInt(), e = w[2].toInt(); const Vec3 cen = viewport_->camera().sceneCenter; int n = 0; QStringList how;
+      viewport_->runEdit([&](Scene& s, Selection& sl, const CurveCache& cc) {
+        const Item* b = s.item(bid); if (!b) return QString("!");
+        const auto E = braid::segEnds(s, cc, *b, cen); const int K = E[size_t(e)].conn; if (K < 0) return QString("!no connector");
+        std::vector<int> cs; std::function<void(int)> add = [&](int id) { const Item* it = s.item(id); if (!it) return; if (it->type == ItemType::Curve && it->conn.isEmpty()) cs.push_back(id); if (it->type == ItemType::Group) for (int c : it->children) add(c); };
+        for (int id : sl.items) add(id);
+        for (int c : cs) { const Item* it = s.item(c); if (!it || it->anchors.size() < 2) continue; const int a0 = it->anchors.front(), a1 = it->anchors.back();
+          const int a = s.anchor(a0)->pos.distanceTo(E[size_t(e)].p) <= s.anchor(a1)->pos.distanceTo(E[size_t(e)].p) ? a0 : a1;
+          if (s.anchor(a)->pos.distanceTo(E[size_t(e)].p) > E[size_t(e)].width * 1.5) continue;
+          // (spread round the ring: the connector's point in the root's direction from the end's middle, moved there first)
+          const auto& F = E[size_t(e)]; auto ang = [&](const Vec3& q) { const Vec3 d = q - F.p; return std::atan2(d.dot(F.N), d.dot(F.B)); };
+          const double t0 = ang(s.anchor(a)->pos); int best = -1; double bd = 1e300;
+          for (int x : s.item(K)->anchors) { double d = std::abs(ang(s.anchor(x)->pos) - t0); d = std::min(d, 2 * 3.14159265358979 - d); if (d < bd) { bd = d; best = x; } }
+          if (best >= 0) s.anchor(a)->pos = s.anchor(best)->pos;
+          crown::connectToConnector(s, cc, a, K); n++; }
+        const Item* k = s.item(K); std::set<int> used; for (auto& [id, it] : s.items) if (it.type == ItemType::Curve && id != K) for (int x : k->anchors) if (std::find(it.anchors.begin(), it.anchors.end(), x) != it.anchors.end()) used.insert(int(std::find(k->anchors.begin(), k->anchors.end(), x) - k->anchors.begin()));
+        for (int i : used) how << QString::number(i);
+        return QString(); }, true);
+      viewport_->beforeFrame(); log << QString("braidattach: %1 ends attached; connector points taken: %2").arg(n).arg(how.join(',')); continue; }
+    if (w.size() >= 2 && w[0] == "segedit") {   // (the braid's segment being edited in the Topology room: move <dx dy dz> — every point / tri — a quad split / apply / cancel)
+      int mid = -1; for (int id : viewport_->selection().items) if (const Item* it = scene_.item(id); it && it->raw.contains("segEdit")) mid = id;
+      QString r = "no segment being edited";
+      if (mid >= 0) { Item* it = scene_.item(mid); const PolyMesh* bp = it->base ? it->base.get() : it->poly.get();
+        if (w[1] == "move" && w.size() == 5 && bp) { auto pm = std::make_shared<PolyMesh>(*bp); const Vec3 d(w[2].toDouble(), w[3].toDouble(), w[4].toDouble()); for (auto& q : pm->pos) q += d; viewport_->topoWrite(mid, pm); r = "moved (the rim pinned)"; }
+        else if (w[1] == "tri" && bp) {   // (the first quad none of whose points is on the rim: two triangles — the polygons changed)
+          std::map<std::pair<int, int>, int> ec; for (int fi = 0; fi < bp->faceCount(); fi++) { const int a0 = bp->faceStart[size_t(fi)], e0 = bp->faceStart[size_t(fi) + 1]; for (int k = a0; k < e0; k++) { const int a = bp->faceVerts[size_t(k)], c = bp->faceVerts[size_t(k + 1 < e0 ? k + 1 : a0)]; ec[{std::min(a, c), std::max(a, c)}]++; } }
+          std::set<int> bv; for (auto& [e, n] : ec) if (n == 1) { bv.insert(e.first); bv.insert(e.second); }
+          auto pm = std::make_shared<PolyMesh>(); pm->pos = bp->pos; bool done = false;
+          for (int fi = 0; fi < bp->faceCount(); fi++) { std::vector<int> f(bp->faceVerts.begin() + bp->faceStart[size_t(fi)], bp->faceVerts.begin() + bp->faceStart[size_t(fi) + 1]);
+            bool inner = f.size() == 4; for (int x : f) if (bv.count(x)) inner = false;
+            if (inner && !done) { int t1[3] = {f[0], f[1], f[2]}, t2[3] = {f[0], f[2], f[3]}; pm->addFace(t1, 3); pm->addFace(t2, 3); done = true; } else pm->addFace(f.data(), int(f.size())); }
+          viewport_->topoWrite(mid, pm); r = done ? "a quad split into two triangles" : "no inner quad"; }
+        else if (w[1] == "rimcut" && bp) {   // (a quad on the rim cut from a new point in the middle of its rim edge — as a knife reaching the border)
+          std::map<std::pair<int, int>, int> ec; for (int fi = 0; fi < bp->faceCount(); fi++) { const int a0 = bp->faceStart[size_t(fi)], e0 = bp->faceStart[size_t(fi) + 1]; for (int k = a0; k < e0; k++) { const int a = bp->faceVerts[size_t(k)], c = bp->faceVerts[size_t(k + 1 < e0 ? k + 1 : a0)]; ec[{std::min(a, c), std::max(a, c)}]++; } }
+          auto pm = std::make_shared<PolyMesh>(); pm->pos = bp->pos; bool done = false;
+          for (int fi = 0; fi < bp->faceCount(); fi++) { std::vector<int> f(bp->faceVerts.begin() + bp->faceStart[size_t(fi)], bp->faceVerts.begin() + bp->faceStart[size_t(fi) + 1]);
+            int at = -1; if (!done && f.size() == 4) for (int k = 0; k < 4; k++) if (ec[{std::min(f[size_t(k)], f[size_t((k + 1) % 4)]), std::max(f[size_t(k)], f[size_t((k + 1) % 4)])}] == 1) { at = k; break; }
+            if (at < 0) { pm->addFace(f.data(), int(f.size())); continue; }
+            const int r0 = f[size_t(at)], r1 = f[size_t((at + 1) % 4)], x2 = f[size_t((at + 2) % 4)], x3 = f[size_t((at + 3) % 4)];
+            const int A = int(pm->pos.size()); pm->pos.push_back((bp->pos[size_t(r0)] + bp->pos[size_t(r1)]) * 0.5);
+            int t[3] = {r0, A, x3}, q[4] = {A, r1, x2, x3}; pm->addFace(t, 3); pm->addFace(q, 4); done = true; }
+          viewport_->topoWrite(mid, pm); r = done ? "a rim quad cut: a new point on the border" : "no rim quad"; }
+        else if (w[1] == "apply") r = viewport_->segEditClose(mid, true);
+        else if (w[1] == "cancel") r = viewport_->segEditClose(mid, false); }
+      log << QString("segedit %1: %2").arg(w.mid(1).join(QChar(0x20)), r); continue;
+    }
     if (w.size() >= 2 && w[0] == "braid") {   // (create / set k v / mesh tubes|shell / info — the selected braid)
       int b = -1; for (int id : viewport_->selection().items) if (const Item* it = scene_.item(id); it && it->type == ItemType::Braid) b = id;
       const Vec3 cen = viewport_->camera().sceneCenter; QString r;
       if (w[1] == "hide" && b >= 0) { scene_.item(b)->visible = false; viewport_->liveTubes(); r = "hidden"; }
-      else if (w[1] == "create") viewport_->runEdit([&](Scene& s, Selection& sl, const CurveCache& cc) { r = braid::createBraids(s, cc, sl, cen); return r; }, true);
-      else if (w[1] == "set" && w.size() == 4 && b >= 0) { QJsonObject p = scene_.item(b)->raw.value("p").toObject(); bool ok = false; const double x = w[3].toDouble(&ok); p.insert(w[2], ok ? QJsonValue(x) : QJsonValue(w[3])); if (w[3] == "true" || w[3] == "false") p.insert(w[2], w[3] == "true"); scene_.item(b)->raw.insert("p", p); viewport_->liveTubes(); viewport_->runEdit([b, cen](Scene& s, Selection&, const CurveCache& cc) { braid::updateConnectors(s, cc, b, cen); return QString(); }, true); r = "set"; }
+      else if (w[1] == "create") { const QString mode = w.value(2, "weave"); viewport_->runEdit([&](Scene& s, Selection& sl, const CurveCache& cc) { r = braid::createBraids(s, cc, sl, cen, mode); return r; }, true); }
+      else if (w[1] == "tubeobj" && w.size() == 3 && b >= 0) {   // (tubeobj <path>: the woven braid's tubes as an OBJ — checks)
+        const PolyMesh M = braid::tubesMesh(scene_, viewport_->hair().curves, *scene_.item(b), cen); QFile f(w[2]);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Text)) { QTextStream o(&f); for (auto& q : M.pos) o << "v " << q.x << " " << q.y << " " << q.z << "\n";
+          for (int fi = 0; fi < M.faceCount(); fi++) { o << "f"; for (int k = M.faceStart[size_t(fi)]; k < M.faceStart[size_t(fi) + 1]; k++) o << " " << M.faceVerts[size_t(k)] + 1; o << "\n"; } }
+        r = QString("tubes %1 faces").arg(M.faceCount()); }
+      else if (w[1] == "loop" && w.size() == 3 && b >= 0) { const bool on = w[2] == "1" || w[2] == "true"; viewport_->runEdit([&](Scene& s, Selection&, const CurveCache& cc) { r = braid::setLoop(s, cc, b, on, cen); return r; }, true);
+        viewport_->runEdit([&](Scene& s, Selection&, const CurveCache& cc) { braid::updateConnectors(s, cc, b, cen); return QString(); }, true); viewport_->liveTubes(); }
+      else if (w[1] == "segsel" && b >= 0) { std::vector<int> segs; for (int i = 2; i < w.size(); i++) segs.push_back(w[i].toInt()); viewport_->setSegSel(b, segs); r = QString("picked %1").arg(segs.size()); }
+      else if (w[1] == "segbump" && w.size() == 6 && b >= 0) {   // (segbump <seg> <dx> <dy> <dz>: a brushed bump on the segment's middle — its inner points, by its rim weight)
+        auto B = braid::buildSegments(scene_, viewport_->hair().curves, *scene_.item(b), cen); const int sg = w[2].toInt(); const Vec3 d(w[3].toDouble(), w[4].toDouble(), w[5].toDouble());
+        if (B) { auto m = braid::segOffsets(*scene_.item(b), B->level); int n = 0;
+          for (size_t v = 0; v < B->keys.size(); v++) if (B->keys[v].size() == 1 && B->keys[v][0].first == sg && v < B->rim.size() && B->rim[v] > 0) { m.insert(QString("%1:%2").arg(sg).arg(B->keys[v][0].second), d * double(B->rim[v])); n++; }
+          braid::setSegOffsets(*scene_.item(b), B->level, m); viewport_->liveTubes(); r = QString("bumped %1 points").arg(n); } }
+      else if (w[1] == "segcopy" && w.size() == 4 && b >= 0) {   // (segcopy <from> all|a,b,c)
+        auto B = braid::buildSegments(scene_, viewport_->hair().curves, *scene_.item(b), cen); const int from = w[2].toInt(); std::vector<int> to;
+        if (B) { if (w[3] == "all") { for (int x = 0; x < 2 * B->pairs; x++) if (x != from) to.push_back(x); } else for (const QString& t : w[3].split(',')) to.push_back(t.toInt()); }
+        viewport_->runEdit([&](Scene& s, Selection&, const CurveCache& cc) { r = braid::segCopyShape(s, cc, b, from, to, cen); braid::updateConnectors(s, cc, b, cen); return r; }, true); viewport_->liveTubes(); }
+      else if (w[1] == "segreset" && w.size() >= 3 && b >= 0) { std::vector<int> segs; for (int i = 2; i < w.size(); i++) segs.push_back(w[i].toInt());
+        viewport_->runEdit([&](Scene& s, Selection&, const CurveCache& cc) { r = braid::resetSegments(s, cc, b, segs, cen); return r; }, true); viewport_->liveTubes(); }
+      else if (w[1] == "segedit" && w.size() == 3 && b >= 0) r = viewport_->segEditOpen(b, w[2].toInt());
+      else if (w[1] == "segobj" && w.size() == 3 && b >= 0) {   // (segobj <path>: the built segments as an OBJ, with their numbers)
+        auto B = braid::buildSegments(scene_, viewport_->hair().curves, *scene_.item(b), cen);
+        if (!B) r = "no build"; else {
+          QFile f(w[2]); if (f.open(QIODevice::WriteOnly | QIODevice::Text)) { QTextStream o(&f); for (auto& q : B->mesh.pos) o << "v " << q.x << " " << q.y << " " << q.z << "\n";
+            std::map<int, std::vector<int>> bySeg; for (int fi = 0; fi < B->mesh.faceCount(); fi++) bySeg[fi < int(B->faceSeg.size()) ? B->faceSeg[size_t(fi)] : -1].push_back(fi);   // (a polygroup per segment)
+            for (auto& [sg, fs] : bySeg) { o << "g segment_" << sg + 1 << "\n";
+              for (int fi : fs) { o << "f"; for (int k = B->mesh.faceStart[size_t(fi)]; k < B->mesh.faceStart[size_t(fi) + 1]; k++) o << " " << B->mesh.faceVerts[size_t(k)] + 1; o << "\n"; } } }
+          std::map<std::pair<int, int>, int> ec; const PolyMesh& M = B->mesh; for (int fi = 0; fi < M.faceCount(); fi++) { const int s0 = M.faceStart[size_t(fi)], e0 = M.faceStart[size_t(fi) + 1]; for (int k = s0; k < e0; k++) { const int a = M.faceVerts[size_t(k)], c = M.faceVerts[size_t(k + 1 < e0 ? k + 1 : s0)]; ec[{std::min(a, c), std::max(a, c)}]++; } }
+          int border = 0, nonman = 0; for (auto& [e, n] : ec) { if (n == 1) border++; if (n > 2) nonman++; }
+          std::set<int> segs(B->faceSeg.begin(), B->faceSeg.end()); int brushed = 0; for (auto& o2 : B->toff) if (o2.lengthSq() > 0) brushed++;
+          r = QString("segments %1, pairs %2, level %3, verts %4, faces %5, border edges %6, non-manifold %7, rings %8/%9, brushed points %10")
+                .arg(segs.size()).arg(B->pairs).arg(B->level).arg(M.pos.size()).arg(M.faceCount()).arg(border).arg(nonman).arg(B->endRing[0].size()).arg(B->endRing[1].size()).arg(brushed); } }
+      else if (w[1] == "convmesh" && w.size() == 3) {   // (convmesh <obj>: the mesh Convert made from a braid — its stats, written out)
+        for (auto& [mid, mi] : scene_.items) if ((mi.type == ItemType::Mesh || mi.type == ItemType::IMesh) && (mi.base || mi.poly) && (mi.raw.contains("fromBraid") || mi.raw.contains("fromCocoon"))) { const PolyMesh& M = mi.base ? *mi.base : *mi.poly;
+          std::map<std::pair<int, int>, int> ec; std::map<int, int> sz; for (int fi = 0; fi < M.faceCount(); fi++) { const int s0 = M.faceStart[size_t(fi)], e0 = M.faceStart[size_t(fi) + 1]; sz[e0 - s0]++; for (int k = s0; k < e0; k++) { const int a = M.faceVerts[size_t(k)], c = M.faceVerts[size_t(k + 1 < e0 ? k + 1 : s0)]; ec[{std::min(a, c), std::max(a, c)}]++; } }
+          int border = 0, nonman = 0; for (auto& [e, n] : ec) { if (n == 1) border++; if (n > 2) nonman++; }
+          QStringList q; for (auto& [k, c] : sz) q << QString("%1:%2").arg(k).arg(c);
+          r += QString("mesh %1 \"%2\": verts %3, faces %4 (%5), border edges %6, non-manifold %7; ").arg(mid).arg(mi.name).arg(M.pos.size()).arg(M.faceCount()).arg(q.join(' ')).arg(border).arg(nonman);
+          QFile f(w[2]); if (f.open(QIODevice::WriteOnly | QIODevice::Text)) { QTextStream o(&f); for (auto& p2 : M.pos) o << "v " << p2.x << " " << p2.y << " " << p2.z << "\n";
+            for (int fi = 0; fi < M.faceCount(); fi++) { o << "f"; for (int k = M.faceStart[size_t(fi)]; k < M.faceStart[size_t(fi) + 1]; k++) o << " " << M.faceVerts[size_t(k)] + 1; o << "\n"; } } } }
+      else if (w[1] == "graph" && w.size() == 3 && b >= 0) {   // (graph <preset number>: the radius graph from a preset)
+        const auto& G = braid::graphPresets(); const int k = std::clamp(w[2].toInt(), 0, int(G.size()) - 1); QJsonArray a; for (auto& q : G[size_t(k)].pts) a.append(QJsonArray{q[0], q[1]});
+        QJsonObject p = scene_.item(b)->raw.value("p").toObject(); p.insert("graph", a); scene_.item(b)->raw.insert("p", p); viewport_->liveTubes();
+        viewport_->runEdit([b, cen](Scene& s, Selection&, const CurveCache& cc) { braid::updateConnectors(s, cc, b, cen); return QString(); }, true); r = "graph " + G[size_t(k)].name; }
+      else if (w[1] == "reset" && w.size() == 3 && b >= 0) { const int sg = w[2].toInt(); viewport_->runEdit([&](Scene& s, Selection&, const CurveCache& cc) { r = braid::resetSegment(s, cc, b, sg, cen); return r; }, true); }
+      else if (w[1] == "vert" && w.size() == 3 && b >= 0) {   // (vert <v>: where a vertex is, which segments)
+        auto B = braid::buildSegments(scene_, viewport_->hair().curves, *scene_.item(b), cen); const int v = w[2].toInt();
+        if (B && v >= 0 && v < int(B->mesh.pos.size())) { const Vec3 q = B->mesh.pos[size_t(v)]; r = QString("v%1 at %2,%3,%4 segs").arg(v).arg(q.x, 0, 'f', 2).arg(q.y, 0, 'f', 2).arg(q.z, 0, 'f', 2); for (auto& [sg, l] : B->keys[size_t(v)]) r += QString(" %1:%2").arg(sg).arg(l); } }
+      else if (w[1] == "lockcurves" && w.size() == 6 && b >= 0) {   // (lockcurves <end> <first> <step> <count>: curves from the connector's points out along the braid — a lock's)
+        const int e = w[2].toInt(), first = w[3].toInt(), step = w[4].toInt(), cnt = w[5].toInt(); std::vector<int> made;
+        viewport_->runEdit([&](Scene& s, Selection& sl, const CurveCache& cc) {
+          const auto E = braid::segEnds(s, cc, *s.item(b), cen); const Item* K = s.item(E[size_t(e)].conn); if (!K) return QString("!no connector");
+          const Vec3 out = e ? E[1].T : -E[0].T; const double L = E[size_t(e)].width * 3;
+          for (int i = 0; i < cnt; i++) { const int a = K->anchors[size_t((first + i * step) % int(K->anchors.size()))]; const Vec3 p0 = s.anchor(a)->pos;
+            Item& c = s.addItem(ItemType::Curve, -1, QString("Lock curve %1").arg(i + 1)); const int cid = c.id; std::vector<int> as{a};
+            for (int k = 1; k <= 4; k++) { const Vec3 q = p0 + out * (L * k / 4) + (p0 - E[size_t(e)].p) * (0.15 * k / 4); as.push_back(s.addAnchor(q).id); }
+            s.item(cid)->anchors = as; made.push_back(cid); }
+          s.reindex(); sl.items = made; sl.anchors.clear(); return QString(); }, true);
+        r = QString("lock curves %1").arg(made.size()); }
+      else if (w[1] == "set" && w.size() == 4 && b >= 0) { QJsonObject p = scene_.item(b)->raw.value("p").toObject(); bool ok = false; const double x = w[3].toDouble(&ok); p.insert(w[2], ok ? QJsonValue(x) : w[3].startsWith(QChar(0x5b)) ? QJsonValue(QJsonDocument::fromJson(w[3].toUtf8()).array()) : QJsonValue(w[3])); if (w[3] == "true" || w[3] == "false") p.insert(w[2], w[3] == "true"); scene_.item(b)->raw.insert("p", p); viewport_->liveTubes(); viewport_->runEdit([b, cen](Scene& s, Selection&, const CurveCache& cc) { braid::updateConnectors(s, cc, b, cen); return QString(); }, true); r = "set"; }
       else if (w[1] == "ends" && b >= 0) { viewport_->beforeFrame(); r = braid::endReport(scene_, viewport_->hair().curves, *scene_.item(b), cen); }
       else if (w[1] == "locks" && b >= 0) viewport_->runEdit([&](Scene& s, Selection& sl, const CurveCache& cc) { r = braid::toLocks(s, cc, sl, b, cen); return r; }, true);
       else if (w[1] == "movecon" && w.size() == 6 && b >= 0) {   // (movecon <k> dx dy dz — the k-th connector moved, in widths)
@@ -2264,6 +3203,9 @@ QString MainWindow::runEvents(const QString& script) {
       log << QString("patch %1: curves [%2] draw %3 sel %4/%5 · target %6 · patches %7 · %8 pts (%9 of the mesh) · %10 polys (%11 tris, %12 quads, %13 n-gons) · zone %14 choice %15 · %16")
                .arg(op).arg(cs.join(" ")).arg(P.draw).arg(P.selC).arg(P.selA).arg(P.target).arg(P.patches).arg(P.P.size()).arg(reuse).arg(P.F.size()).arg(tri).arg(quad).arg(ngon).arg(P.zone.size()).arg(P.zoneChoice).arg(P.note);
       continue; }
+    if (w.size() == 2 && w[0] == "tpos") { const Item* it = scene_.item(viewport_->topoMesh()); const PolyMesh* B = it ? (it->base ? it->base.get() : it->poly.get()) : nullptr; QString out;   // tpos <v,v,…>: the vertices' own positions
+      for (const QString& x : w[1].split(QChar(0x2c))) { const int v = x.toInt(); if (B && v >= 0 && v < int(B->pos.size())) out += QString(" %1:%2,%3,%4").arg(v).arg(B->pos[size_t(v)].x, 0, 'f', 4).arg(B->pos[size_t(v)].y, 0, 'f', 4).arg(B->pos[size_t(v)].z, 0, 'f', 4); }
+      log << "tpos" + out; continue; }
     if (w.size() == 2 && w[0] == "tproj") { const int m = viewport_->topoMesh(); const Item* it = scene_.item(m); QString out;
       for (const QString& x : w[1].split(QChar(0x2c))) { const int v = x.toInt(); const PolyMesh* B = it ? (it->base ? it->base.get() : it->poly.get()) : nullptr; if (B && v < int(B->pos.size())) { auto s = Projector(viewport_->camera(), viewport_->width(), viewport_->height()).toScreen(B->pos[size_t(v)]); out += QString(" %1:%2,%3").arg(v).arg(s.x, 0, 'f', 1).arg(s.y, 0, 'f', 1); } }
       log << "tproj" + out; continue; }
@@ -2340,10 +3282,19 @@ QString MainWindow::runEvents(const QString& script) {
             Vec3 c; if (B->cornerNormal.size() == B->faceVerts.size()) c = Vec3(B->cornerNormal[size_t(k)][0], B->cornerNormal[size_t(k)][1], B->cornerNormal[size_t(k)][2]);
             s += QString("\n   f%1 n(%2 %3 %4) c(%5 %6 %7) dot %8").arg(f).arg(n.x, 0, 'f', 2).arg(n.y, 0, 'f', 2).arg(n.z, 0, 'f', 2).arg(c.x, 0, 'f', 2).arg(c.y, 0, 'f', 2).arg(c.z, 0, 'f', 2).arg(c.dot(n), 0, 'f', 2); }
           r += s + "\n"; } } }
+      else if (op == "axisdraw" && w.size() >= 3) { std::vector<QPointF> pts; for (const QString& q : w[2].split(QChar(0x7c))) { const QStringList xy = q.split(QChar(0x2c)); if (xy.size() == 2) pts.push_back(QPointF(xy[0].toDouble(), xy[1].toDouble())); }   // (mt axisdraw x,y|x,y|… — the Tube's axis drawn, window px)
+        viewport_->tubeAxisFromScreen(viewport_->topoMesh(), pts); r = QString("axis drawn: %1 points").arg(viewport_->ttools.normAxis.size()); }
+      else if (op == "axisinfo") { r = QString("axis mesh %1:").arg(viewport_->tubeAxisShowM_); for (const Vec3& p : viewport_->tubeAxisShow_) r += QString(" (%1 %2 %3)").arg(p.x, 0, 'f', 0).arg(p.y, 0, 'f', 0).arg(p.z, 0, 'f', 0);   // (03.12: the Tube's axis last used)
+        if (const Item* it = scene_.item(viewport_->topoMesh())) { const PolyMesh* B = it->base ? it->base.get() : it->poly.get(); if (B) { Box3 bb; for (const Vec3& p : B->pos) bb.expand(p); r += QString(" · mesh %1 faces, y %2…%3, z %4…%5").arg(B->faceCount()).arg(bb.min.y, 0, 'f', 0).arg(bb.max.y, 0, 'f', 0).arg(bb.min.z, 0, 'f', 0).arg(bb.max.z, 0, 'f', 0); } } }
       else if (op == "nsmooth") r = viewport_->tNormalsSmooth(); else if (op == "nback") r = viewport_->tNormalsFromBack(); else if (op == "nset" && w.size() >= 3) r = viewport_->tNormalsSet(w[2]); else if (op == "vsym" && w.size() >= 3) r = viewport_->vsymCreate(w[2]); else if (op == "vsymapply") { int g = -1; for (int id : viewport_->selection().items) if (int x = viewport_->vsymGroupOf(id); x >= 0) g = x; r = viewport_->vsymApply(g); }
           else if (op == "subdivide") { if (w.size() >= 3) viewport_->ttools.subdLevels = std::clamp(w[2].toInt(), 1, 4); if (w.size() >= 4) viewport_->ttools.subdSmooth = w[3] == "1"; r = viewport_->tSubdivide(); }   // (mt subdivide <levels> <smooth 0|1>)
           else if (op == "kcn") r = QString("knife curves %1").arg(viewport_->knifeCurves());
           else if (op == "subdiv") r = viewport_->subdivCreate();
+          else if (op == "array") r = viewport_->arrayCreate();   // (mt array: the selected meshes into an Array group; mt arrayset <axis|along|count|step|weldDist|mirror|center|off> <value>; mt arrayapply)
+          else if (op == "arrayset" && w.size() >= 4) { int g = -1; for (int id : viewport_->selection().items) if (int x = viewport_->arrayGroupOf(id); x >= 0) g = x;
+            const QString k = w[2], val = w[3]; viewport_->runEdit([g, k, val](Scene& s, Selection&, const CurveCache&) { Item* it = s.item(g); if (!it) return QString("!no group"); QJsonObject o = it->raw.value("array").toObject();
+              if (k == "axis" || k == "along" || k == "count" || k == "cap0" || k == "cap1") o.insert(k, val.toInt()); else if (k == "step" || k == "weldDist" || k == "turn" || k == "scale" || k == "stepRel") o.insert(k, val.toDouble()); else if (k == "rot") { QJsonArray a; for (const QString& x : val.split(QChar(0x2c))) a.append(x.toDouble()); o.insert(k, a); } else if (k == "stepMode") o.insert(k, val); else o.insert(k, val == "1"); it->raw.insert("array", o); return QString("array %1=%2").arg(k, val); }, false); r = "arrayset"; }
+          else if (op == "arrayapply") { int g = -1; for (int id : viewport_->selection().items) if (int x = viewport_->arrayGroupOf(id); x >= 0) g = x; r = viewport_->vsymApply(g); }
           else if (op == "subdivset" && w.size() >= 4) { int g = -1; for (int id : viewport_->selection().items) if (int x = viewport_->subdivGroupOf(id); x >= 0) g = x;   // (mt subdivset <level|grid|smoothOpen|uv> <value>)
             const QString k = w[2], val = w[3]; viewport_->runEdit([g, k, val](Scene& s, Selection&, const CurveCache&) { Item* it = s.item(g); if (!it) return QString("!no group"); QJsonObject o = it->raw.value("subdiv").toObject();
               if (k == "level") o.insert(k, val.toInt()); else if (k == "uv") o.insert(k, val); else o.insert(k, val == "1"); it->raw.insert("subdiv", o); return QString("subdiv %1=%2").arg(k, val); }, false); r = "subdivset"; }
@@ -2354,7 +3305,7 @@ QString MainWindow::runEvents(const QString& script) {
       else if (op == "look" && w.size() >= 3) { auto p = w[2].split(QChar(0x2c)); const Vec3 c(p[0].toDouble(), p[1].toDouble(), p[2].toDouble()); const double rr = p.size() > 3 ? p[3].toDouble() : 3; Box3 b; b.expand(c - Vec3(rr, rr, rr)); b.expand(c + Vec3(rr, rr, rr)); viewport_->fitToBox(b); r = "look"; }
       else if (op == "fillat" && w.size() >= 3) { auto p = w[2].split(QChar(0x2c)); viewport_->fillAimAt(Vec3(p[0].toDouble(), p[1].toDouble(), p[2].toDouble())); r = viewport_->ttState(); } else if (op == "chain") r = viewport_->chainCreate(); else if (op == "reapply") r = viewport_->modelReapply();
       else if (op == "set" && w.size() >= 4) { auto& T = viewport_->ttools; const QString k = w[2]; const double x = w[3].toDouble();
-        if (k == "normMode") T.normMode = w[3]; else if (k == "normNose") T.normNose = x; else if (k == "weldMode") T.weldMode = w[3]; else if (k == "weldPos") T.weldPos = w[3]; else if (k == "bevTop") T.bevTop = x != 0; else if (k == "bevSelSides") T.bevSelSides = x != 0; else if (k == "bevSelTop") T.bevSelTop = x != 0; else if (k == "brushAll") viewport_->tset.brushAll = x != 0; else if (k == "planeMode") T.planeMode = w[3]; else if (k == "loopCuts") T.loopCuts = int(x); else if (k == "loopPct") T.loopPct = x;
+        if (k == "normMode") T.normMode = w[3]; else if (k == "shapePlane") T.shapePlane = w[3]; else if (k == "normNose") T.normNose = x; else if (k == "weldMode") T.weldMode = w[3]; else if (k == "weldPos") T.weldPos = w[3]; else if (k == "bevTop") T.bevTop = x != 0; else if (k == "bevSelSides") T.bevSelSides = x != 0; else if (k == "bevSelTop") T.bevSelTop = x != 0; else if (k == "brushAll") viewport_->tset.brushAll = x != 0; else if (k == "planeMode") T.planeMode = w[3]; else if (k == "loopCuts") T.loopCuts = int(x); else if (k == "loopPct") T.loopPct = x;
         else if (k == "nBrush") T.nBrush = x != 0; else if (k == "normOp") T.normOp = x; else if (k == "normLen") T.normLen = x; else if (k == "normShow") T.normShow = x != 0; else if (k == "nBrushVal") T.nBrushVal = x; else if (k == "normSmooth") T.normSmooth = x; else if (k == "planeCuts") T.planeCuts = int(x); else if (k == "planeSpacing") T.planeSpacing = x; else if (k == "bevOffset") T.bevOffset = x; else if (k == "bevSmart") T.bevSmart = x != 0; else if (k == "bevBevel") T.bevBevel = x; else if (k == "bevSeg") T.bevSeg = int(x);
         else if (k == "insOffset") T.insOffset = x; else if (k == "insCircleN") T.insCircleN = int(x); else if (k == "insCircleR") T.insCircleR = x; else if (k == "brSeg") T.brSeg = int(x); else if (k == "knifeThrough") T.knifeThrough = x != 0;
         else if (k == "chainEqual") T.chainEqual = x != 0; else if (k == "fillMode") T.fillMode = w[3]; else if (k == "soft") viewport_->tset.soft = x != 0; else if (k == "snap") viewport_->tset.snap = x != 0; else if (k == "fillSub") T.fillSub = int(x); else if (k == "mirType") T.mirType = w[3]; else if (k == "mirReplace") T.mirReplace = x != 0; else if (k == "mirAxis") T.mirAxis = int(x); else if (k == "mirLocal") T.mirLocal = x != 0; else if (k == "mirCount") T.mirCount = int(x); else if (k == "optWeld") T.optWeld = x; else if (k == "optMode") T.optMode = w[3]; else if (k == "fillFlow") T.fillFlow = x; else if (k == "insGroups") T.insGroups = x != 0; else if (k == "bevBottom") T.bevBottom = x != 0;
@@ -2415,6 +3366,146 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() == 1 && w[0] == "newproj") { newProject(false); log << QString("newproj: items %1").arg(scene_.items.size()); continue; }
     if (w.size() >= 2 && w[0] == "preset") { log << QString("preset %1").arg(createPreset(w.mid(1).join(' ')) ? "ok" : "FAILED"); continue; }
     if (w.size() == 3 && w[0] == "winsize") { showNormal(); resize(w[1].toInt(), w[2].toInt()); QApplication::processEvents(); log << QString("winsize %1x%2").arg(width()).arg(height()); continue; }   // (the main window's size, for a shot)
+    // own braid presets (checks): custobj <set 0 drops|1 lobes> <segs> <obj> — a built-in set as a short braid with a polygroup per
+    // segment; custcmp <braid> <mesh> [keep] — the mesh baked, the braid built with its present preset and with the own type, the two
+    // compared point for point (keep: the braid left on the own type)
+    // inflchk <braid>: each preset — the points' mean distance from the braid's curve at Inflate 0 and 0.5 (bigger — puffed out)
+    if (w.size() == 2 && w[0] == "inflchk") { Item* bi = scene_.item(w[1].toInt()); if (!bi) { log << "inflchk: no braid"; continue; } const QJsonObject p0 = bi->raw.value("p").toObject();
+      auto ci = viewport_->hair().curves.find(bi->raw.value("src").toInt(-1)); if (ci == viewport_->hair().curves.end()) { log << "inflchk: no curve"; continue; } const auto& CP = ci->second.p;
+      auto meanD = [&] { auto SB = braid::buildSegments(scene_, viewport_->hair().curves, *bi, viewport_->camera().sceneCenter); if (!SB) return -1.0; double s = 0;
+        for (const Vec3& q : SB->mesh.pos) { double b = 1e300; for (size_t i = 1; i < CP.size(); i++) { const Vec3 ab = CP[i] - CP[i - 1]; const double l = ab.lengthSq(), t = l > 0 ? std::clamp((q - CP[i - 1]).dot(ab) / l, 0.0, 1.0) : 0; b = std::min(b, (CP[i - 1] + ab * t).distanceTo(q)); } s += b; }
+        return s / std::max<size_t>(1, SB->mesh.pos.size()); };
+      QStringList out; std::vector<std::pair<QString, QJsonObject>> ps{{"herring", {}}, {"stylized", {}}, {"drops", {}}, {"lobes", {}}};
+      for (const QJsonValue& x : braid::builtinCustomTypes()) ps.push_back({"custom", x.toObject()});
+      for (auto& [k, t] : ps) { double d[2]; for (int j = 0; j < 2; j++) { QJsonObject p = p0; p.insert("preset", k); if (!t.isEmpty()) p.insert("cseg", t); p.insert("inflate", j ? 0.5 : 0.0); bi->raw.insert("p", p); d[j] = meanD(); }
+        out << QString("%1 %2→%3 (%4)").arg(t.isEmpty() ? k : t.value("name").toString()).arg(d[0], 0, 'g', 4).arg(d[1], 0, 'g', 4).arg(d[1] > d[0] ? "out" : "IN"); }
+      bi->raw.insert("p", p0); log << "inflchk: " + out.join(" · "); continue; }
+    // typenum <drag|dbl|ctrla|shift> <tooltip start>: a click in the number field (after its first character), the number
+    // selected so, the key 0 — its text before / after (the author, 29.11: "selected the number, pressed 0 — got 107.5")
+    if (w.size() >= 3 && w[0] == "typenum") {
+      const QString how = w[1], tip = w.mid(2).join(' '); QAbstractSpinBox* sb = nullptr; QLineEdit* le = nullptr;
+      for (QWidget* tw : QApplication::allWidgets()) { if (auto* s = qobject_cast<QAbstractSpinBox*>(tw); s && s->isVisible() && s->toolTip().startsWith(tip)) sb = s;
+        if (auto* l = qobject_cast<QLineEdit*>(tw); l && l->isVisible() && l->toolTip().startsWith(tip)) le = l; }
+      if (sb) le = sb->findChild<QLineEdit*>(); if (!le) { log << "typenum: no field " + tip; continue; }
+      QWidget* tgt = sb ? static_cast<QWidget*>(le) : le; const QString t0 = le->text(); const QFontMetrics fm(le->font());
+      // (the field's window made Qt's active one — inside Qt only, the user's foreground window untouched — so the keys go where typing goes)
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
+      QApplication::setActiveWindow(tgt->window());
+QT_WARNING_POP
+      QApplication::processEvents();
+      auto at = [&](int ch) { const int x0 = le->contentsMargins().left() + le->textMargins().left() + 2; return QPointF(x0 + fm.horizontalAdvance(t0.left(ch)) + (ch ? -1 : 1), le->height() / 2.0); };
+      auto mouse = [&](QEvent::Type t, QPointF p, Qt::MouseButtons bs, Qt::KeyboardModifiers m = Qt::NoModifier) { QMouseEvent e(t, p, tgt->mapToGlobal(p), Qt::LeftButton, bs, m); QApplication::sendEvent(tgt, &e); QApplication::processEvents(); };
+      auto key = [&](int k, const QString& txt, Qt::KeyboardModifiers m = Qt::NoModifier) { QKeyEvent d(QEvent::KeyPress, k, m, txt); QApplication::sendEvent(tgt, &d); QKeyEvent u(QEvent::KeyRelease, k, m, txt); QApplication::sendEvent(tgt, &u); QApplication::processEvents(); };
+      const int n = sb ? int(t0.size() - static_cast<QDoubleSpinBox*>(sb)->suffix().size()) : int(t0.size());
+      const QPointF p1 = at(1), p0 = at(0), pn = at(n); le->setCursorPosition(0); le->deselect();
+      (sb ? static_cast<QWidget*>(sb) : le)->setFocus(Qt::MouseFocusReason); QApplication::processEvents();   // (a real click gives it the focus first)
+      mouse(QEvent::MouseButtonPress, p1, Qt::LeftButton); mouse(QEvent::MouseButtonRelease, p1, Qt::NoButton);   // (the caret after the first character)
+      const int c0 = le->cursorPosition();
+      if (how == "drag" || how == "lost" || how == "click") { mouse(QEvent::MouseButtonPress, pn, Qt::LeftButton); for (int k = 1; k <= 4; k++) { const QPointF q = pn + (p0 - pn) * (k / 4.0); mouse(QEvent::MouseMove, q, Qt::LeftButton); } mouse(QEvent::MouseButtonRelease, p0, Qt::NoButton); }
+      else if (how == "dbl") { mouse(QEvent::MouseButtonPress, p1, Qt::LeftButton); mouse(QEvent::MouseButtonRelease, p1, Qt::NoButton); QMouseEvent d(QEvent::MouseButtonDblClick, p1, tgt->mapToGlobal(p1), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier); QApplication::sendEvent(tgt, &d); mouse(QEvent::MouseButtonRelease, p1, Qt::NoButton); }
+      else if (how == "ctrla") key(Qt::Key_A, "a", Qt::ControlModifier);
+      else if (how == "shift") { key(Qt::Key_Home, ""); key(Qt::Key_End, "", Qt::ShiftModifier); }
+      if (how == "lost") { le->deselect(); le->setCursorPosition(1); }
+      if (how == "click") { mouse(QEvent::MouseButtonPress, p1, Qt::LeftButton); mouse(QEvent::MouseButtonRelease, p1, Qt::NoButton); }   // (the user's own click: the selection gone on purpose)   // (the unknown: the selection dropped, the caret back where it was)
+      QApplication::processEvents(); const QString sel = le->selectedText(); { QElapsedTimer t; t.start(); while (t.elapsed() < 300) QApplication::processEvents(QEventLoop::AllEvents, 30); }
+      const QString selLater = le->selectedText();
+      key(Qt::Key_0, "0");
+      log << QString("typenum %1: \"%2\" · caret %3 · selected \"%4\" (0.3 s later \"%5\") · after 0: \"%6\" · focus %7").arg(how, t0).arg(c0).arg(sel, selLater, le->text(), QApplication::focusWidget() ? QApplication::focusWidget()->metaObject()->className() : "none"); continue; }
+    // scrubnum <tooltip start> <dx>: Ctrl + press on the number field whose tooltip starts so, a drag dx px, release — its value before / after
+    if (w.size() >= 3 && w[0] == "scrubnum") {
+      const QString tip = w.mid(1, w.size() - 2).join(' '); const int dx = w.last().toInt(); QAbstractSpinBox* sb = nullptr;
+      for (QWidget* tw : QApplication::allWidgets()) if (auto* s = qobject_cast<QDoubleSpinBox*>(tw); s && s->isVisible() && s->toolTip().startsWith(tip)) sb = s;
+      if (!sb) { log << "scrubnum: no field " + tip; continue; }
+      QWidget* le = sb->findChild<QLineEdit*>(); if (!le) le = sb; const QPointF c(le->width() / 2.0, le->height() / 2.0); const QPointF g = le->mapToGlobal(c);
+      const double v0 = static_cast<QDoubleSpinBox*>(sb)->value();
+      { QMouseEvent p(QEvent::MouseButtonPress, c, g, Qt::LeftButton, Qt::LeftButton, Qt::ControlModifier); QApplication::sendEvent(le, &p); }
+      for (int k = 1; k <= 4; k++) { const QPointF q = c + QPointF(dx * k / 4.0, 0); QMouseEvent mv(QEvent::MouseMove, q, le->mapToGlobal(q), Qt::NoButton, Qt::LeftButton, Qt::ControlModifier); QApplication::sendEvent(le, &mv); }
+      QPointer<QAbstractSpinBox> keep(sb); const double v1 = keep ? static_cast<QDoubleSpinBox*>(sb)->value() : -1;
+      { const QPointF q = c + QPointF(dx, 0); QMouseEvent r(QEvent::MouseButtonRelease, q, le->mapToGlobal(q), Qt::LeftButton, Qt::NoButton, Qt::ControlModifier); QApplication::sendEvent(keep ? le : static_cast<QWidget*>(this), &r); }
+      QApplication::processEvents();
+      log << QString("scrubnum: %1 → %2 (during the drag)").arg(v0).arg(v1); continue; }
+    if (w.size() >= 4 && (w[0] == "custobj" || w[0] == "custobjplain")) { log << QString("%1 %2").arg(w[0], braid::writeCustomTestObj(w[1].toInt(), w[2].toInt(), w.mid(3).join(' '), w[0] == "custobjplain") ? "written" : "FAILED"); continue; }
+    // arrpresetsave <group> <json>: the Array's braid preset written to a file; custapply <braid> <json>: a braid built of a preset file
+    if (w.size() >= 3 && w[0] == "arrpresetsave") { const auto B = braid::bakeCustomFromArray(scene_, w[1].toInt(), QFileInfo(w.mid(2).join(' ')).completeBaseName());
+      if (!B.error.isEmpty()) { log << "arrpresetsave: ! " + B.error; continue; } QFile f(w.mid(2).join(' ')); bool ok = f.open(QIODevice::WriteOnly) && f.write(QJsonDocument(B.type).toJson()) > 0; log << "arrpresetsave: " + B.report + (ok ? "" : " (not written)"); continue; }
+    if (w.size() >= 3 && w[0] == "custapply") { Item* bi = scene_.item(w[1].toInt()); QFile f(w.mid(2).join(' ')); if (!bi || !f.open(QIODevice::ReadOnly)) { log << "custapply: no braid / file"; continue; }
+      const QJsonObject t = QJsonDocument::fromJson(f.readAll()).object(); QJsonObject p = bi->raw.value("p").toObject(); p.insert("preset", "custom"); p.insert("cseg", t); p.insert("inflate", 0.0); bi->raw.insert("p", p);
+      if (auto SB = braid::buildSegments(scene_, viewport_->hair().curves, *bi, viewport_->camera().sceneCenter)) { p.insert("pairs", SB->autoPairs); bi->raw.insert("p", p); }
+      const auto SB = braid::buildSegments(scene_, viewport_->hair().curves, *bi, viewport_->camera().sceneCenter);
+      log << QString("custapply %1: %2 segments, %3 polygons, straight lines %4").arg(t.value("name").toString()).arg(SB ? SB->segs : -1).arg(SB ? SB->mesh.faceCount() : -1).arg(SB ? SB->straightLines : -1);
+      viewport_->liveTubes(); viewport_->sceneChanged(false); continue; }
+    if (w.size() == 2 && w[0] == "arrpreset") { const auto B = braid::bakeCustomFromArray(scene_, w[1].toInt(), "Check"); log << "arrpreset: " + (B.error.isEmpty() ? B.report : "! " + B.error); continue; }
+    if (w.size() == 2 && w[0] == "mcount") { const Item* it = scene_.item(w[1].toInt()); log << QString("mcount %1: shown %2 polys, base %3, copies %4").arg(w[1]).arg(it && it->poly ? it->poly->faceCount() : -1).arg(it && it->base ? it->base->faceCount() : -1).arg(it ? int(meshmods::meshCopies(scene_, *it).size()) : -1); continue; }
+    // (arrcmp <braid> <array group | last>: the same, the preset made from an Array group)
+    if (w.size() >= 3 && (w[0] == "custcmp" || w[0] == "arrcmp")) {
+      const bool fromArr = w[0] == "arrcmp";
+      const int bid = w[1].toInt(); int mid = w[2].toInt(); if (w[2] == "last") for (auto& [iid, x] : scene_.items) if ((fromArr ? x.type == ItemType::Group && x.raw.value("array").isObject() : (x.type == ItemType::IMesh || x.type == ItemType::Mesh)) && iid > mid) mid = iid;
+      Item* bi = scene_.item(bid); const Vec3 cen = viewport_->camera().sceneCenter;
+      const braid::CustomBake B = fromArr ? braid::bakeCustomFromArray(scene_, mid, "Check") : braid::bakeCustomType(scene_, mid, "Check");
+      if (!bi || !B.error.isEmpty()) { log << "custcmp: " + (bi ? B.error : QString("no braid")); continue; }
+      const QJsonObject p0 = bi->raw.value("p").toObject(); const auto A1 = braid::buildSegments(scene_, viewport_->hair().curves, *bi, cen);
+      QJsonObject p1 = p0; p1.insert("preset", "custom"); p1.insert("cseg", B.type); bi->raw.insert("p", p1);
+      const auto A2 = braid::buildSegments(scene_, viewport_->hair().curves, *bi, cen);
+      double mx = 0; if (A1 && A2) for (auto& q : A2->mesh.pos) { double b = 1e300; for (auto& r : A1->mesh.pos) b = std::min(b, (q - r).lengthSq()); mx = std::max(mx, std::sqrt(b)); }
+      log << QString("custcmp pairs: built-in %1 (auto %2) · own %3 (auto %4) · p.pairs %5 fit %6").arg(A1 ? A1->pairs : -1).arg(A1 ? A1->autoPairs : -1).arg(A2 ? A2->pairs : -1).arg(A2 ? A2->autoPairs : -1).arg(p0.value("pairs").toInt()).arg(p0.value("fit").toDouble());
+      log << QString("custcmp: %1 · built-in %2 v %3 f %4 segs · own %5 v %6 f %7 segs · farthest point %8 (radius %9) · straight lines %10/%11")
+               .arg(B.report + QString(" [fit %1]").arg(B.type.value("fit").toDouble(), 0, 'g', 3)).arg(A1 ? int(A1->mesh.pos.size()) : -1).arg(A1 ? A1->mesh.faceCount() : -1).arg(A1 ? A1->segs : -1)
+               .arg(A2 ? int(A2->mesh.pos.size()) : -1).arg(A2 ? A2->mesh.faceCount() : -1).arg(A2 ? A2->segs : -1).arg(mx, 0, 'g', 4).arg(A1 ? A1->radius : 0, 0, 'g', 4)
+               .arg(A1 ? A1->straightLines : -1).arg(A2 ? A2->straightLines : -1);
+      if (w.value(3) != "keep") bi->raw.insert("p", p0);
+      viewport_->liveTubes(); viewport_->sceneChanged(false); continue; }
+    if (w.size() >= 2 && w[0] == "updcheck") {         // updcheck <png>: the manual update check; its outcome logged, the "Update available" window (if any) saved
+      QString out; bool over = false; updates::check(this, true, [&](const QString& m) { out = m; over = true; });
+      QElapsedTimer t; t.start(); while (!over && t.elapsed() < 20000) QApplication::processEvents(QEventLoop::AllEvents, 50);
+      { QElapsedTimer t2; t2.start(); while (t2.elapsed() < 400) QApplication::processEvents(QEventLoop::AllEvents, 50); }
+      QString shot = "-"; for (QWidget* tw : QApplication::topLevelWidgets()) if (tw->isVisible() && tw->windowTitle() == tr("Update available")) { tw->grab().save(w.mid(1).join(' ')); shot = "saved"; tw->close(); }
+      log << QString("updcheck: version %1 · %2 · window %3").arg(updates::currentVersion(), over ? out : QString("no answer in 20 s"), shot); continue; }
+    if (w.size() >= 1 && w[0] == "winmin") {           // winmin [room]: how narrow / low the main window may go — and what holds it (GitHub #2)
+      if (w.size() > 1) { goRoom(w[1]); for (int i = 0; i < 5; i++) QApplication::processEvents(); }
+      log << QString("winmin %1: window min %2x%3 hint %4x%5 · now %6x%7 · screen %8x%9 dpr %10").arg(viewport_->room())
+               .arg(minimumSizeHint().width()).arg(minimumSizeHint().height()).arg(minimumSize().width()).arg(minimumSize().height()).arg(width()).arg(height())
+               .arg(screen()->availableGeometry().width()).arg(screen()->availableGeometry().height()).arg(screen()->devicePixelRatio());
+      std::function<void(QWidget*, int)> walk = [&](QWidget* x, int d) {
+        for (QObject* o : x->children()) if (auto* c = qobject_cast<QWidget*>(o); c && c->isVisible() && !c->isWindow()) {
+          const QSize m = c->minimumSizeHint().expandedTo(c->minimumSize());
+          if (m.width() >= 300 || m.height() >= 300) log << QString("winmin %1%2 '%3' min %4x%5").arg(QString(d * 2, ' '), c->metaObject()->className(), c->objectName()).arg(m.width()).arg(m.height());
+          if (d < 6) walk(c, d + 1); } };
+      walk(this, 0);
+      for (const char* bn : {"topbar", "bar2"}) if (auto* bw = findChild<QWidget*>(bn)) {   // (each bar's own pieces, left to right)
+        QStringList parts; for (QObject* o : bw->children()) if (auto* c = qobject_cast<QWidget*>(o); c && c->isVisible())
+          parts << QString("%1[%2]%3").arg(c->metaObject()->className()).arg(c->minimumSizeHint().expandedTo(c->minimumSize()).width())
+                     .arg(qobject_cast<QAbstractButton*>(c) ? " " + qobject_cast<QAbstractButton*>(c)->text().left(14) : QString());
+        log << QString("winmin %1 parts: %2").arg(bn, parts.join(" | ")); }
+      continue; }
+    if (w.size() >= 2 && w[0] == "mainshot") {         // mainshot <png>: the whole main window (the bars, the panels), not only the viewport
+      for (int i = 0; i < 5; i++) QApplication::processEvents(); log << QString("mainshot %1").arg(grab().save(w.mid(1).join(' '))); continue; }
+    if (w.size() >= 2 && w[0] == "langfile") { bool made = false; const QString p = lang::makeFile(w[1], &made); log << QString("langfile %1: %2 · made %3 · translated %4").arg(w[1], p).arg(made).arg(lang::translated(w[1])); continue; }   // langfile <code>: a volunteer's file made (HM_TRANSLATIONS_DIR for checks)
+    if (w.size() >= 2 && w[0] == "translatewin") {   // translatewin <png>: the volunteer's window, its picture
+      openTranslateWindow(this, {}); QElapsedTimer t; t.start(); while (t.elapsed() < 300) QApplication::processEvents();
+      bool saved = false; for (QWidget* tw : QApplication::topLevelWidgets()) if (tw->isVisible() && tw->objectName() == "translateWin") { saved = tw->grab().save(w.mid(1).join(' ')); tw->close(); }
+      log << QString("translatewin: shot %1").arg(saved); continue; }
+    if (w.size() >= 3 && w[0] == "langmenu") {         // langmenu <extra dummy languages> <png>: the 🌐 list opened, the screen round it grabbed
+      openFiles("recent"); for (int i = 0; i < 5; i++) QApplication::processEvents();
+      QWidget* fw = nullptr; for (QWidget* tw : QApplication::topLevelWidgets()) if (tw->isVisible() && tw->windowTitle() == tr("File")) fw = tw;
+      auto* lb = fw ? fw->findChild<QPushButton*>("langbtn") : nullptr;
+      if (fw) { fw->raise(); fw->activateWindow(); } if (lb) lb->click(); { QElapsedTimer t; t.start(); while (t.elapsed() < 300) QApplication::processEvents(QEventLoop::AllEvents, 50); }
+      QMenu* m = nullptr; if (lb) for (QMenu* q : lb->findChildren<QMenu*>("langmenu")) if (q->isVisible() || !m) m = q;   // (made at the click)
+      if (m && w[1].toInt() > 0) { QAction* last = m->actions().isEmpty() ? nullptr : m->actions().last(); QAction* before = nullptr;
+        for (QAction* a : m->actions()) if (a->isSeparator()) before = a;   // (the dummies above the volunteer's item)
+        for (int i = 0; i < w[1].toInt(); i++) { auto* a = new QAction(QString("Language %1").arg(i + 1), m); m->insertAction(before ? before : last, a); }
+        m->adjustSize(); }
+      { QElapsedTimer t; t.start(); while (t.elapsed() < 200) QApplication::processEvents(QEventLoop::AllEvents, 50); }
+      bool saved = false;
+      if (fw && m) {   // (the run's windows are off the screen, the popup is not shown: the window's picture and the menu's put where the code puts it)
+        const QPixmap W = fw->grab(), M = m->grab(); const QPoint mp = lb->mapTo(fw, QPoint(0, -int(M.deviceIndependentSize().height()) - 2));   // (as the button's code puts it: its bottom 2 px over the button)
+        const qreal dpr = W.devicePixelRatio(); const QRect r = QRect(QPoint(0, 0), W.deviceIndependentSize().toSize()).united(QRect(mp, M.deviceIndependentSize().toSize()));
+        QPixmap out((QSizeF(r.size()) * dpr).toSize()); out.setDevicePixelRatio(dpr); out.fill(QColor(20, 20, 20));
+        { QPainter pp(&out); pp.drawPixmap(-r.topLeft(), W); pp.drawPixmap(mp - r.topLeft(), M); pp.setPen(QColor(255, 80, 80)); pp.drawRect(QRect(mp - r.topLeft(), M.deviceIndependentSize().toSize()).adjusted(0, 0, -1, -1)); }
+        const int y0 = std::max(0, mp.y() - r.top() - 20); saved = out.copy(QRect(0, int(y0 * dpr), int(std::min<qreal>(r.width(), 520) * dpr), int((r.height() - y0) * dpr))).save(w.mid(2).join(' ')); }
+      log << QString("langmenu: button %1 · menu %2 at %3,%4 %5x%6 · button top %7 · shot %8").arg(lb != nullptr).arg(m && m->isVisible())
+               .arg(m ? m->x() : 0).arg(m ? m->y() : 0).arg(m ? m->width() : 0).arg(m ? m->height() : 0).arg(lb ? lb->mapToGlobal(QPoint(0, 0)).y() : 0).arg(saved);
+      if (m) m->close(); files::closeFileWindow(); continue; }
     if (w.size() >= 3 && w[0] == "filewin") {          // filewin <tab> <png>
       openFiles(w[1]); QApplication::processEvents(); QApplication::processEvents();
       for (QWidget* tw : QApplication::topLevelWidgets()) if (tw->isVisible() && tw->windowTitle() == tr("File")) { tw->grab().save(w.mid(2).join(' ')); log << "filewin " + w[1]; }
@@ -2427,6 +3518,101 @@ QString MainWindow::runEvents(const QString& script) {
         if (pn) { pn->grab().save(w[1]); pn->close(); } } else log << "hsympanel: no button";
       continue; }
     if (w.size() == 2 && w[0] == "ghodist") { viewport_->gho.dist = w[1].toDouble(); viewport_->ghostChanged(); log << "ghodist " + w[1]; continue; }   // ghodist <reach>: the Topology Ghost's reach
+    // (msearch <png> <words…> — the first long menu of a button on screen opened, the words typed into its search line, grabbed)
+    if (w.size() >= 2 && w[0] == "msearch") { QMenu* m = nullptr; QString who;
+      for (QWidget* x : QApplication::allWidgets()) { if (!x->isVisible()) continue; QMenu* c = nullptr;
+        if (auto* b = qobject_cast<QPushButton*>(x)) c = b->menu(); else if (auto* tb = qobject_cast<QToolButton*>(x)) c = tb->menu();
+        if (!c) continue; int n = 0; for (QAction* a : c->actions()) if (!a->isSeparator() && !qobject_cast<QWidgetAction*>(a)) n++;
+        if (n >= ui::MenuSearch::MinItems) { m = c; who = x->objectName().isEmpty() ? (qobject_cast<QAbstractButton*>(x) ? qobject_cast<QAbstractButton*>(x)->text() : QString()) : x->objectName(); break; } }
+      QString r = "no long menu on screen";
+      if (m) { const QString dbg = QString("hook %1 wa %2 · ").arg(m->property("hmMsHook").toBool()).arg(m->findChildren<QLineEdit*>().size());
+        m->popup(mapToGlobal(QPoint(200, 120))); QElapsedTimer t; t.start(); while (t.elapsed() < 300) QApplication::processEvents();
+        who = dbg + who + QString(" · after popup: edits %1 shown %2").arg(m->findChildren<QLineEdit*>().size()).arg(m->isVisible());
+        QLineEdit* le = m->findChild<QLineEdit*>(); const QList<QAction*> acts = m->actions();
+        const int before = int(std::count_if(acts.begin(), acts.end(), [](QAction* a) { return a->isVisible() && !a->isSeparator() && !qobject_cast<QWidgetAction*>(a); }));
+        if (le) { le->setText(w.mid(2).join(' ')); t.restart(); while (t.elapsed() < 200) QApplication::processEvents(); }
+        QStringList left; for (QAction* a : m->actions()) if (a->isVisible() && !a->isSeparator() && !qobject_cast<QWidgetAction*>(a)) left << a->text();
+        r = QString("menu of '%1': line %2, items %3 → %4: %5 · saved %6").arg(who).arg(le ? "yes" : "NO").arg(before).arg(left.size()).arg(left.join(" | ")).arg(m->grab().save(w[1]));
+        m->close(); t.restart(); while (t.elapsed() < 100) QApplication::processEvents(); }
+      log << "msearch: " + r; continue; }
+    if (w.size() == 2 && (w[0] == "toonmaphash" || w[0] == "toonrebuild")) { if (w[0] == "toonrebuild") { toonSig_.clear(); toonSigS_.clear(); scene_.toonView.maps.erase(w[1]); toonDirtyWhole_.insert(w[1]); toonMapsRefresh(w[1]); }   // (checks: a set's SmartTextures — the parts laid in equal to the whole made anew)
+      QStringList o; const auto m = scene_.toonView.maps.find(w[1]); if (m != scene_.toonView.maps.end()) for (int k = 0; k < toon::SlotCount; k++) { const QImage& im = m->second[size_t(k)].first; if (im.isNull()) continue;
+        o << QString("%1 %2").arg(toon::slotName(k), QString::fromLatin1(QCryptographicHash::hash(QByteArrayView(im.constBits(), im.sizeInBytes()), QCryptographicHash::Md5).toHex().left(10))); }
+      log << w[0] + " " + w[1] + ": " + o.join(", "); continue; }
+    if (w.size() >= 1 && w[0] == "histbar") { if (w.size() == 3 && w[1] == "go") hist_->goTo(w[2].toInt()); else if (!hist_->isVisible()) { hist_->sync(); hist_->place(); hist_->show(); }   // histbar [go i] — the History slider shown / a step jumped to (checks)
+      QStringList ls; for (int i = 0; i < hist_->count(); i++) ls << QString("%1%2").arg(i == hist_->index() ? "*" : "").arg(hist_->label(i)); log << QString("histbar: %1 steps, at %2 · %3").arg(hist_->count()).arg(hist_->index()).arg(ls.join(" | ")); continue; }
+    if (w.size() == 2 && w[0] == "onelock" && paint_) { paint_->oneLock = w[1] == "1"; log << "onelock " + w[1]; continue; }   // (checks: the brush's One lock — not saved)
+    if (w.size() == 2 && w[0] == "shifthold") { PaintSession::testShift = w[1] == "1"; log << "shifthold " + w[1]; continue; }   // (checks: the brush takes Shift as held)
+    if (w.size() == 2 && w[0] == "uvat") { const auto p = pointOf(w[1]); const auto uv = p ? viewport_->paintUvAt(*p) : std::nullopt;   // uvat x,y — the texture's place under a point of the view (checks)
+      log << (uv ? QString("uvat %1: %2 %3").arg(w[1]).arg(uv->x(), 0, 'f', 5).arg(uv->y(), 0, 'f', 5) : "uvat " + w[1] + ": none"); continue; }
+    if (w.size() == 2 && w[0] == "pvidpng") { const Viewport::PvView& V = viewport_->pvView(); QImage im(V.W, V.H, QImage::Format_Grayscale8); im.fill(0);   // pvidpng <png>: where the brush's view sees a paintable polygon (white), one it can't paint (gray) — checks
+      for (int y = 0; y < V.H; y++) for (int x = 0; x < V.W; x++) { const int v = V.id[size_t(y) * V.W + x]; im.scanLine(y)[x] = v >= 0 ? 255 : v == -2 ? 110 : 0; } log << QString("pvidpng: saved %1 · %2").arg(im.save(w[1])).arg(V.why); continue; }
+    if (w.size() == 2 && w[0] == "pvface") { const auto p = pointOf(w[1]); if (!p) { log << "pvface: bad point"; continue; }   // pvface x,y — the polygon under a point as the brush sees it (checks)
+      const auto h = viewport_->pvFaceAt(*p); const Viewport::PvView& V = viewport_->pvView(); QStringList o; log << "pvview: " + V.why;
+      const int px = int(p->x()), py = int(p->y()); const int pid = px >= 0 && py >= 0 && px < V.W && py < V.H ? V.id[size_t(py) * V.W + px] : -9;
+      for (const auto& F : V.faces) if (F.mesh == h.mesh && F.face == h.face) o << QString("set %1 mirror %2 facing %3 uv0 %4,%5").arg(F.set >= 0 && size_t(F.set) < V.sets.size() ? V.sets[size_t(F.set)] : "-").arg(F.mirror).arg(F.facing, 0, 'f', 2).arg(F.uv.empty() ? -1 : F.uv[0].x(), 0, 'f', 4).arg(F.uv.empty() ? -1 : F.uv[0].y(), 0, 'f', 4);
+      QString lv; if (const Item* it = scene_.item(h.mesh); it && h.face >= 0) { const PolyMesh* B = it->base ? it->base.get() : it->poly.get();
+        if (B && h.face < B->faceCount()) { const int c = B->faceStart[size_t(h.face)]; QStringList su; for (size_t k = 0; k < B->setUV.size(); k++) if (B->setUV[k].size() == B->faceVerts.size()) su << QString("%1:%2,%3").arg(k).arg(B->setUV[k][size_t(c)][0], 0, 'f', 4).arg(B->setUV[k][size_t(c)][1], 0, 'f', 4);
+          lv = QString(" · live %1 sets %2 corner %3,%4 setUV %5 names %6").arg(size_t(h.face) < B->faceLive.size() ? B->faceLive[size_t(h.face)] : -9).arg(size_t(h.face) < B->faceSets.size() ? B->faceSets[size_t(h.face)] : 0u)
+            .arg(B->cornerUV.size() > size_t(c) ? B->cornerUV[size_t(c)][0] : -1, 0, 'f', 4).arg(B->cornerUV.size() > size_t(c) ? B->cornerUV[size_t(c)][1] : -1, 0, 'f', 4).arg(su.join(" ")).arg(QStringList(B->uvSetNames.begin(), B->uvSetNames.end()).join(",")); } }
+      QStringList under; for (size_t fi = 0; fi < V.faces.size(); fi++) { const auto& F = V.faces[fi]; if (!F.box.adjusted(-1, -1, 1, 1).contains(*p)) continue;   // (every polygon under the point: its depth there, its UV there, seen or not)
+        for (size_t i = 1; i + 1 < F.scr.size(); i++) { const QPointF a = F.scr[0], b = F.scr[i], c = F.scr[i + 1]; const double den = (b.y() - c.y()) * (a.x() - c.x()) + (c.x() - b.x()) * (a.y() - c.y()); if (std::abs(den) < 1e-9) continue;
+          const double w0 = ((b.y() - c.y()) * (p->x() - c.x()) + (c.x() - b.x()) * (p->y() - c.y())) / den, w1 = ((c.y() - a.y()) * (p->x() - c.x()) + (a.x() - c.x()) * (p->y() - c.y())) / den, w2 = 1 - w0 - w1; if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+          const double z = F.z[0] * w0 + F.z[i] * w1 + F.z[i + 1] * w2; const QPointF u = F.uv.size() == F.scr.size() ? F.uv[0] * w0 + F.uv[i] * w1 + F.uv[i + 1] * w2 : QPointF(-1, -1);
+          under << QString("f%1 z%2 uv%3,%4 seen%5 %6 thr%7").arg(F.face).arg(z, 0, 'f', 4).arg(u.x(), 0, 'f', 3).arg(u.y(), 0, 'f', 3).arg(V.seen(int(fi), *p, float(z))).arg(F.front ? "front" : "back").arg(V.through(int(fi), *p, float(z))); break; } }
+      if (px >= 0 && py >= 0 && px < V.W && py < V.H) { const size_t ii = size_t(py) * V.W + px; under << QString("[pixel: side %1 exit %2 next %3]").arg(int(V.side[ii])).arg(V.exitZ[ii], 0, 'f', 3).arg(V.nextZ[ii], 0, 'f', 3); }
+      log << QString("pvface %1 (view %6x%7): mesh %2 face %3 · depth-id %4 · %5").arg(w[1]).arg(h.mesh).arg(h.face).arg(pid).arg(o.isEmpty() ? "not paintable" : o.join(" | ")).arg(V.W).arg(V.H) + lv + " · under: " + under.join("; "); continue; }
+    if (w.size() == 4 && w[0] == "toonmapsave") { QString r = "no map"; const auto m = scene_.toonView.maps.find(w[1]);   // toonmapsave <set> <slot name> <png> — a SmartTexture as it went to the shader (checks)
+      if (m != scene_.toonView.maps.end()) for (int k = 0; k < toon::SlotCount; k++) if (toon::slotName(k) == w[2] && !m->second[size_t(k)].first.isNull()) r = m->second[size_t(k)].first.save(w[3]) ? "saved" : "save failed";
+      log << "toonmapsave " + w[1] + " " + w[2] + ": " + r; continue; }
+    if (w.size() == 1 && w[0] == "meshboxes") { QStringList o; for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh || !it.poly) continue; const Box3 b = it.poly->bounds(); const PolyMesh* B = it.base ? it.base.get() : it.poly.get();   // (checks: each mesh's box and UV sets)
+        o << QString("%1 %2 c(%3 %4 %5) s(%6 %7 %8) sets[%9] head %10").arg(id).arg(it.name).arg(b.center().x, 0, 'f', 1).arg(b.center().y, 0, 'f', 1).arg(b.center().z, 0, 'f', 1).arg(b.size().x, 0, 'f', 1).arg(b.size().y, 0, 'f', 1).arg(b.size().z, 0, 'f', 1).arg(B ? QStringList(B->uvSetNames.begin(), B->uvSetNames.end()).join(",") : QString()).arg(it.headTag); }
+      log << "meshboxes: " + o.join(" | "); continue; }
+    if (w.size() == 2 && w[0] == "composebench" && paint_) { bool ok = false; const paint::Channel c = paint::channelFromKey(w[1], &ok); QElapsedTimer t; t.start(); const QImage im = paint_->doc.compose(c); const qint64 a = t.elapsed();   // (checks: one map composed whole)
+      t.restart(); const QImage r = paintLeft_ ? paintLeft_->canvas()->mapPicture() : QImage(); log << QString("composebench %1: compose %2 ms, canvas picture %3 ms").arg(w[1]).arg(a).arg(t.elapsed()); continue; }
+    if (w.size() >= 3 && w[0] == "hshape" && w[1] == "panel") { paintPop(shapePop_, panelsBtn_, [this] { return makeHairShapePanel(); }, tr("Highlight shape")); QApplication::processEvents();
+      if (shapePop_) { shapePop_->grab().save(w[2]); log << QString("hshape panel: %1x%2").arg(shapePop_->width()).arg(shapePop_->height()); shapePop_->hide(); } continue; }
+    if (w.size() == 3 && w[0] == "tstop") { const bool on = w[2] == "1"; auto& S = viewport_->tset;   // tstop seam|tri|ngon|crease|sel 0|1 — the Topology room's loop stops (checks)
+      if (w[1] == "seam") S.loopStopSeam = on; else if (w[1] == "tri") S.loopStopTri = on; else if (w[1] == "ngon") S.loopStopNgon = on; else if (w[1] == "crease") S.loopStopCrease = on; else if (w[1] == "sel") S.loopStopSel = on;
+      log << "tstop " + w[1] + " " + w[2]; continue; }
+    if (w.size() == 3 && w[0] == "pvwalk") {   // pvwalk x,y kind — how many polygons a selection kind takes under a viewport point (fill / lock / part)
+      viewport_->beforeFrame(); const auto pp = pointOf(w[1]); const auto h = pp ? viewport_->pvFaceAt(*pp) : Viewport::PvFace{};   // (01.12: any point spec — iv<mesh>_<vertex> too)
+      if (h.mesh < 0) { log << "pvwalk: nothing there"; continue; } QElapsedTimer t; t.start(); const auto fs = viewport_->pvWalkAt({}, h.mesh, h.face, w[2]);
+      const Item* wi = scene_.item(h.mesh); log << QString("pvwalk %1 %2: %6 face %3 -> %4 polygons, %5 ms").arg(w[1], w[2]).arg(h.face).arg(fs.size()).arg(t.elapsed()).arg(wi ? wi->name : QString()); continue; }
+    if (w.size() >= 3 && w[0] == "flows" && w[1] == "at") {   // flows at x,y — the flow under a viewport point: its curve's ends, the polygon's along / across
+      const QStringList xy = w[2].split(QChar(0x2c)); viewport_->beforeFrame(); const auto h = viewport_->pvFaceAt(QPointF(xy[0].toDouble(), xy[1].toDouble())); QString r = "nothing";
+      if (const Item* it = scene_.item(h.mesh); it && it->poly) { const flow::FlowSet fs = flow::readFlows(*it); const PolyMesh* B = it->base ? it->base.get() : it->poly.get();
+        const std::vector<int> map = it->base ? pvPolyToBaseOf(*it) : std::vector<int>(); const int b = map.empty() ? h.face : (size_t(h.face) < map.size() ? map[size_t(h.face)] : -1);
+        const flow::Field F = flow::solve(*B, fs, 0); const int fl = b >= 0 && size_t(b) < F.faceFlow.size() ? F.faceFlow[size_t(b)] : -1;
+        r = QString("%1 face %2 (base %3) flow %4").arg(it->name).arg(h.face).arg(b).arg(fl);
+        if (fl >= 0) { const auto& f = fs.flows[size_t(fl)]; const auto& c = f.curves.front().pts; double len = 0; for (size_t i = 1; i < c.size(); i++) len += c[i].distanceTo(c[i - 1]);
+          r += QString(" '%1' faces %2 auto %3 phase %4 · curve %5 pts len %6 from (%7) to (%8) · head %9").arg(f.name).arg(f.faces.size()).arg(f.autoMade).arg(f.phase).arg(c.size()).arg(len, 0, 'f', 1)
+                 .arg(QString("%1 %2 %3").arg(c.front().x, 0, 'f', 1).arg(c.front().y, 0, 'f', 1).arg(c.front().z, 0, 'f', 1)).arg(QString("%1 %2 %3").arg(c.back().x, 0, 'f', 1).arg(c.back().y, 0, 'f', 1).arg(c.back().z, 0, 'f', 1));
+          const Vec3 hd = flowRootHint(); r = r.arg(QString("%1 %2 %3").arg(hd.x, 0, 'f', 1).arg(hd.y, 0, 'f', 1).arg(hd.z, 0, 'f', 1));
+          QStringList al; for (int k = B->faceStart[size_t(b)]; k < B->faceStart[size_t(b) + 1]; k++) al << QString("%1/%2").arg(F.along[size_t(k)], 0, 'f', 3).arg(F.uv[size_t(k)][0], 0, 'f', 2); r += " · along/across " + al.join(" "); } }
+      log << "flows at " + w[2] + ": " + r; continue; }
+    if (w.size() >= 2 && w[0] == "flows" && w[1] == "wear") { const int n = flowWearAll(); QStringList on; const auto& L = scene_.toonView.lib;
+      for (const auto& I : L.insts) if (!toon::str(I.over, "mapFlowUV").isEmpty()) on << I.name; for (const auto& M : L.mats) if (!toon::str(M.params, "mapFlowUV").isEmpty()) on << M.name;
+      log << QString("flows wear: %1 newly · worn by %2").arg(n).arg(on.join(", ")); continue; }
+    if (w.size() >= 2 && w[0] == "hshape") { if (w[1] == "off") { log << QString("hshape off: %1").arg(hairShapeWear(QString())); continue; }
+      const QString f = QDir::tempPath() + "/hh_shape_test.png"; HairShapeCanvas::preset(w[1].toInt()).save(f); scene_.toonView.files.erase(f);
+      log << QString("hshape %1: %2 materials").arg(w[1]).arg(hairShapeWear(f)); continue; }
+    if (w.size() >= 2 && w[0] == "flows") { QString r;   // (checks: flows auto <mesh name> | info <set>)
+      if (w[1] == "auto" && w.size() > 2) { const QString nm = w.mid(2).join(' '); for (auto& [id, it] : scene_.items) if (it.type == ItemType::IMesh && it.poly && it.name == nm) {
+          const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); QElapsedTimer t; t.start(); const flow::FlowSet fs = flow::autoFlows(*B, flowRootHint()); flow::writeFlows(it, fs); flowsChanged();
+          r = QString("%1 flows on %2 · %3 ms").arg(fs.flows.size()).arg(nm).arg(t.elapsed()); break; } }
+      else if (w[1] == "draw" && w.size() > 2 && paintLeft_ && paintLeft_->tools()) { PaintTools* t = paintLeft_->tools(); t->flowDraw = w[2] == "1"; t->onFlowCurve = [this](const std::vector<Vec3>& p, const std::vector<QPointF>& sc) { flowFromCurve(p, sc); }; r = t->flowDraw ? "on" : "off"; }
+      else if (w[1] == "list" && w.size() > 2) { const QString nm = w.mid(2).join(' '); for (auto& [id, it] : scene_.items) if (it.type == ItemType::IMesh && it.name == nm) { const flow::FlowSet fs = flow::readFlows(it); QStringList l;
+          for (const auto& f : fs.flows) l << QString("%1%2:%3").arg(f.autoMade ? "" : "*").arg(f.name).arg(f.faces.size()); r = QString("%1 flows · last toast: %3 · %2").arg(fs.flows.size()).arg(l.join(", "), ui::lastToast()); } }
+      else if (w[1] == "info" && w.size() > 2) { const QString set = w[2]; QElapsedTimer t; t.start(); const auto p = viewport_->uvSetProps(set); const QImage im = flowCoordsBake(set, QSize(p.w, p.h));
+        qint64 cov = 0; if (!im.isNull()) for (int y = 0; y < im.height(); y += 4) { const quint16* q = reinterpret_cast<const quint16*>(im.constScanLine(y)); for (int x = 0; x < im.width(); x += 4) cov += q[x * 4 + 2] || q[x * 4 + 3]; }
+        const auto m = scene_.toonView.maps.find(set); const bool worn = m != scene_.toonView.maps.end() && !m->second[size_t(toon::SFlowUV)].first.isNull();
+        int outside = 0, faces = 0; for (int id : flowMeshesOf(set)) { const Item* it = scene_.item(id); const PolyMesh* B = it->base ? it->base.get() : it->poly.get(); int si = -1; for (size_t k = 0; k < B->uvSetNames.size(); k++) if (B->uvSetNames[k] == set) si = int(k);
+          if (si < 0) continue; for (int f = 0; f < B->faceCount(); f++) { if (size_t(f) >= B->faceSets.size() || !(B->faceSets[size_t(f)] >> si & 1u)) continue; faces++; bool o = false;
+            for (int k = B->faceStart[size_t(f)]; k < B->faceStart[size_t(f) + 1]; k++) { const auto uv = (size_t(f) < B->faceLive.size() && B->faceLive[size_t(f)] == si) ? B->cornerUV[size_t(k)] : B->setUV[size_t(si)][size_t(k)]; o |= uv[0] < 0 || uv[0] > 1 || uv[1] < 0 || uv[1] > 1; } outside += o; } }
+        r = QString("set %1: bake %2 ms, covered/16 %3, SmartTexture %4, faces %5 outside the tile %6").arg(set).arg(t.elapsed()).arg(cov).arg(worn).arg(faces).arg(outside); if (!im.isNull()) im.save(QDir::temp().filePath("hh_flowcoords.png")); }
+      log << "flows " + w.mid(1).join(' ') + ": " + r; continue; }
+    if (w.size() == 1 && (w[0] == "toontrace" || w[0] == "toontracedump")) { static QStringList all; if (w[0] == "toontrace") { all.clear(); toonTrace = &all; } else { toonTrace = nullptr; log << "toontrace: " + all.join("; "); } continue; }   // (checks: what the brush's pauses composed)
     if (w.size() >= 2 && w[0] == "wait") { QElapsedTimer t; t.start(); while (t.elapsed() < w[1].toInt()) QApplication::processEvents(QEventLoop::AllEvents, 50); continue; }
     if (w.size() >= 3 && w[0] == "texwin") {          // texwin <item> <png> — the texture window opened and grabbed
       { auto id = w[1].split(QChar(0x3a)); openTexWindow(this, viewport_, &scene_, id[0].toInt(), id.size() > 1 ? id[1].toInt() : -2); } QApplication::processEvents();   // (<item>:<mat> — on one UV Mat)
@@ -2438,6 +3624,13 @@ QString MainWindow::runEvents(const QString& script) {
       QJsonValue v = QJsonDocument::fromJson("[" + js + "]").array().at(0);
       viewport_->runEdit([id, key, v](Scene& s, Selection&, const CurveCache&) { if (Item* it = s.item(id)) it->raw.insert(key, v); return QString(); }, false);
       viewport_->beforeFrame(); log << "rawset " + w[1] + " " + key; continue; }
+    if (w.size() >= 3 && w[0] == "coatuv") {   // (checks) coatuv import <path> new|replace · coatuv export <base> <out> — 3D-Coat's .uv (paths without spaces)
+      QString r;
+      if (w[1] == "preview") { for (const auto& x : viewport_->uvCoatPreview(w[2])) r += QString("\n  %1: %2 polygons, %3 changed (max %5), %4 missing").arg(x.name).arg(x.faces).arg(x.changed).arg(x.missing).arg(x.maxShift, 0, 'g', 3); }
+      else if (w[1] == "import" && w.size() >= 4) { std::set<int> only; if (w.size() >= 5 && w[4] == "changed") for (const auto& x : viewport_->uvCoatPreview(w[2])) if (x.changed && !x.missing) only.insert(x.mesh);
+        r = viewport_->uvCoatImport(w[2], w[3] == "new", only); }
+      else if (w[1] == "export" && w.size() >= 4) r = viewport_->uvCoatExport(w[2], w[3]); else r = "?";
+      viewport_->beforeFrame(); log << "coatuv " + w[1] + ": " + r; continue; }
     if (w.size() == 1 && w[0] == "imeshdump") {
       auto imeshList = [](const Scene& s) { std::vector<const Item*> v; for (auto& [id, it] : s.items) if (it.type == ItemType::IMesh) v.push_back(&it); std::sort(v.begin(), v.end(), [](auto* a, auto* b) { return a->order < b->order; }); return v; };
       for (const Item* m : imeshList(scene_)) { const PolyMesh* B = m->base ? m->base.get() : m->poly.get(); if (!B) { log << QString("imesh %1 %2: no mesh").arg(m->id).arg(m->name); continue; }
@@ -2468,6 +3661,7 @@ QString MainWindow::runEvents(const QString& script) {
                     .arg(f(sh->F[30].p), f(sh->F[30].A)).arg(sh->F[30].w, 0, 'f', 4).arg(f(sh->F[60].A)).arg(sh->F[60].w, 0, 'f', 4);
       if (sh->extruded) s += QString(" xr %1 %2 %3 %4").arg(sh->rings.size()).arg(f(sh->rings[20][2]), f(sh->rings[20][3]), f(sh->rings[60][2]));
       log << s; continue; }
+    if (w.size() >= 2 && w[0] == "hguide") { log << "hguide: " + viewport_->hgTest(w.mid(1)); viewport_->beforeFrame(); continue; }   // (the Hair Guide tool: new / mode / stroke / drag / convert / info)
     if (w.size() == 2 && w[0] == "ribconv") { viewport_->ribConvert(w[1].toInt()); viewport_->beforeFrame(); log << "ribconv " + w[1]; continue; }
     if (w.size() == 2 && w[0] == "m2c") { viewport_->meshToCurves(w[1].toInt()); viewport_->beforeFrame();
       int nc = 0, nw = 0; std::vector<int> sl = viewport_->selection().items; const Item* g = sl.empty() ? nullptr : scene_.item(sl.back());
@@ -2500,6 +3694,10 @@ QString MainWindow::runEvents(const QString& script) {
       log << QString("symerr %1 at anchor %2 (of %3)").arg(worst, 0, 'f', 3).arg(wa).arg(scene_.anchors.size()); continue; }
     if (w.size() == 1 && w[0] == "toast") { log << "toast: " + ui::lastToast(); continue; }
     if (w.size() == 1 && w[0] == "asmooth") { QStringList o; for (int a : viewport_->selection().anchors) if (const Anchor* A = scene_.anchor(a)) o << QString("%1:%2").arg(a).arg(A->smooth, 0, 'f', 3); log << "asmooth " + o.join(' ') + QString(" keyB %1").arg(viewport_->keyB); continue; }
+    if (w.size() >= 3 && w[0] == "exportmaps" && paint_) { exportPaintMaps(paint_, this, w[1], w[2], w.mid(3).join(' ')); log << "exportmaps: " + ui::lastToast(); continue; }   // exportmaps <dir> <png> [fmt size presets]   // exportmaps <dir> <png>: the export window saved, then exported (checks)
+    if (w.size() == 1 && (w[0] == "profon" || w[0] == "profdump")) { static std::map<QString, std::pair<int, qint64>> acc;   // (checks: the timed parts of the code — counts and sums from profon to profdump)
+      if (w[0] == "profon") { acc.clear(); profHook() = [](const char* what, qint64 ms) { auto& a = acc[QString::fromLatin1(what)]; a.first++; a.second += ms; }; log << "profon"; continue; }
+      QStringList o; for (const auto& [k, v] : acc) if (k != "frame" && k != "gpuWait") o << QString("%1 %2× %3 ms").arg(k).arg(v.first).arg(v.second); profHook() = nullptr; log << "profdump: " + o.join("; "); continue; }
     if (w.size() == 1 && w[0] == "clock") { log << QString("clock %1 ms").arg(clock_.elapsed()); continue; }
     if (w.size() >= 1 && w[0] == "crowncreate") { viewport_->crownSym = !(w.size() > 1 && w[1] == "nosym"); viewport_->crownBangs = w.size() > 2 && w[2] == "bangs"; const int n0 = scene_.nextId; viewport_->createCrownAt(std::nullopt); viewport_->beforeFrame();
       // (the collision's middle across, and the new crown's anchors' middle across: a symmetric crown — the same)
@@ -2590,6 +3788,13 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() == 5 && w[0] == "penfill") { log << "penfill: " + viewport_->testPenFill(Vec3(w[1].toDouble(), w[2].toDouble(), 0), Vec3(w[3].toDouble(), w[4].toDouble(), 0)); continue; }   // penfill <anchor x y on screen (−1 −1: none)> <pointer x y>
     if (w.size() == 3 && w[0] == "lastv") { log << "lastv: " + viewport_->testNearVerts(w[1].toInt(), -w[2].toDouble()); continue; }   // lastv <mesh> <k>: its last k vertices on screen
     if (w.size() == 4 && w[0] == "movesel") { log << "movesel: " + viewport_->testMoveSel(Vec3(w[1].toDouble(), w[2].toDouble(), w[3].toDouble())); continue; }   // movesel <dx dy dz>: the whole mesh dragged with Snap — vertices stuck together
+    if (w.size() == 2 && w[0] == "snapat") { auto pt = pointOf(w[1]); QString r = "no point";   // snapat <point>: what the element snap takes there
+      if (pt) { auto h = viewport_->elemSnap(*pt, -1, {}, Vec3()); r = h ? QString("%1,%2 → %3,%4,%5").arg(pt->x()).arg(pt->y()).arg(h->x, 0, 'f', 4).arg(h->y, 0, 'f', 4).arg(h->z, 0, 'f', 4) : QString("%1,%2 → nothing").arg(pt->x()).arg(pt->y()); }
+      log << "snapat " + r; continue; }
+    if (w.size() == 3 && w[0] == "ivpos") { const Item* it = scene_.item(w[1].toInt()); const int v = w[2].toInt();   // ivpos <mesh> <vertex>: where it is (as shown), the gizmo's centre
+      const Vec3 g = viewport_->gizmoPivotWorld(); QString r = QString("gizmo %1,%2,%3").arg(g.x, 0, 'f', 4).arg(g.y, 0, 'f', 4).arg(g.z, 0, 'f', 4);
+      if (it && it->poly && v >= 0 && v < int(it->poly->pos.size())) { const Vec3 q = it->poly->pos[size_t(v)]; r += QString(" · v%1 of %2 at %3,%4,%5").arg(v).arg(w[1]).arg(q.x, 0, 'f', 4).arg(q.y, 0, 'f', 4).arg(q.z, 0, 'f', 4); }
+      log << "ivpos " + r; continue; }
     if (w.size() == 2 && w[0] == "esnap") { viewport_->tset.esnap = w[1] != "off"; if (w[1] != "off") viewport_->tset.esnapMode = w[1]; log << "esnap " + w[1]; continue; }   // esnap vert|edge|face|grid|off
 #ifdef HM_DEVTOOLS
 #ifdef HM_DEVTOOLS
@@ -2616,8 +3821,10 @@ QString MainWindow::runEvents(const QString& script) {
       else if (o == "left" && w.size() > 2) { paintLeft_->refresh(); QApplication::processEvents(); r = QString("saved %1").arg(paintLeft_->grab().save(w[2])); }
       log << "mgr " + w.mid(1).join(' ') + (r.isEmpty() ? QString() : ": " + r) + " · " + pp->status() + QString(" · sel %1").arg(viewport_->pvSelCount()); continue; }
     if (w.size() >= 2 && w[0] == "pv" && paint_ && (w[1] == "addadj" || w[1] == "tones" || w[1] == "layerlist" || w[1] == "layersfrom" || w[1] == "addfx" || w[1] == "addshadow" || w[1] == "split" || w[1] == "fxset" || w[1] == "rectpaint")) { QString r; const QString o = w[1];   // (checks: Curves, layers from a file)
-      if (o == "rectpaint" && w.size() > 6) { paint_->ensureDoc(); paint_->doc.ensurePixels(paint_->layer); if (paint::Layer* l = paint_->active(); l && !l->image.isNull()) {   // (checks: pv rectpaint u0 v0 u1 v1 #colour — a filled rectangle of the texture on the active layer)
-        QPainter g(&l->image); g.fillRect(QRectF(QPointF(w[2].toDouble() * l->image.width(), w[3].toDouble() * l->image.height()), QPointF(w[4].toDouble() * l->image.width(), w[5].toDouble() * l->image.height())), QColor(w[6])); g.end(); emit paint_->pixelsChanged({}); r = "ok"; } }
+      if (o == "rectpaint" && w.size() > 6) { paint_->ensureDoc(); paint_->doc.ensurePixels(paint_->layer); if (paint::Layer* l = paint_->active(); l && !l->image.isNull()) {   // (checks: pv rectpaint u0 v0 u1 v1 #colour — a filled rectangle of the texture on the active layer, in the map shown)
+        QImage* tgt = paint_->modeChannel() != l->channel ? paint_->doc.ensureMap(l->id, paint_->modeChannel()) : &l->image; if (!tgt) tgt = &l->image;
+        const QRectF rf(QPointF(w[2].toDouble() * tgt->width(), w[3].toDouble() * tgt->height()), QPointF(w[4].toDouble() * tgt->width(), w[5].toDouble() * tgt->height()));
+        QPainter g(tgt); g.fillRect(rf, QColor(w[6])); g.end(); paint_->edits++; emit paint_->pixelsChanged(rf.toAlignedRect()); r = "ok"; } }   // (where it was painted: the SmartTextures composed there, as after a stroke)
       if (o == "addshadow" && w.size() > 2) { QStringList n = w.mid(2).join(' ').split(',', Qt::SkipEmptyParts);
         if (n == QStringList{"auto"}) { n.clear(); for (const auto& [i, it] : scene_.items) if (it.type == ItemType::IMesh && it.poly && it.name.contains("hair", Qt::CaseInsensitive) && !n.contains(it.name)) n << it.name; }
         paint_->ensureDoc(); const int id = paint_->addShadow(n); r = QString("shadow layer %1").arg(id); }   // (checks: pv addshadow Hair,Hair_2 — object names)
@@ -2629,6 +3836,22 @@ QString MainWindow::runEvents(const QString& script) {
       else if (o == "tones" && w.size() > 3) { if (paint::Layer* l = paint_->active()) { auto& t = l->tones[size_t(std::clamp(w[2].toInt(), 0, 3))]; t.clear(); for (int i = 3; i < w.size(); i++) { const QStringList q = w[i].split(','); if (q.size() == 2) t.push_back(QPointF(q[0].toDouble(), q[1].toDouble())); } emit paint_->pixelsChanged({}); } }   // (checks: pv tones <0 rgb|1 r|2 g|3 b> x,y …)
       else if (o == "layerlist" && w.size() > 2) { QString e; for (const auto& x : paint_->layersInFile(w.mid(2).join(' '), &e)) r += QString("[%1 %2 · %3] ").arg(x.id).arg(x.name, x.kind); if (r.isEmpty()) r = "none: " + e; }
       else if (o == "layersfrom" && w.size() > 3) { std::vector<int> ids; for (const QString& x : w[2].split(',')) ids.push_back(x.toInt()); r = paint_->takeLayersFrom(w.mid(3).join(' '), ids); }   // (checks: pv layersfrom <id,id> <project>)
+      log << "pv " + w.mid(1).join(' ') + ": " + r; continue; }
+    // (pv layereye <name> 0|1 — a layer's eye as its click sets it; the other sets' pictures then made at once and timed)
+    if (w.size() > 3 && w[0] == "pv" && w[1] == "layereye" && paint_) { QString r; int id = -1; for (const paint::Layer& l : paint_->doc.layers()) if (l.name == w[2]) { id = l.id; break; }
+      if (paint::Layer* l = id >= 0 ? paint_->doc.layer(id) : nullptr) { l->visible = w[3] == "1"; emit paint_->layersChanged(); othersPassMax_ = 0; QElapsedTimer t; t.start(); paintOthersRefresh(); const qint64 first = t.elapsed();
+        // (the passes after it — one set each — run as the events come: the longest gap between two event rounds is what the hand feels)
+        qint64 worst = first, last = t.elapsed(); while (othersMore_) { QApplication::processEvents(); const qint64 now = t.elapsed(); worst = std::max(worst, now - last); last = now; }
+        QStringList px; for (const auto& [k, o] : l->other) if (!o.image.isNull()) px << k;
+        r = QString("%1 kind %2 visible %3 only %4 pixels in [%5]+active %6 · first pass %7 ms, all %8 ms, longest pass %9 ms, pictures %10").arg(l->name).arg(int(l->kind)).arg(l->visible)
+              .arg(l->onlySets.join("+")).arg(px.join(",")).arg(!l->image.isNull()).arg(first).arg(t.elapsed()).arg(othersPassMax_).arg(scene_.paintView.others.size()); (void)worst; } else r = "no layer " + w[2];
+      log << "pv " + w.mid(1).join(' ') + ": " + r; continue; }
+    if (w.size() >= 2 && w[0] == "pv" && paint_ && (w[1] == "copysame" || w[1] == "bakelight" || w[1] == "lockby" || w[1] == "pieceat")) { QString r; const QString o = w[1];   // (checks of Staf 25.11: Copy to all the same, Bake light, Stay in)
+      if (o == "copysame" && w.size() > 2) { int n = 0; const auto pt = pointOf(w[2]); r = paintCopyToSame(paint_, viewport_, pt.value_or(QPointF(-1, -1)), &n) + QString(" · pieces %1").arg(viewport_->paintPieces(paint_->doc.activeSet()).size()); }   // (pv copysame x,y — Copy to all the same from the piece there)
+      else if (o == "bakelight") { paint::LightBake q; q.az = w.value(2, "30").toDouble(); q.el = w.value(3, "50").toDouble(); q.shade = w.value(4, "0.55").toFloat(); q.soft = w.value(5, "0.25").toFloat(); q.spec = w.value(6, "0.5").toFloat(); q.rough = w.value(7, "0.35").toFloat(); q.metal = w.value(8, "0.5").toFloat();
+        QString why; const int lid = paintBakeLight(paint_, viewport_, q, w.value(9) == "1", &why); r = QString("layer %1 %2").arg(lid).arg(why); }   // (pv bakelight az el shade soft spec rough metal cast)
+      else if (o == "lockby" && w.size() > 2) { paint_->lockBy = w[2]; paint_->islandLock = true; r = QString("stay in %1").arg(paint_->lockBy); }   // (pv lockby piece|island|object — Stay in on)
+      else if (o == "pieceat" && w.size() > 2) { const auto pt = pointOf(w[2]); r = QString("piece %1 of %2").arg(viewport_->paintPieceAt(pt.value_or(QPointF(-1, -1)), paint_->doc.activeSet())).arg(viewport_->paintPieces(paint_->doc.activeSet()).size()); }
       log << "pv " + w.mid(1).join(' ') + ": " + r; continue; }
     if (w.size() >= 2 && w[0] == "pv") { QString r; const QString o = w[1]; const bool on = w.size() > 3 ? w.last() == "1" : true; const int id = w.size() > 2 ? w[2].toInt() : -1;
       if (o == "key" && w.size() > 2) r = viewport_->pvKey(w[2]);
@@ -2740,7 +3963,8 @@ QString MainWindow::runEvents(const QString& script) {
       else if (o == "meanin" && w.size() > 2) { const QStringList q = w[2].split(QChar(0x2c)); const paint::Layer* l = paint_->active(); double R = 0, G = 0, B = 0; qint64 n = 0;   // (pv meanin u0,v0,u1,v1 — the active layer's mean colour there)
         if (l && !l->image.isNull() && q.size() == 4) { const int W = l->image.width(), H = l->image.height(); for (int y = int(q[1].toDouble() * H); y < int(q[3].toDouble() * H); y += 3) for (int x = int(q[0].toDouble() * W); x < int(q[2].toDouble() * W); x += 3) { const QRgb c = l->image.pixel(std::clamp(x, 0, W - 1), std::clamp(y, 0, H - 1)); if (qAlpha(c) > 128) { R += qRed(c); G += qGreen(c); B += qBlue(c); n++; } } }
         r = n ? QString("mean %1,%2,%3 of %4").arg(int(R / n)).arg(int(G / n)).arg(int(B / n)).arg(n) : QString("nothing"); }
-      else if (o == "stampmode" && w.size() > 2) { paint_->stampMode = w[2].toInt(); if (w.size() > 3) paint_->stampAll = w[3] == "1"; paintLeft_->syncTools(); r = QString("mode %1 all %2").arg(paint_->stampMode).arg(paint_->stampAll); }
+      if (o == "stampmode" && w.size() > 2)   // (the chain cut in two: one of 120 else-ifs is past the compiler's limit of nested blocks)
+      { paint_->stampMode = w[2].toInt(); if (w.size() > 3) paint_->stampAll = w[3] == "1"; paintLeft_->syncTools(); r = QString("mode %1 all %2").arg(paint_->stampMode).arg(paint_->stampAll); }
       else if (o == "mirrorbox") { const paint::Layer* l = paint_->active(); PaintCanvas* cv = paintLeft_->canvas(); QRectF bx; int n = 0, m = 0;
         if (l && !l->image.isNull() && cv->mirrorOf) for (int y = 0; y < l->image.height(); y += 6) for (int x = 0; x < l->image.width(); x += 6) if (qAlpha(l->image.pixel(x, y)) > 64) { n++;
           if (const auto q = cv->mirrorOf(QPointF(x + 0.5, y + 0.5))) { m++; const QPointF u(q->x() / l->image.width(), q->y() / l->image.height()); bx = bx.isNull() ? QRectF(u, QSizeF(1e-6, 1e-6)) : bx.united(QRectF(u, QSizeF(1e-6, 1e-6))); } }
@@ -2779,6 +4003,45 @@ QString MainWindow::runEvents(const QString& script) {
         if (w.size() > 4 && w[3] == "to") { const QStringList b2 = w[4].split(QChar(0x2c)); pb = QPointF(b2[0].toDouble(), b2[1].toDouble()); }
         paintLeft_->setTool("fill"); paintLeft_->tools()->spheresAt(pa, pb, w.size() > 3 && w[3] == "ctrl"); const paint::Layer* l = paint_->active(); r = QString("%1 spheres, picked %2 · %3").arg(l ? int(l->spheres.size()) : -1).arg(paint_->sphereSel).arg(ui::lastToast()); }
       else if (o == "spherer" && w.size() > 3) { paint::Layer* l = paint_->active(); if (l && paint_->sphereSel >= 0 && paint_->sphereSel < int(l->spheres.size())) { auto& sp = l->spheres[size_t(paint_->sphereSel)]; sp.r = float(w[2].toDouble() * viewport_->pvSceneSize()); sp.hard = w[3].toFloat(); if (w.size() > 4) sp.link = w[4].toInt(); emit paint_->pixelsChanged({}); r = "set"; } }
+      // (03.12) pv livestrands [key=value …] — a strands layer over the UV set shown (its settings by name; "seed=3 count=20") · pv strandp key=value …
+      else if ((o == "matchpic" || o == "matchset") && w.size() > 2) {   // (checks: Hair colours from a picture / another UV set — pv matchpic <file> [hi 0..1 | off])
+        paint_->ensureDoc(); const QImage pic = o == "matchpic" ? QImage(w[2]) : paint_->doc.composeSet(w[2], paint::Channel::Color);
+        const bool keep = !(w.size() > 3 && w[3] == "off"); const float at = w.size() > 3 && keep ? w[3].toFloat() : -1.f;
+        QElapsedTimer tm; tm.start(); const int id = paintHairColours(paint_, pic, keep, at, "Colours"); if (id >= 0) { paint_->layer = id; emit paint_->pixelsChanged({}); emit paint_->layersChanged(); }
+        QString st; if (const paint::Layer* l = paint_->doc.layer(id)) for (const auto& [t, c] : l->grad) st += QString(" %1:%2").arg(double(t), 0, 'f', 2).arg(c.name());
+        r = QString("layer %1 in %2 ms, stops%3").arg(id).arg(tm.elapsed()).arg(st); }
+      else if (o == "livering" || o == "ringp") { paint_->ensureDoc(); paint::Layer* f = nullptr;   // (checks: pv livering k=v… — a ring layer on the map shown; pv ringp k=v… / piece=a0,a1,top,foot — the active one's settings)
+        if (o == "livering") { const int id = paint_->doc.addFill(paint_->modeChannel(), QColor(255, 255, 255), paint_->doc.freeName("Ring"), paint_->layer); f = paint_->doc.layer(id);
+          if (f) { f->gradLive = true; f->liveKind = "ring"; f->ringP = paint::Layer::ringDefaults(); if (!paint_->doc.activeSet().isEmpty()) f->onlySets = QStringList{paint_->doc.activeSet()}; paint_->layer = id; } }
+        else f = paint_->active();
+        if (f) { QJsonObject P = f->ringP.isEmpty() ? paint::Layer::ringDefaults() : f->ringP;
+          for (int i = 2; i < w.size(); i++) { const int e = w[i].indexOf(QChar(0x3d)); if (e < 1) continue; const QString k = w[i].left(e), v = w[i].mid(e + 1);
+            if (k == "fill") { f->fill = QColor(v); continue; }
+            if (k == "piece") { QJsonArray a = P.value("pieces").toArray(); QJsonArray pc; for (const QString& x : v.split(QChar(0x2c))) pc.append(x.toDouble()); a.append(pc); P["pieces"] = a; continue; }
+            bool num = false; const double d = v.toDouble(&num); P[k] = v == "true" || v == "false" ? QJsonValue(v == "true") : num ? QJsonValue(d) : QJsonValue(v); }
+          f->ringP = P; QElapsedTimer ct; ct.start(); (void)paint_->doc.compose(paint_->modeChannel()); r = QString("ring composed in %1 ms").arg(ct.elapsed());
+          double C[3], U[3], R[3], F[3]; if (paint_->doc.headFrameOf && paint_->doc.headFrameOf(C, U, R, F)) r += QString(" · head %1 %2 %3 up %4 %5 %6 fwd %7 %8 %9 (locator %10)").arg(C[0]).arg(C[1]).arg(C[2]).arg(U[0]).arg(U[1]).arg(U[2]).arg(F[0]).arg(F[1]).arg(F[2]).arg(scene_.toonView.lib.head.on);
+          const auto& G = viewport_->pvBakeGeom(paint_->doc.activeSet(), paint_->doc.width(), paint_->doc.height()); double ymin = 1e9, ymax = -1e9, el0 = 1e9, el1 = -1e9; size_t n = 0;
+          for (size_t q = 0; q + 2 < G.p.size(); q += 3) if (G.n[q] != 0 || G.n[q + 1] != 0 || G.n[q + 2] != 0) { n++; ymin = std::min(ymin, double(G.p[q + 1])); ymax = std::max(ymax, double(G.p[q + 1]));
+            const double dx = G.p[q] - C[0], dy = G.p[q + 1] - C[1], dz = G.p[q + 2] - C[2]; const double el = std::atan2(dx * U[0] + dy * U[1] + dz * U[2], std::hypot(dx * R[0] + dy * R[1] + dz * R[2], dx * F[0] + dy * F[1] + dz * F[2])) * 57.2958; el0 = std::min(el0, el); el1 = std::max(el1, el); }
+          r += QString(" · texels %1, hair y %2…%3, elevation %4…%5").arg(n).arg(ymin).arg(ymax).arg(el0).arg(el1); }
+        emit paint_->layersChanged(); emit paint_->pixelsChanged({}); }
+      else if (o == "ringrect" && w.size() > 2 && paintLeft_ && paintLeft_->tools()) { const QStringList a = w[2].split(QChar(0x2c));   // (pv ringrect x0,y0,x1,y1 — a rectangle dragged over the model, window px)
+        if (a.size() == 4) { paintLeft_->tools()->ringPiece(QPointF(a[0].toDouble(), a[1].toDouble()), QPointF(a[2].toDouble(), a[3].toDouble())); if (const paint::Layer* l = paint_->active()) r = QString::fromUtf8(QJsonDocument(l->ringP.value("pieces").toArray()).toJson(QJsonDocument::Compact)); } }
+      else if (o == "layersshot" && w.size() > 2) { QWidget* d = findChild<QWidget*>("pdLayers"); if (d) { d->resize(std::max(d->width(), 300), d->height()); QApplication::processEvents(); } r = d ? QString("saved %1").arg(d->grab().save(w[2])) : QString("no panel"); }   // (checks: pv layersshot <png> — the Layers panel shot)
+      else if (o == "mappng" && w.size() > 3) { bool ok = false; const paint::Channel c = paint::channelFromKey(w[2], &ok); QElapsedTimer ct; ct.start(); const QImage im = ok ? paint_->doc.compose(c) : QImage();   // (checks: pv mappng <map key> <png> — the set's map composed)
+        r = ok ? QString("saved %1 (%2 ms)").arg(im.save(w[3])).arg(ct.elapsed()) : QString("no map %1").arg(w[2]); }
+      else if (o == "livestrands" || o == "strandp") { paint_->ensureDoc(); paint::Layer* f = nullptr;
+        if (o == "livestrands") { const int id = paint_->doc.addFill(paint_->modeChannel(), paint_->color, paint_->doc.freeName("Strands"), paint_->layer); f = paint_->doc.layer(id);
+          if (f) { f->gradLive = true; f->liveKind = "strands"; f->strandP = paint::Layer::strandDefaults(); const QColor c1(paint_->color.red(), paint_->color.green(), paint_->color.blue()); f->grad = {{0.f, c1.darker(135)}, {0.55f, c1}, {1.f, c1.lighter(125)}};
+            if (!paint_->doc.activeSet().isEmpty()) f->onlySets = QStringList{paint_->doc.activeSet()}; paint_->layer = id; } }
+        else f = paint_->active();
+        if (f) { QJsonObject P = f->strandP.isEmpty() ? paint::Layer::strandDefaults() : f->strandP;
+          for (int i = 2; i < w.size(); i++) { const int e = w[i].indexOf(QChar(0x3d)); if (e < 1) continue; const QString k = w[i].left(e), v = w[i].mid(e + 1); P[k] = v == "true" || v == "false" ? QJsonValue(v == "true") : QJsonValue(v.toDouble()); }
+          f->strandP = P; const QImage F = paint_->doc.flowFieldOf ? paint_->doc.flowFieldOf(paint_->doc.activeSet(), paint_->doc.width(), paint_->doc.height()) : QImage();
+          QElapsedTimer ct; ct.start(); (void)paint_->doc.compose(paint::Channel::Color); const qint64 ms = ct.elapsed();
+          r = QString("strands %1 · field %2 · composed in %3 ms").arg(QString::fromUtf8(QJsonDocument(P).toJson(QJsonDocument::Compact))).arg(F.isNull() ? QString("none") : QString("%1x%2").arg(F.width()).arg(F.height())).arg(ms) + " · " + hm::paint::strandsProfOf(); }
+        emit paint_->layersChanged(); emit paint_->pixelsChanged({}); }
       else if (o == "gstops" && w.size() > 2) { if (paint::Layer* l = paint_->active()) { const QStringList c = w[2].split(QChar(0x2c)); l->grad.clear(); for (int i = 0; i < c.size(); i++) l->grad.push_back({c.size() > 1 ? float(i) / (c.size() - 1) : 0.f, QColor(c[i])}); emit paint_->pixelsChanged({}); } }
       else if (o == "rasterize") { QElapsedTimer t; t.start(); r = QString("%1 in %2 ms").arg(paint_->doc.rasterize(paint_->layer)).arg(t.elapsed()); emit paint_->layersChanged(); emit paint_->pixelsChanged({}); }
       else if (o == "layerinfo") { if (const paint::Layer* l = paint_->active()) r = QString("%1 kind %2 live %3 %4 sets %5 blend %6 op %7 image %8").arg(l->name).arg(int(l->kind)).arg(l->gradLive).arg(l->liveKind).arg(l->onlySets.join("+")).arg(paint::blendName(l->blend)).arg(l->opacity).arg(!l->image.isNull()); }
@@ -2788,7 +4051,7 @@ QString MainWindow::runEvents(const QString& script) {
           const QString during = paint_->active() ? paint::blendName(paint_->active()->blend) : "-"; cb->hidePopup(); QApplication::processEvents(); const QString after = paint_->active() ? paint::blendName(paint_->active()->blend) : "-";
           r = QString("before %1 · hovered %2 · closed %3").arg(was, during, after); } }
       else if (o == "fillat" && w.size() > 3) { const QStringList a = w[2].split(QChar(0x2c)), b = w[3].split(QChar(0x2c)); paintLeft_->setTool("fill");   // (pv fillat x,y x,y [ctrl]: Fill's drag in the viewport's own points)
-        paintLeft_->tools()->fillAt(QPointF(a[0].toDouble(), a[1].toDouble()), QPointF(b[0].toDouble(), b[1].toDouble()), w.size() > 4 && w[4] == "ctrl"); r = ui::lastToast(); }
+        QElapsedTimer ft; ft.start(); paintLeft_->tools()->fillAt(QPointF(a[0].toDouble(), a[1].toDouble()), QPointF(b[0].toDouble(), b[1].toDouble()), w.size() > 4 && w[4] == "ctrl"); const qint64 f1 = ft.elapsed(); QApplication::processEvents(); r = ui::lastToast() + QString(" · fill %1 ms, then %2 ms").arg(f1).arg(ft.elapsed() - f1); }
       else if (o == "gpick" && w.size() > 3) { const QStringList a = w[3].split(QChar(0x2c)); paint_->gradPick = w[2].toInt(); const QPointF pt(a[0].toDouble(), a[1].toDouble());   // (pv gpick 1|2 x,y: Pick then a click)
         viewport_->paintToolInput(0, pt, {}); viewport_->paintToolInput(2, pt, {}); r = ui::lastToast(); }
       else if (o == "gpoints") { if (const paint::Layer* l = paint_->active()) { r = QString("start %1 %2 %3 · end %4 %5 %6").arg(l->g0[0]).arg(l->g0[1]).arg(l->g0[2]).arg(l->g1[0]).arg(l->g1[1]).arg(l->g1[2]);
@@ -2897,6 +4160,9 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() == 1 && w[0] == "nmall") { for (auto& [id, it] : scene_.items) if (it.type == ItemType::IMesh && it.poly) log << "nm " + viewport_->testNonManifold(id); continue; }   // nmall: every mesh's non-manifold count
     if (w.size() == 2 && w[0] == "selt") { viewport_->setSelTool(w[1]); log << "selt " + w[1]; continue; }   // selt <kind>: the Select Cursor's kind
     if (w.size() == 2 && w[0] == "hardspot") { log << "hardspot " + viewport_->testHardSpot(w[1].toInt()); continue; }
+    if (w.size() == 4 && w[0] == "loopcutv") { const Item* it = scene_.item(viewport_->topoMesh()); int e = -1;   // loopcutv <a> <b> <t>: a Loop cut through the edge a–b of the active mesh (t from a)
+      if (it) { auto T = topo::ttopo(it->base ? it->base : it->poly); e = T->edgeOf(w[1].toInt(), w[2].toInt()); if (e >= 0 && T->ea[size_t(e)] != w[1].toInt()) { log << "loopcutv: " + viewport_->testLoop(e, 1 - w[3].toDouble()); continue; } }
+      log << "loopcutv: " + (e < 0 ? QString("no such edge") : viewport_->testLoop(e, w[3].toDouble())); continue; }
     if (w.size() == 3 && w[0] == "loopcut") { log << "loopcut: " + viewport_->testLoop(w[1].toInt(), w[2].toDouble()); continue; }   // loopcut <edge> <t>: a Loop cut through that edge of the active mesh
     if (w.size() == 2 && w[0] == "dblinfo") { log << "dblinfo: " + viewport_->testDoubles(w[1].toInt()); continue; }   // dblinfo <mesh>: its double walls
     if (w.size() == 2 && w[0] == "pxparts") { log << "pxparts: " + viewport_->testProxyParts(w[1].toInt()); continue; }   // pxparts <mesh>: its small parts kept by the mask proxy
@@ -2924,7 +4190,38 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() >= 2 && (w[0] == "fillnear" || w[0] == "fillnear0" || w[0] == "fillnearsel")) { for (const QString& s : w[1].split(QChar(0x2c))) for (int sd : {1, -1}) log << "fillnear " + viewport_->fillTestNear(s.toInt(), sd, w[0] == "fillnear" ? 1 : w[0] == "fillnearsel" ? 2 : 0); continue; }   // (fillnearsel: the selection as it is)
     if (w.size() == 1 && w[0] == "segcurves") { QStringList q; for (auto& [id, it] : scene_.items) if (it.type == ItemType::Curve && it.seg && scene_.isVisible(it)) q << QString::number(id); log << "segcurves " + q.join(QChar(0x2c)); continue; }
     if ((w.size() == 3 || w.size() == 4) && w[0] == "fillat") { const bool ok = viewport_->startFillAt(viewport_->mapToGlobal(QPoint(w[1].toInt(), w[2].toInt()))); log << QString("fillat %1 %2: %3 '%4'").arg(w[1], w[2]).arg(ok).arg(viewport_->fillTitle); if (ui::Pie* pp = ui::Pie::current(); pp && w.value(3) != "keep") pp->close(); continue; }   // (fillat x y [keep]: keep — its pie left open, the outline in the picture)
+    if (w.size() == 1 && w[0] == "gztargets") { QStringList m; for (int id : viewport_->gizmoObjectsForCheck()) m << QString::number(id); log << "gztargets: " + m.join(','); continue; }   // (checks: the objects a move of the selection takes)
     if (w.size() == 2 && w[0] == "select") { std::vector<int> ids; for (const QString& s : w[1].split(',')) ids.push_back(s.toInt()); viewport_->setSelectedItems(ids); log << "select " + w[1]; continue; }
+    if (w.size() == 2 && w[0] == "pvat" && paint_) { const auto pp = pointOf(w[1]); if (!pp) continue;   // (checks: what the brush sees under a viewport point)
+      const auto& V = viewport_->pvView(); const int x = int(pp->x()), y = int(pp->y()); QString r = "none";
+      if (x >= 0 && y >= 0 && x < V.W && y < V.H) { const int wh = V.id[size_t(y) * V.W + x];
+        if (wh >= 0) { const auto& F = V.faces[size_t(wh)]; const Item* it = scene_.item(F.mesh); r = QString("mesh %1 '%2' face %3 mirror %4 set %5").arg(F.mesh).arg(it ? it->name : "?").arg(F.face).arg(F.mirror).arg(F.set >= 0 ? V.sets[size_t(F.set)] : "-"); }
+        else r = QString("id %1").arg(wh); }
+      const auto uv = viewport_->paintUvAt(*pp); log << QString("pvat %1: %2 · uv %3 · under set '%4'").arg(w[1], r, uv ? QString("%1,%2").arg(uv->x(), 0, 'f', 4).arg(uv->y(), 0, 'f', 4) : "-", viewport_->paintSetUnder(*pp)); continue; }
+    if (w.size() == 3 && w[0] == "navpreset") { auto& K = ui::Keymap::get(); ui::NavScheme sc = ui::Keymap::navPreset(w[1]); sc.preset = w[1]; sc.paint = w[2]; K.setNav(sc); ctrlBtnSync(); log << "navpreset " + w[1] + " " + w[2]; continue; }   // (checks: the controls' preset)
+    if (w.size() == 2 && w[0] == "spacehold") { viewport_->keySpace = w[1] == "1"; log << "spacehold " + w[1]; continue; }   // (checks: Space held over the model)
+    if (w.size() >= 2 && w[0] == "layerclick" && paint_) { const QString n = w.mid(1).join(' '); bool done = false;   // (checks: a real click on the layer list's row of that name)
+      for (QListWidget* lw : findChildren<QListWidget*>()) { if (!lw->isVisible()) continue;
+        for (int r = 0; r < lw->count() && !done; r++) { QListWidgetItem* it = lw->item(r); if (it->text() != n) continue; lw->scrollToItem(it); QApplication::processEvents();
+          const QRect rc = lw->visualItemRect(it); const QPointF p(rc.center().x() + 30, rc.center().y());
+          QMouseEvent pr(QEvent::MouseButtonPress, p, lw->viewport()->mapToGlobal(p), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier); QApplication::sendEvent(lw->viewport(), &pr); QApplication::processEvents();
+          QMouseEvent rl(QEvent::MouseButtonRelease, p, lw->viewport()->mapToGlobal(p), Qt::LeftButton, Qt::NoButton, Qt::NoModifier); QApplication::sendEvent(lw->viewport(), &rl);
+          for (int k = 0; k < 10; k++) QApplication::processEvents(); done = true; } if (done) break; }
+      log << QString("layerclick %1: %2 → active %3").arg(n, done ? "clicked" : "no row", paint_->active() ? paint_->active()->name : "-"); continue; }
+    if (w.size() == 1 && w[0] == "brushsize" && paint_) { log << QString("brushsize %1 hardness %2").arg(paint_->brush.size, 0, 'f', 1).arg(paint_->brush.hardness, 0, 'f', 2); continue; }   // (checks)
+    if (w.size() == 1 && w[0] == "campos") { const auto& C = viewport_->camera(); log << QString("campos %1 %2 %3 · pivot dist %4").arg(C.pos.x, 0, 'f', 2).arg(C.pos.y, 0, 'f', 2).arg(C.pos.z, 0, 'f', 2).arg((C.pos - C.pivot).length(), 0, 'f', 2) + QString(" · pivot %1 %2 %3").arg(C.pivot.x, 0, 'f', 2).arg(C.pivot.y, 0, 'f', 2).arg(C.pivot.z, 0, 'f', 2); continue; }
+    if (w.size() <= 2 && w[0] == "toonrefresh") { QStringList dr; for (const auto& [k, rs] : toonDirtyRect_) { qint64 a = 0; for (const QRect& r : rs) a += qint64(r.width()) * r.height(); dr << QString("%1 %2 rects %3 Mpx").arg(k).arg(rs.size()).arg(a / 1e6, 0, 'f', 2); } QStringList dw(toonDirtyWhole_.begin(), toonDirtyWhole_.end());
+      QStringList tr_; toonTrace = &tr_; const bool allSt = toonAllStale_; QElapsedTimer tt; tt.start(); toonMapsRefresh(w.size() > 1 ? w[1] : QString()); toonTrace = nullptr;
+      log << QString("toonrefresh: %1 ms (all stale %2, rects [%3], whole [%4]) %5").arg(tt.elapsed()).arg(allSt).arg(dr.join(", "), dw.join(", "), tr_.join("; ")); continue; }   // (checks: the SmartTextures brought up to date, as the brush's pause does)
+    if (w.size() == 2 && w[0] == "blurbench" && paint_) {   // (checks: a Blur stroke of that many texels across on a 4K picture — 10 steps, the time)
+      QImage img(4096, 4096, QImage::Format_ARGB32); img.fill(QColor(200, 150, 120)); { QPainter g(&img); for (int i = 0; i < 64; i++) g.fillRect(i * 64, 0, 32, 4096, QColor(40, 60, 200)); }
+      paint::Brush b = paint_->brush; b.mode = paint::BrushMode::Blur; b.size = w[1].toFloat(); b.opacity = 1; b.flow = 1;
+      paint::Stroke st(img, b, QColor(Qt::white)); QElapsedTimer t; t.start(); st.begin(QPointF(1500, 2000), 1.f); for (int i = 1; i <= 10; i++) st.move(QPointF(1500 + i * 60, 2000), 1.f);
+      log << QString("blurbench %1: %2 ms").arg(w[1]).arg(t.elapsed()); continue; }
+    if (w.size() >= 2 && w[0] == "playername" && paint_) { const QString n = w.mid(1).join(' '); int id = -1; QString kind;   // (checks: the active layer by its name)
+      for (const paint::Layer& l : paint_->doc.layers()) if (l.name == n) { id = l.id; kind = QString("kind %1 ch %2 lock %3 fx %4 img %5").arg(int(l.kind)).arg(int(l.channel)).arg(l.locked).arg(!l.fx.isEmpty()).arg(!l.image.isNull()); break; }
+      if (id >= 0) { paint_->layer = id; emit paint_->layersChanged(); } log << QString("playername %1: %2 %3").arg(n).arg(id).arg(kind); continue; }
+    if (w.size() == 2 && w[0] == "pickat" && paint_ && paintLeft_) { const auto pp = pointOf(w[1]); if (pp) { paintPickAt(viewport_->mapToGlobal(pp->toPoint())); log << "pickat " + paint_->color.name(); } continue; }   // (checks: V at a viewport point)
     if (w.size() == 2 && w[0] == "tool") { pickTool(w[1]); log << "tool " + viewport_->tool(); continue; }
     if (w.size() == 6 && w[0] == "gpoint") { viewport_->setGroupPoint(w[1].toInt(), Vec3(w[2].toDouble(), w[3].toDouble(), w[4].toDouble()), w[5] == "1"); viewport_->beforeFrame(); log << "gpoint"; continue; }   // gpoint <group> x y z <carry 0|1>
     if (w.size() == 3 && w[0] == "gcolor") { const int g = w[1].toInt(); const QString c = w[2] == "none" ? QString() : w[2]; viewport_->runEdit([g, c](Scene& s, Selection&, const CurveCache&) { if (Item* x = s.item(g)) x->color = c; s.revision++; return QString(); }, false); viewport_->sceneChanged(false); log << "gcolor"; continue; }   // gcolor <group> <#hex|none>
@@ -2960,7 +4257,6 @@ QString MainWindow::runEvents(const QString& script) {
       log << m; continue; }
     if (w.size() == 2 && w[0] == "shapetiles") { shapeTilesShot(viewport_, &scene_, w[1]); log << "shapetiles " + w[1]; continue; }
     if (w.size() == 2 && w[0] == "colladd") { const int id = viewport_->collAdd(w[1]); viewport_->beforeFrame(); log << QString("colladd %1 -> %2").arg(w[1]).arg(id); continue; }
-    if (w.size() == 2 && w[0] == "collfrom") { const int id = viewport_->collCreateFrom(w[1].toInt()); viewport_->beforeFrame(); log << QString("collfrom %1 -> %2").arg(w[1]).arg(id); continue; }
     if (w.size() == 3 && w[0] == "collshape") { viewport_->collSetShape(w[1].toInt(), w[2]); viewport_->beforeFrame(); log << "collshape " + w[1] + " " + w[2]; continue; }
     if (w.size() == 3 && w[0] == "collflag") { const int g = coll::group(scene_); const bool v = w[2] == "1";
       if (g >= 0) viewport_->runEdit([g, k = w[1], v](Scene& s, Selection&, const CurveCache&) { s.item(g)->raw.insert(k == "off" ? "collOff" : "selLock", v); return QString(); }, false);
@@ -2981,7 +4277,36 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() == 1 && w[0] == "visstate") {   // (checks: what H and its kin left shown)
       int shown = 0, all = 0, hidF = 0, pHid = 0; for (auto& [id, it] : scene_.items) { if (it.type == ItemType::Group) continue; all++; shown += scene_.isVisible(it); hidF += !it.raw.value("hidF").toString().isEmpty(); pHid += it.raw.contains("pHid") || it.raw.contains("pHidF"); }
       log << QString("visstate %1: shown %2 of %3, isolation %4 (keeps %5), meshes with hidden polygons %6, paint-hidden %7").arg(scene_.room).arg(shown).arg(all).arg(scene_.iso ? "on" : "off").arg(scene_.iso ? int(scene_.iso->keep.size()) : 0).arg(hidF).arg(pHid); continue; }
-    if (w.size() == 2 && w[0] == "save") { log << (saveProjectTo(w[1]) ? "saved " : "save FAILED ") + w[1]; continue; }
+    // (checks, 29.11) ink <map key> <0|1> [value] — a brush map on / off (its value: a gray map's 0…1, the relief's −1…1) · maps — every layer's maps · clearmap <layer id> <map key>
+    if (w.size() >= 2 && w[0] == "sdf" && paint_) { QString r;   // (checks: sdf top|base|view <deg>|wait|info — the Face SDF's panel and its making)
+      if (w[1] == "top" || w[1] == "base") { paint_->sdfTop = w[1] == "top"; paint_->enterSolo(); emit paint_->brushChanged(); }
+      else if (w[1] == "view" && w.size() > 2) paint_->sdfSetView(w[2].toFloat());
+      else if (w[1] == "make") { QElapsedTimer t; t.start(); auto st = paint_->doc.sdfSteps(); std::vector<QImage> lit; std::vector<double> at; for (auto& x : st) { lit.push_back(x.img); at.push_back(x.angle / 180); }
+        const auto R = paint::faceSdf(lit, {}, at); qint64 lit0 = 0; if (!st.empty()) { const QImage& b = st[0].img; for (int y = 0; y < b.height(); y += 4) { const QRgb* q = reinterpret_cast<const QRgb*>(b.constScanLine(y)); for (int x = 0; x < b.width(); x += 4) lit0 += qAlpha(q[x]) > 128 && qRed(q[x]) > 128; } }
+        r = QString("%1 ms err '%2' face %3 base lit/16 %4 fmt %5").arg(t.elapsed()).arg(R.err).arg(R.face).arg(lit0).arg(st.empty() ? -1 : int(st[0].img.format())); }
+      else if (w[1] == "wait") { QElapsedTimer t; t.start(); while (!paint_->doc.sdfOf() && t.elapsed() < 30000) QApplication::processEvents(QEventLoop::AllEvents, 50); r = QString("%1 ms").arg(t.elapsed()); QApplication::processEvents(); }
+      QStringList st; for (const auto& x : paint_->doc.sdfSteps()) { qint64 dk = 0; for (int y = 0; y < x.img.height(); y += 4) { const QRgb* q = reinterpret_cast<const QRgb*>(x.img.constScanLine(y)); for (int xx = 0; xx < x.img.width(); xx += 4) dk += qAlpha(q[xx]) > 128 && qRed(q[xx]) < 128; }
+        st << QString("%1(dark %2)").arg(x.angle).arg(dk); } const paint::Layer* al = paint_->active();
+      log << QString("sdf %1: %2 solo %3 steps [%4] made %5 active '%6' top %7 view %8 brush %9").arg(w.mid(1).join(' '), r).arg(paint::mapInfo(paint_->soloMap()).key).arg(st.join(",")).arg(paint_->doc.sdfOf() != nullptr)
+               .arg(al ? al->name : QString()).arg(paint_->sdfTop).arg(paint_->doc.sdfView).arg([&] { QStringList b; for (auto c : paint_->brushMaps()) b << paint::mapInfo(c).key; return b.join(","); }()); continue; }
+    if (w.size() >= 3 && w[0] == "ink" && paint_) { bool ok = false; const paint::Channel c = paint::channelFromKey(w[1], &ok); if (!ok) { log << "ink: no map " + w[1]; continue; }
+      if (w.size() > 3) paint_->inks[c].val = w[3].toFloat(); paint_->setInk(c, w[2] == "1"); QStringList on; for (paint::Channel x : paint_->brushMaps()) on << paint::mapInfo(x).key; log << "ink: " + on.join(","); continue; }
+    if (w.size() == 1 && w[0] == "maps" && paint_) { QStringList o; for (const auto& l : paint_->doc.layers()) { QStringList ms; for (paint::Channel c : paint_->doc.mapsOf(l)) ms << paint::mapInfo(c).key; QStringList sh; for (const auto& [c, x] : l.sheets) sh << paint::mapInfo(c).key;
+        if (!sh.isEmpty() || l.id == paint_->layer) o << QString("%1%2 %3 {%4} sheets[%5]").arg(l.id == paint_->layer ? "*" : "").arg(l.id).arg(l.name, ms.join(","), sh.join(",")); }
+      log << "maps: " + o.join(" | "); continue; }
+    if (w.size() == 3 && w[0] == "clearmap" && paint_) { bool ok = false; const paint::Channel c = paint::channelFromKey(w[2], &ok); log << QString("clearmap: %1").arg(ok && paint_->layersEdit([&] { return paint_->doc.clearMap(w[1].toInt(), c); })); continue; }
+    if (w.size() >= 2 && w[0] == "save") { const QString sp = w.mid(1).join(' '); log << (saveProjectTo(sp) ? "saved " : "save FAILED ") + sp; continue; }   // (a path with spaces: the rest of the line)
+    // (mesh files — checks: mfunload <group> <folder>, mfback <group>, mfnudge <mesh> (its first point moved, as an edit),
+    // mfstat, mfupdate (the changed ones written), mfkeep (kept in the project))
+    if (w.size() == 3 && w[0] == "mfunload") { log << "mfunload: " + meshfiles::unloadGroup(viewport_, w[1].toInt(), w[2]); continue; }
+    if (w.size() == 2 && w[0] == "mfback") { log << "mfback: " + meshfiles::loadBack(viewport_, w[1].toInt()); continue; }
+    if (w.size() == 2 && w[0] == "mfnudge") { Item* it = scene_.item(w[1].toInt()); if (it && meshfiles::geometry(*it)) { auto m = std::make_shared<PolyMesh>(*meshfiles::geometry(*it)); if (!m->pos.empty()) m->pos[0].x += 0.01;
+        const bool same = it->poly == it->base || !it->base; it->base = m; if (same) it->poly = m; it->raw.insert("src", QJsonObject{{"ext", "pmesh"}, {"live", true}}); log << "mfnudge " + w[1]; } else log << "mfnudge: no mesh " + w[1]; continue; }
+    if (w.size() == 1 && w[0] == "mfstat") { QStringList l; viewport_->eachRoomItem([&l](Item& it) { if (it.type == ItemType::IMesh) l << QString("%1:%2 linked=%3 changed=%4/%5 src=%6").arg(it.id).arg(it.name).arg(meshfiles::linked(it)).arg(meshfiles::changed(it, false)).arg(meshfiles::changed(it, true))
+        .arg(QString::fromUtf8(QJsonDocument(it.raw.value("src").toObject().contains("b64") ? QJsonObject{{"b64", "…"}} : it.raw.value("src").toObject()).toJson(QJsonDocument::Compact))); });
+      log << "mfstat: " + l.join(" | "); continue; }
+    if (w.size() == 1 && w[0] == "mfupdate") { QString err; const int n = meshfiles::updateFiles(viewport_, meshfiles::changedIds(viewport_, false), &err); log << QString("mfupdate: %1 written %2").arg(n).arg(err); continue; }
+    if (w.size() == 1 && w[0] == "mfkeep") { meshfiles::keepInProject(viewport_, meshfiles::changedIds(viewport_, true)); log << "mfkeep"; continue; }
     if (w.size() == 2 && w[0] == "savebg") {                    // savebg <file>: the project written, the paint layers in the background — how long the UI was held and how long they took
       QElapsedTimer t; t.start(); const bool ok = saveProjectTo(w[1]); const qint64 held0 = t.elapsed(); bool done = false, all = false; t.restart();
       if (paint_) paint_->saveFilesAsync(w[1], true, [&](bool a) { done = true; all = a; }); const qint64 held = t.elapsed();
@@ -3125,7 +4450,14 @@ if (w.size() == 1 && w[0] == "tgeye") {   /* (a click on the first polygroup row
     if (w.size() == 1 && w[0] == "shottime") { QApplication::processEvents(); QElapsedTimer t; t.start(); const QImage im = windowShot(true); const qint64 a = t.restart(); const QString tmp = QDir::temp().filePath("hm_note_shot.png"); im.save(tmp); const qint64 b = t.restart(); QImage back(tmp); const qint64 c = t.elapsed();
       log << QString("shottime %1x%2: grab %3 ms, png save %4 ms, png load %5 ms").arg(im.width()).arg(im.height()).arg(a).arg(b).arg(c); continue; }
     if (w.size() == 1 && w[0] == "venter") { QEvent ev(QEvent::Enter); QCoreApplication::sendEvent(viewport_, &ev); viewport_->beforeFrame(); log << "venter"; continue; }   // (checks) the pointer came into the viewport: its rings shown
+    if (w.size() == 2 && w[0] == "popshot") { QApplication::processEvents(); QWidget* pw = QApplication::activePopupWidget(); log << (pw && pw->grab().save(w[1]) ? "popup shot " : "no popup ") + w[1]; continue; }   // (checks: the open popup list)
     if (w.size() == 2 && w[0] == "winshot") { QApplication::processEvents(); log << (saveWindowShot(w[1]) ? "window shot " : "window shot FAILED ") + w[1]; continue; }
+    if (w.size() >= 3 && w[0] == "vpen") {   // vpen press|move|release x,y: a tablet pen event straight to the 3D view (checks: the system's mouse replay of the pen after it lifts)
+      const QStringList xy = w[2].split(','); if (xy.size() != 2) { log << "bad vpen point"; continue; } const QPointF pp(xy[0].toDouble(), xy[1].toDouble());
+      static QPointingDevice* vpenDev = new QPointingDevice("test pen v", 78, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen, QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
+      const QEvent::Type ty = w[1] == "press" ? QEvent::TabletPress : w[1] == "release" ? QEvent::TabletRelease : QEvent::TabletMove;
+      QTabletEvent ev(ty, vpenDev, pp, viewport_->mapToGlobal(pp), ty == QEvent::TabletRelease ? 0.0 : 0.6, 0, 0, 0, 0, 0, {}, ty == QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton, ty == QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton);
+      QCoreApplication::sendEvent(viewport_, &ev); log << QString("vpen %1 %2").arg(w[1], w[2]); continue; }
     if (w.size() >= 3 && w[0] == "pen") {   // pen press|move|release x,y [pressure]: a tablet pen at a place of the main window (the texture window takes the pen itself — no mouse events are made of it)
       const auto pp = pointOf(w[2]); if (!pp || !windowHandle()) { log << "bad pen point"; continue; }
       static QPointingDevice* penDev = new QPointingDevice("test pen", 77, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen, QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 3);
@@ -3177,7 +4509,7 @@ void MainWindow::updateTitle() {
 QImage MainWindow::paintSetPicture(const QString& set, const QRect& r) {
   PaintCanvas* cv = paintLeft_->canvas(); paint::Document& d = paint_->doc; if (set == d.activeSet()) return cv->mapPicture(r);
   const QSize sz = d.setSize(set); if (sz.isEmpty()) return {}; const QString cur = d.activeSet(); const int cw = d.width(), ch = d.height();
-  d.setActiveSet(set, sz.width(), sz.height()); QImage p = cv->mapPicture(r); d.setActiveSet(cur, cw, ch);   // (shown for the composing only: no pixel is copied)
+  d.setActiveSet(set, sz.width(), sz.height()); QImage p = cv->mapPicture(r, g_mapSwitchOld); d.setActiveSet(cur, cw, ch);   // (shown for the composing only: no pixel is copied)
   return p;
 }
 // (a set not shown: its picture for the model made anew - all of it, or the part that changed)
@@ -3194,13 +4526,63 @@ void MainWindow::paintOtherChanged(const QString& set, const QRect& r) {
 }
 void MainWindow::paintOthersRefresh() {
   ui::DevOp devT("paintOthersRefresh", 15);
-  auto& pv = scene_.paintView; const bool had = !pv.others.empty(); pv.others.clear(); if (!paint_ || !paintLeft_ || paint_->doc.width() <= 0 || paint_->view.startsWith("bake:")) return;
-  const QString cur = paint_->doc.activeSet(); if (cur.isEmpty()) return;
+  QElapsedTimer passT; passT.start(); struct PassEnd { QElapsedTimer& t; qint64& mx; qint64& tot; int& n; ~PassEnd() { mx = std::max(mx, t.elapsed()); tot += t.elapsed(); n++; } } passEnd{passT, othersPassMax_, othersTotalMs_, othersPasses_};
+  auto& pv = scene_.paintView; const bool had = !pv.others.empty();
+  if (!paint_ || !paintLeft_ || paint_->doc.width() <= 0 || paint_->view.startsWith("bake:")) { pv.others.clear(); othersSig_.clear(); othersStashes_.clear(); othersView_.clear(); if (had) viewport_->paintViewChanged(); return; }
+  const QString cur = paint_->doc.activeSet(); if (cur.isEmpty()) { pv.others.clear(); othersSig_.clear(); othersStashes_.clear(); othersView_.clear(); if (had) viewport_->paintViewChanged(); return; }
+  // (26.11: every layer deleted or undone composed the five other 4K sets anew — 5 s each time. A set's picture is made again only when
+  //  what it shows changed: the layers that have pixels in it, their settings, the map shown)
+  const auto& L = paint_->doc.layers(); const QJsonArray LJ = paint_->doc.toJson().value("layers").toArray();
+  std::vector<QByteArray> lsig(L.size()); for (size_t i = 0; i < L.size() && i < size_t(LJ.size()); i++) lsig[i] = QJsonDocument(LJ[int(i)].toObject()).toJson(QJsonDocument::Compact);
+  const QByteArray viewKey = (paint_->view + "|" + viewport_->paintDisp).toUtf8();
+  std::set<QString> keep; bool changed = false, more = false;
+  // (30.11 rec: every switch of the map shown — Shade colour ↔ Base colour — made the other sets' pictures anew, 0.4–1.2 s a set. The
+  //  pictures of the map left are kept; coming back to it, those still made of the same layers are put back at once)
+  if (viewKey != othersView_) {
+    decltype(pv.others) pics; std::map<QString, quint64> sig;
+    // (01.12 rec: one map's pictures were kept — the author goes round three or four: Highlight mask → Shadow mask → Base colour → back.
+    //  Up to six maps' now, 700 MB of pictures at most — the flat ones cost nothing; the oldest dropped first)
+    for (auto it = othersStashes_.begin(); it != othersStashes_.end(); ++it) if (it->view == viewKey) { pics = std::move(it->pics); sig = std::move(it->sig); othersStashes_.erase(it); break; }
+    if (!othersView_.isEmpty()) { OthersStash st; st.view = othersView_; st.pics = pv.others; st.sig = othersSig_; othersStashes_.push_back(std::move(st));
+      auto bytes = [](const OthersStash& s) { qint64 b = 0; for (const auto& [k, v] : s.pics) b += v.first.sizeInBytes(); return b; };
+      qint64 tot = 0; for (const auto& s : othersStashes_) tot += bytes(s);
+      while (othersStashes_.size() > (g_mapSwitchOld ? 1u : 6u) || (tot > 700LL * 1024 * 1024 && othersStashes_.size() > 1)) { tot -= bytes(othersStashes_.front()); othersStashes_.erase(othersStashes_.begin()); } }
+    othersView_ = viewKey; othersSig_ = sig;
+    for (auto& [k, v] : pics) { v.second = ++paintOtherRev_; pv.others[k] = v; pv.othersFull.insert(k); changed = true; } }
   const auto sets = paint_->doc.sets();
   for (const auto& x : sets) { if (x.key == cur || x.key.isEmpty() || x.w <= 0 || x.h <= 0) continue;
     paint_->doc.ensureLoaded(x.key); if (!paint_->doc.hasPixelsIn(x.key)) continue;   // (a project just opened: the sets' pixels read now — every set's paint is on the model from the start)
-    const QImage f = paintSetPicture(x.key, {}); if (!f.isNull()) pv.others[x.key] = {f, ++paintOtherRev_}; }
-  if (had || !pv.others.empty()) viewport_->paintViewChanged();
+    quint64 h = qHash(viewKey) ^ (quint64(x.w) << 40) ^ (quint64(x.h) << 20);
+    auto mix = [&h](quint64 v) { h = (h ^ v) * 1099511628211ULL; };
+    // (the map's ground in that set — the Shade colour's: the Tint of the material the set wears; 30.11 rec: a Tint changed, the other
+    //  sets kept the old one — "the colours don't match")
+    if (paint_->mapGround) if (const QColor g = paint_->mapGround(paint_->modeChannel(), x.key); g.isValid()) mix(quint64(g.rgba()) | (1ULL << 40));
+    for (size_t i = 0; i < L.size(); i++) { const paint::Layer& l = L[i];
+      // (a layer of other UV sets only — a live gradient laid over one set — is not in this set's picture: compose skips it too. 26.11:
+      //  each eye click on the head's Gradient made the other five 4K sets anew, 2 s a click)
+      if (!l.onlySets.isEmpty() && !l.onlySets.contains(x.key)) continue;
+      const auto f = l.other.find(x.key);
+      const QImage* im = f != l.other.end() ? &f->second.image : nullptr; const QImage* mk = f != l.other.end() ? &f->second.mask : nullptr;
+      if (l.kind == paint::LayerKind::Paint && (!im || im->isNull())) {   // (no pixels there: it counts only as an empty base under a clipped layer)
+        const bool baseOfClip = !l.clip && i + 1 < L.size() && L[i + 1].clip && L[i + 1].parent == l.parent; if (!baseOfClip) continue; }
+      mix(qHash(lsig[i])); mix(im ? quint64(im->cacheKey()) : 0); mix(mk ? quint64(mk->cacheKey()) : 0);
+      for (const auto& [c, sh] : l.sheets) { const auto o = sh.other.find(x.key); if (o != sh.other.end()) mix(quint64(o->second.cacheKey()) ^ (quint64(c) << 56)); } }   // (its other maps' pictures there too)
+    keep.insert(x.key);
+    if (othersFresh_.erase(x.key) && pv.others.count(x.key)) { othersSig_[x.key] = h; continue; }   // (the set just left: its picture made a moment ago)
+    if (const auto s = othersSig_.find(x.key); s != othersSig_.end() && s->second == h && pv.others.count(x.key)) continue;
+    // (one set a pass: a 4K set of 36 layers is ≈0.5 s, four of them were 2 s of a frozen window after each eye click on a layer painted
+    //  in all of them — 26.11, five clicks in 15 s. The next set comes after the events waiting — the clicks are taken between, and a
+    //  change made meanwhile is seen by the next pass, not composed for nothing)
+    if (changed) { more = true; continue; }
+    // (01.12 rec: the Highlight mask shown — painted in the hair's set only — and the cloth's, the body's, the staff's… each composed 4K of
+    //  36 layers, 0.2–0.5 s a set, to one flat ground, then sent to the GPU with its mips. Nothing painted of the map in a set: its picture
+    //  is one colour — eight texels of it; the first stroke there makes the whole picture, the sizes no longer the same)
+    const bool flat = !g_mapSwitchOld && paint_->view != "normalBump" && !paint_->showMask && !paint_->doc.holdsPaint(x.key, paint_->modeChannel());
+    const QImage f = paintSetPicture(x.key, flat ? QRect(0, 0, std::min(8, x.w), std::min(8, x.h)) : QRect()); if (!f.isNull()) { pv.others[x.key] = {f, ++paintOtherRev_}; pv.othersFull.insert(x.key); } else pv.others.erase(x.key);   // (the whole picture anew — another map shown: the renderer sends it all, not only the tiles of a stroke)
+    othersSig_[x.key] = h; changed = true; }
+  for (auto it = pv.others.begin(); it != pv.others.end();) { if (!keep.count(it->first)) { othersSig_.erase(it->first); it = pv.others.erase(it); changed = true; } else ++it; }
+  if (changed || (had && pv.others.empty())) viewport_->paintViewChanged();
+  if (more && !othersMore_) { othersMore_ = true; QTimer::singleShot(0, this, [this] { othersMore_ = false; if (scene_.room == "paint") paintOthersRefresh(); }); }
 }
 // (the model's own textures as the layer "Model texture" of every UV set at once - on coming into the room, so no stroke waits for
 // it when it first comes over a set)
@@ -3216,57 +4598,517 @@ void MainWindow::paintImportAll() {
 // ---- the shader mode (HairHarpy Toon) ----
 // (the pictures the materials name — the face SDF — read once per path; a path no material names any more forgotten)
 static void toonLoadFiles(Scene& sc) {
+  // (every slot's picture of its own — the face SDF, and the maps imported with a material or picked: toon::slotFileKey)
   auto& T = sc.toonView; std::set<QString> want;
-  for (const auto& m : T.lib.mats) { const QString p = toon::str(m.params, "sdfPath"); if (!p.isEmpty()) want.insert(p); }
-  for (const auto& i : T.lib.insts) { const QString p = toon::str(i.over, "sdfPath"); if (!p.isEmpty()) want.insert(p); }
+  for (int s = 0; s < toon::SlotCount; s++) { const char* k = toon::slotFileKey(s);
+    for (const auto& m : T.lib.mats) { const QString p = toon::str(m.params, k); if (!p.isEmpty()) want.insert(p); }
+    for (const auto& i : T.lib.insts) { const QString p = toon::str(i.over, k); if (!p.isEmpty()) want.insert(p); } }
   for (auto it = T.files.begin(); it != T.files.end();) { if (want.count(it->first)) ++it; else it = T.files.erase(it); }
-  for (const QString& p : want) if (!T.files.count(p)) T.files[p] = QImage(p);
+  for (const auto& m : T.lib.mats) want.insert(toon::str(m.params, "mapOpacity")); for (const auto& i : T.lib.insts) want.insert(toon::str(i.over, "mapOpacity"));   // (the opacity maps too)
+  want.erase(QString());
+  for (const QString& p : T.lib.textures) want.insert(p);
+  for (auto it = want.begin(); it != want.end();) { if (toon::smartRef(*it)) it = want.erase(it); else ++it; }   // (a SmartTexture is no file)
+  for (const QString& p : want) if (!T.files.count(p)) T.files[p] = matimport::loadPicture(p);   // (TGA, PSD too)
 }
-void MainWindow::toonLoadLib() { auto& T = scene_.toonView; T.lib = toon::Lib::fromJson(scene_.fileRaw.value("toon").toObject()); T.lib.ensureDefault(); toonLoadFiles(scene_); T.rev++; }
+void MainWindow::toonLoadLib() { auto& T = scene_.toonView; T.lib = toon::Lib::fromJson(scene_.fileRaw.value("toon").toObject()); if (T.lib.unstalePainted()) { QJsonObject raw = scene_.fileRaw; raw.insert("toon", T.lib.toJson()); scene_.fileRaw = raw; } toonLoadFiles(scene_); T.rev++; }
+// (a material wears a SmartTexture — of that set, or of any: the Paint room's layers composed after the strokes)
+// (the model's own materials — its meshes' slots not in the library yet — into the library: worn as before, edited there)
+void MainWindow::matLibAdoptNow() { const QStringList made = viewport_->matLibAdopt(); if (!made.isEmpty()) toonLibWrite(); }
+// (painting begun on an object with no materials: M_Default and an instance per UV set — the strokes' pause after the first ones)
+void MainWindow::matLibAutoPaintNow(bool create) {
+  const QStringList made = create ? viewport_->matLibAutoPaint() : QStringList();
+  // (30.11: the instances made for painting wear a map's SmartTexture as soon as something of that map is painted in their set — metal,
+  //  emission, a mask, the relief as the normal map…; a map that is empty again — undone, cleared — is taken off them: no empty map is
+  //  kept. The colour always stays. The author's own materials are left as they are)
+  bool wore = false; std::set<QString> woreSets;
+  if (paint_) { using C = paint::Channel; static const C chOf[toon::SlotCount] = {C::Color, C::Shade, C::ShadowMask, C::Specular, C::Rim, C::Emission, C::Height, C::Flow, C::FaceSdf, C::Outline, C::OverHair, C::MatId, C::Roughness, C::Metallic, C::Opacity, C::Count, C::Count, C::Glitter, C::HeadBall};
+    for (auto& I : scene_.toonView.lib.insts) { if (I.source.value("kind").toString() != "Painted") continue; const QString set = I.source.value("set").toString(); if (set.isEmpty()) continue;
+      for (int s = 1; s < toon::SlotCount; s++) { if (chOf[s] == C::Count) continue;
+        const char* key = toon::slotFileKey(s); const QString ref = toon::smartRefOf(set, s), cur = toon::str(I.over, key);
+        const bool has = s == toon::SNormal ? (paint_->doc.holdsPaint(set, C::Height) || paint_->doc.holdsPaint(set, C::BakeMask)) : paint_->doc.holdsPaint(set, chOf[s]);
+        if (has && cur.isEmpty() && toon::str(scene_.toonView.lib.paramsOf(I.id), key).isEmpty()) { I.over[key] = ref; if (s == toon::SNormal) I.over["normalOn"] = true;
+          if (s == toon::SSdf) { I.over["sdfOn"] = true; toonHeadEnsure(set); }   // (the face SDF painted: worn, the head locator put on the head if it is not there)
+          if (s == toon::SFlow) I.over["anisoAxis"] = 0.0;   // (the flow combed: the strands run by it — along V where it is not painted)
+          if (s == toon::SGlitter) I.over["glitterOn"] = true;   // (01.12: the Glitter mask painted — the sequins shine there)
+          wore = true; woreSets.insert(set); }
+        else if (!has && cur == ref) { I.over.remove(key); if (s == toon::SNormal) I.over.remove("normalOn"); if (s == toon::SSdf) I.over.remove("sdfOn"); if (s == toon::SFlow) I.over.remove("anisoAxis"); if (s == toon::SGlitter) I.over.remove("glitterOn"); wore = true; woreSets.insert(set); } } } }
+  for (auto& I : scene_.toonView.lib.insts) { if (I.source.value("kind").toString() != "Painted") continue; const QString set = I.source.value("set").toString(); if (set.isEmpty()) continue;
+    const QString ref = toon::smartRefOf(set, toon::SFlowUV), cur = toon::str(I.over, "mapFlowUV"); const bool has = !flowSigOf(set).isEmpty();
+    if (has && cur.isEmpty()) { I.over["mapFlowUV"] = ref; I.over["anisoFlows"] = true; wore = true; woreSets.insert(set); } else if (!has && cur == ref) { I.over.remove("mapFlowUV"); I.over.remove("anisoFlows"); wore = true; woreSets.insert(set); } }
+  if (made.isEmpty()) { if (wore) { toonLibWrite(); for (const QString& st : woreSets) toonMapsRefresh(st); } return; }   // (only the sets whose maps changed)
+  toonLibWrite(); QStringList n; for (const QString& k : made) n << scene_.toonView.lib.nameOfKey(k);
+  ui::toast(tr("Materials for painting: %1 — instances of %2 (the Material Library)").arg(n.join(", "), scene_.toonView.lib.nameOfKey("m:" + scene_.toonView.lib.baseMaterial())));
+}
+// the Inspector's materials check (29.11): a material worn on a UV set whose Base colour is not that set's SmartTexture — its polygons
+// are not painted (the brush leaves them, Viewport::matLibUnlinked); a SmartTexture painted that no material wears. pop: shown even
+// when nothing is wrong (asked for); else shown only when something is (the brush pressed there, the Paint room entered)
+void MainWindow::matLibInspect(bool pop) {
+  if (!paint_ || !report_) return;
+  auto& L = scene_.toonView.lib; const auto C = viewport_->matLibSetCounts();
+  auto baseOf = [&](const QString& key) { return toon::str(L.paramsOfKey(key), "mapBase"); };
+  auto standIn = [&](const QString& key) { const toon::Material* M = key.startsWith("m:") ? L.mat(key.mid(2)) : nullptr; return M && M->source.value("kind").toString() == "Model" && baseOf(key).isEmpty(); };
+  std::vector<ReportWindow::MatIssue> out; std::set<QString> setsUnlinked, setsWorn; std::map<QString, int> setsOfKey;
+  for (const auto& [ks, n] : C) { const auto& [key, set] = ks; if (key.isEmpty() || standIn(key)) continue; setsOfKey[key]++;
+    if (baseOf(key) == toon::smartRefOf(set, toon::SBase)) { setsWorn.insert(set); continue; }
+    setsUnlinked.insert(set); const QString b = baseOf(key); QString sm; int ss = -1;
+    const QString now = b.isEmpty() ? tr("has no Base colour map") : toon::smartRef(b, &sm, &ss) ? tr("wears the SmartTexture %1").arg(sm) : tr("wears the picture %1").arg(QFileInfo(b).fileName());
+    out.push_back({tr("%1 on %2 polygons of %3 %4 instead of the SmartTexture %3 — they are not painted").arg(L.nameOfKey(key)).arg(n).arg(set, now),
+                   [this, key] { materialLibrary(&scene_, viewport_, [this] { toonLibWrite(); }, this); materialLibraryPick(key); }}); }
+  // (a map other than the colour still a file — the opacity, a mask, roughness…: what is painted of it does not show; Auto-fix carries it in)
+  bool fileMaps = false;
+  { using CC = paint::Channel; static const CC chOf[toon::SlotCount] = {CC::Color, CC::Shade, CC::ShadowMask, CC::Specular, CC::Rim, CC::Emission, CC::Count, CC::Count, CC::Count, CC::Outline, CC::OverHair, CC::MatId, CC::Roughness, CC::Metallic, CC::Opacity, CC::Count, CC::Count, CC::Glitter, CC::HeadBall};
+    for (const auto& [ks, n] : C) { const auto& [key, set] = ks; if (key.isEmpty() || standIn(key) || setsOfKey[key] != 1) continue;
+      for (int sl = 1; sl < toon::SlotCount; sl++) { if (chOf[sl] == CC::Count) continue; const QString f = toon::str(L.paramsOfKey(key), toon::slotFileKey(sl)); if (f.isEmpty() || toon::smartRef(f)) continue;
+        fileMaps = true; out.push_back({tr("%1 on %2: its %3 map is the picture %4 — painting %3 there does not show; Auto-fix brings it into the Paint room").arg(L.nameOfKey(key), set, tr(paint::mapInfo(chOf[sl]).name), QFileInfo(f).fileName()),
+                                         [this, key] { materialLibrary(&scene_, viewport_, [this] { toonLibWrite(); }, this); materialLibraryPick(key); }}); } } }
+  for (const QString& set : viewport_->uvSetNamesAll()) {
+    if (set.isEmpty() || setsWorn.count(set) || setsUnlinked.count(set) || !paint_->doc.paintedIn(set, paint::Channel::Color)) continue;
+    out.push_back({tr("SmartTexture %1: no material wears it — give its polygons a material with it as the Base colour").arg(set),
+                   [this] { materialLibrary(&scene_, viewport_, [this] { toonLibWrite(); }, this); }}); }
+  if (out.empty() && !pop) { if (report_->materialsShown()) report_->dismiss(); return; }
+  // (Auto-fix: a material worn on one UV set only — its Base colour that set's SmartTexture)
+  std::function<int()> fix;
+  bool fixable = fileMaps; for (const auto& [ks, n] : C) { const auto& [key, set] = ks; if (!key.isEmpty() && !standIn(key) && setsOfKey[key] == 1 && baseOf(key) != toon::smartRefOf(set, toon::SBase)) fixable = true; }
+  if (fixable) fix = [this] { return matLibAutoFix(); };
+  report_->showMaterials(out, fix, [this] { matLibInspect(true); }, [this] { materialLibrary(&scene_, viewport_, [this] { toonLibWrite(); }, this); });
+}
+// (a picture of a material's map — a file — into the Paint room: a paint layer of that map in that UV set, its pixels the picture at the
+//  set's size; a gray map takes the picture's green, as the shaders read an opacity map. False: no picture, no such set)
+bool MainWindow::paintFromFile(const QString& file, const QString& set, int chi) { const paint::Channel ch = paint::Channel(chi);
+  if (!paint_) return false; QImage im = matimport::loadPicture(file); if (im.isNull()) return false;
+  paint_->ensureDoc(); QSize sz = paint_->doc.setSize(set); if (sz.isEmpty()) { const auto p = viewport_->uvSetProps(set); if (p.w <= 0) return false; paint_->doc.declareSet(set, p.w, p.h); sz = QSize(p.w, p.h); }
+  im = im.convertToFormat(QImage::Format_ARGB32); if (im.size() != sz) im = im.scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+  const paint::MapInfo& mi = paint::mapInfo(ch);
+  if (mi.gray) for (int y = 0; y < im.height(); y++) { QRgb* p = reinterpret_cast<QRgb*>(im.scanLine(y)); for (int x = 0; x < im.width(); x++) { const int g = qGreen(p[x]); p[x] = qRgba(g, g, g, 255); } }
+  const int id = paint_->doc.addPaint(ch, tr("%1 (from %2)").arg(QObject::tr(mi.name), QFileInfo(file).completeBaseName()), paint_->layer);
+  if (set == paint_->doc.activeSet()) { paint_->doc.ensurePixels(id); if (paint::Layer* l = paint_->doc.layer(id)) l->image = im; }
+  else if (QImage* t = paint_->doc.pixelsIn(id, set, true)) *t = im; else return false;
+  if (paint::Layer* l = paint_->doc.layer(id)) l->onlySets = QStringList{set};   // (it belongs to that set alone)
+  return true;
+}
+// (the Inspector's Auto-fix: a material worn on one UV set only — its maps that set's SmartTextures, the files carried in; → how many were set)
+int MainWindow::matLibAutoFix() {
+  auto& L2 = scene_.toonView.lib; const auto C2 = viewport_->matLibSetCounts(); std::map<QString, std::vector<QString>> sets; int n = 0;
+  for (const auto& [ks, c] : C2) if (!ks.first.isEmpty()) sets[ks.first].push_back(ks.second);
+  using C = paint::Channel; static const C chOf[toon::SlotCount] = {C::Color, C::Shade, C::ShadowMask, C::Specular, C::Rim, C::Emission, C::Count, C::Count, C::Count, C::Outline, C::OverHair, C::MatId, C::Roughness, C::Metallic, C::Opacity, C::Count, C::Count, C::Glitter, C::HeadBall};
+  int carried = 0;
+  for (const auto& [key, ss] : sets) { if (ss.size() != 1) continue; const QString set = ss.front(); bool any = false;
+    for (int sl = 0; sl < toon::SlotCount; sl++) { const C ch = chOf[sl]; if (ch == C::Count) continue;
+      const QString ref = toon::smartRefOf(set, sl), cur = toon::str(L2.paramsOfKey(key), toon::slotFileKey(sl));
+      if (cur == ref || (sl != toon::SBase && cur.isEmpty())) continue;   // (the colour always; the others — only a map that is there)
+      if (!cur.isEmpty() && !toon::smartRef(cur) && paint_ && !paint_->doc.paintedIn(set, ch)) carried += paintFromFile(cur, set, int(ch)) ? 1 : 0;   // (its picture into the Paint room first)
+      if (key.startsWith("i:")) { if (auto* I = L2.inst(key.mid(2))) I->over[toon::slotFileKey(sl)] = ref; } else if (auto* M = L2.mat(key.mid(2))) M->params[toon::slotFileKey(sl)] = ref;
+      any = true; }
+    if (any) n++; }
+  if (n) { toonLibWrite(); toonMapsRefresh(); if (carried && paint_) { emit paint_->layersChanged(); emit paint_->pixelsChanged({}); }
+    ui::toast(tr("Auto-fix: %1 material(s) now wear their UV set's SmartTextures%2").arg(n).arg(carried ? tr(" — %1 map file(s) brought into the Paint room as layers").arg(carried) : QString())); }
+  return n;
+}
+bool MainWindow::toonUsesSmart(const QString& set) const {
+  const auto& L = scene_.toonView.lib; auto uses = [&](const QJsonObject& p) { for (int s = 0; s < toon::SlotCount; s++) { QString st; if (toon::smartRef(toon::str(p, toon::slotFileKey(s)), &st) && (set.isEmpty() || st == set)) return true; } return false; };
+  for (const auto& m : L.mats) if (uses(m.params)) return true; for (const auto& i : L.insts) if (uses(i.over)) return true; return false;
+}
+// (a project of the shader mode's days, 26.11: its instances worn by an object's UV set — now each on the polygons that show that set, the set's
+//  painted maps as its SmartTextures, the set's role on it; once, as the project opens)
+void MainWindow::matLibMigrate() {
+  auto& L = scene_.toonView.lib; if (L.assign.isEmpty() && L.roles.isEmpty()) return;
+  std::map<QString, std::vector<std::pair<int, std::vector<int>>>> by; std::map<QString, QString> setOf;
+  for (const QString& k : L.assign.keys()) { const QString inst = L.assign.value(k).toString(); if (!L.inst(inst)) continue;
+    const int id = k.section(':', 0, 0).toInt(); const QString set = k.section(':', 1); const Item* it = scene_.item(id); if (!it || it->type != ItemType::IMesh) continue;
+    const PolyMesh* B = it->base ? it->base.get() : it->poly.get(); if (!B) continue; int si = -1; for (size_t s = 0; s < B->uvSetNames.size(); s++) if (B->uvSetNames[s] == set) si = int(s);
+    std::vector<int> fs; for (int f = 0; f < B->faceCount(); f++) { const bool in = si < 0 ? set.isEmpty() || B->uvSetNames.empty() : (size_t(f) < B->faceLive.size() && B->faceLive[size_t(f)] == si); if (in) fs.push_back(f); }
+    if (fs.empty()) continue; by["i:" + inst].push_back({id, fs}); setOf["i:" + inst] = set; }
+  using C = paint::Channel; static const paint::Channel chOf[toon::SlotCount] = {C::Color, C::Shade, C::ShadowMask, C::Specular, C::Rim, C::Emission, C::Height, C::Flow, C::Count, C::Outline, C::OverHair, C::MatId, C::Roughness, C::Metallic, C::Opacity, C::Count, C::Count, C::Glitter, C::HeadBall};
+  for (auto& [key, T] : by) { toon::Instance* I = L.inst(key.mid(2)); if (!I) continue;
+    const QString set = setOf[key];
+    if (paint_) for (int s = 0; s < toon::SlotCount; s++) if (chOf[s] != C::Count && paint_->doc.hasLayers(chOf[s]) && toon::str(L.paramsOf(I->id), toon::slotFileKey(s)).isEmpty()) I->over[toon::slotFileKey(s)] = toon::smartRefOf(set, s);
+    for (const QString& rk : L.roles.keys()) if (rk.section(':', 1) == set) { const QString r = L.roles.value(rk).toString(); if (r == "hair" || r == "over") { I->over["role"] = r == "over" ? 2.0 : 1.0; I->over["overOn"] = true; } }
+    viewport_->matLibAssign(key, I->name, &T); }
+  L.assign = {}; L.roles = {}; toonLibWrite();
+  ui::toast(tr("The shader's materials moved onto the polygons: %1 instance(s) — the Material Library").arg(by.size()));
+}
+// the material a UV set wears for painting: its instance made for painting; else what wears its SmartTexture of the base colour; else the base material
+QString MainWindow::toonKeyOfSet(const QString& set) const {
+  const auto& L = scene_.toonView.lib; const QString ref = toon::smartRefOf(set, toon::SBase);
+  for (const auto& i : L.insts) if (i.source.value("kind").toString() == "Painted" && i.source.value("set").toString() == set) return "i:" + i.id;
+  for (const auto& i : L.insts) if (toon::str(L.paramsOf(i.id), "mapBase") == ref) return "i:" + i.id;
+  for (const auto& m : L.mats) if (toon::str(L.paramsOfKey("m:" + m.id), "mapBase") == ref) return "m:" + m.id;
+  for (const auto& m : L.mats) if (m.source.value("kind").toString() == "Base") return "m:" + m.id;
+  return {};
+}
 void MainWindow::toonLibWrite() {
-  auto& T = scene_.toonView; scene_.fileRaw.insert("toon", T.lib.toJson()); toonLoadFiles(scene_); T.rev++; viewport_->bumpChanges(); viewport_->overlayTouch(); emit ToonHub::get()->changed(); }
+  auto& T = scene_.toonView;
+  // (the Shade colour shown in the Paint room lies over the set's Tint: a Tint changed — the picture made again)
+  if (paint_ && paint_->doc.width() > 0 && paint_->modeChannel() == paint::Channel::Shade && paint_->mapGround) { const QColor g = paint_->mapGround(paint::Channel::Shade, paint_->doc.activeSet());
+    if (g != lastShadeGround_) { lastShadeGround_ = g; QTimer::singleShot(0, this, [this] { emit paint_->pixelsChanged({}); }); }
+    QTimer::singleShot(0, this, [this] { if (scene_.room == "paint" && paint_) paintOthersRefresh(); }); }   // (the other sets over their own Tints — only those whose Tint changed are made again)
+  scene_.fileRaw.insert("toon", T.lib.toJson()); toonLoadFiles(scene_); T.rev++; viewport_->bumpChanges(); viewport_->pvLibTouch(); viewport_->overlayTouch(); emit ToonHub::get()->changed();
+  if (report_ && report_->materialsShown()) QTimer::singleShot(0, this, [this] { if (report_->materialsShown()) matLibInspect(true); }); }   // (the Inspector's materials list follows the library)
+// the shader mode's sun as a direction toward it: the camera's light (as the Renderer places it) or the one fixed in the world / to the head
+Vec3 MainWindow::toonSunNow() const {
+  const auto& S = scene_.toonView.lib.sun;
+  const Camera& C = viewport_->camera(); const Vec3 f = C.dir() * -1.0, u = C.upVec(), r = C.right();
+  const double F[3] = {f.x, f.y, f.z}, U[3] = {u.x, u.y, u.z}, R[3] = {r.x, r.y, r.z};
+  double d[3]; S.dir(scene_.toonView.lib.head, d, F, U, R); return Vec3(d[0], d[1], d[2]);
+}
+// (a direction written back as the sun's angles — in the head's axes when it is fixed to the head, else in the world's)
+void MainWindow::toonSunTo(const Vec3& v) {
+  auto& L = scene_.toonView.lib; double f[3] = {0, 0, 1}, u[3] = {0, 1, 0}, r[3] = {1, 0, 0};
+  if (L.sun.mode == 2 && L.head.on) L.head.axes(f, u, r);
+  else if (L.sun.mode == 0) { const Camera& C = viewport_->camera(); const Vec3 cf = C.dir() * -1.0, cu = C.upVec(), cr = C.right();   // (behind the camera: in its axes)
+    f[0] = cf.x; f[1] = cf.y; f[2] = cf.z; u[0] = cu.x; u[1] = cu.y; u[2] = cu.z; r[0] = cr.x; r[1] = cr.y; r[2] = cr.z; }
+  const double cf = v.x * f[0] + v.y * f[1] + v.z * f[2], cr = v.x * r[0] + v.y * r[1] + v.z * r[2], cu = v.x * u[0] + v.y * u[1] + v.z * u[2];
+  L.sun.yaw = std::atan2(cr, cf) * 180 / M_PI; L.sun.pitch = std::asin(std::clamp(cu, -1.0, 1.0)) * 180 / M_PI;
+}
+QString MainWindow::toonSunText() const {
+  const auto& S = scene_.toonView.lib.sun;
+  const QString where = S.mode == 0 ? tr("behind the camera") : S.mode == 2 && scene_.toonView.lib.head.on ? tr("on the head") : tr("in the world");
+  if (!S.on) return tr("Light off");
+  return tr("Light %1: turn %2°, height %3°, %4%").arg(where).arg(S.yaw, 0, 'f', 0).arg(S.pitch, 0, 'f', 0).arg(int(std::lround(S.bright * 100)));
+}
 void MainWindow::toonSetOn(bool on) {
   auto& T = scene_.toonView;
   if (on) { toonLoadLib(); T.on = true; toonMapsRefresh(); } else { T.on = false; T.maps.clear(); }
   viewport_->overlayTouch(); emit ToonHub::get()->changed();
   ui::hud(on ? tr("Shader mode: on (double click — Materials & Shader)") : tr("Shader mode: off"), 1100);
 }
+// (01.12 rec 14:52, the author's satin: "the polygons are seen, the cloth does not become satin" — the painted flow came out a triangle at a
+//  time (the brush turns the screen's direction into each triangle's own UV), noisy from dab to dab, and strokes back and forth wrote
+//  opposite directions; the highlight, narrow as it is, showed every step as a blotch. The map the shader reads is the painted one
+//  smoothed: the lines averaged as doubled angles (a direction and its opposite are one line) over a window of the texture — within each
+//  UV island only, as the window never crosses into another island — each one's side taken from the painted directions round it; the
+//  paint's edge and its holes softened the same way. ids: the islands' picture over the same texels (null — one island); R — the reach)
+static void smoothFlowMap(QImage& im, const QImage* ids, int R, bool oneThread = false) {
+  const int W = im.width(), H = im.height(); if (W <= 0 || H <= 0 || R < 1 || im.format() != QImage::Format_RGBA8888) return;
+  const size_t N = size_t(W) * size_t(H); enum { CA, CX, CY, CS, CT, NC };
+  std::vector<float> ch(N * NC, 0.f); std::vector<quint32> id(N, 0);
+  for (int y = 0; y < H; y++) { const uchar* p = im.constScanLine(y); const quint32* q = ids ? reinterpret_cast<const quint32*>(ids->constScanLine(y)) : nullptr;
+    for (int x = 0; x < W; x++) { const size_t i = size_t(y) * W + x; id[i] = q ? (q[x] & 0xFFFFFFu) : 1u; const float a = p[x * 4 + 3] / 255.f; if (a <= 0.f) continue;
+      const float dx = p[x * 4] / 127.5f - 1.f, dy = p[x * 4 + 1] / 127.5f - 1.f, l = std::hypot(dx, dy); if (l < 1e-3f) continue;
+      const float ux = dx / l, uy = dy / l; float* c = &ch[i * NC]; c[CA] = a; c[CX] = a * (ux * ux - uy * uy); c[CY] = a * 2 * ux * uy; c[CS] = a * ux; c[CT] = a * uy; } }
+  // (a box over a run of texels of one island, rows then columns, twice — near a Gaussian; the window cut at the island's edge: the
+  //  island's own texels only — no fade and no line along a seam. The columns gone down row by row — sums down every column kept at once,
+  //  each texel's run of its island known from above and below: the picture read across, not down. Buffers made once — 01.12)
+  std::vector<int> cs0(N), ce0(N);
+  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { const size_t i = size_t(y) * W + x; cs0[i] = y > 0 && id[i - W] == id[i] ? cs0[i - W] : y; }
+  for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) { const size_t i = size_t(y) * W + x; ce0[i] = y < H - 1 && id[i + W] == id[i] ? ce0[i + W] : y; }
+  std::vector<float> out(N * NC), pre(size_t(H + 1) * W * NC), rowPre(size_t(W + 1) * NC);
+  auto rowPass = [&] {
+    for (int y = 0; y < H; y++) { const size_t r0 = size_t(y) * W;
+      for (int s = 0; s < W;) { int e = s + 1; const quint32 g = id[r0 + s]; while (e < W && id[r0 + e] == g) e++;
+        for (int c = 0; c < NC; c++) rowPre[size_t(s) * NC + c] = 0.f;
+        for (int k = s; k < e; k++) { const float* a = &rowPre[size_t(k) * NC]; float* b = &rowPre[size_t(k + 1) * NC]; const float* v = &ch[(r0 + k) * NC]; for (int c = 0; c < NC; c++) b[c] = a[c] + v[c]; }
+        for (int k = s; k < e; k++) { const int a = std::max(s, k - R), b = std::min(e - 1, k + R); const float inv = 1.f / float(b - a + 1);
+          const float* pb = &rowPre[size_t(b + 1) * NC]; const float* pa = &rowPre[size_t(a) * NC]; float* o = &out[(r0 + k) * NC]; for (int c = 0; c < NC; c++) o[c] = (pb[c] - pa[c]) * inv; }
+        s = e; } }
+    ch.swap(out); };
+  auto colPass = [&] {
+    std::fill(pre.begin(), pre.begin() + size_t(W) * NC, 0.f);
+    for (int y = 0; y < H; y++) { const float* a = &pre[size_t(y) * W * NC]; float* b = &pre[size_t(y + 1) * W * NC]; const float* c = &ch[size_t(y) * W * NC]; for (size_t k = 0; k < size_t(W) * NC; k++) b[k] = a[k] + c[k]; }
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { const size_t i = size_t(y) * W + x; const int a = std::max(cs0[i], y - R), b = std::min(ce0[i], y + R); const float inv = 1.f / float(b - a + 1);
+      const float* pb = &pre[(size_t(b + 1) * W + x) * NC]; const float* pa = &pre[(size_t(a) * W + x) * NC]; float* o = &out[i * NC]; for (int c = 0; c < NC; c++) o[c] = (pb[c] - pa[c]) * inv; }
+    ch.swap(out); };
+  (void)oneThread; rowPass(); colPass(); rowPass(); colPass();
+  // (the line back from its doubled angle without trigonometry: the half of (X, Y) is along (|v| + X, Y))
+  for (int y = 0; y < H; y++) { uchar* p = im.scanLine(y);
+    for (int x = 0; x < W; x++) { const size_t i = size_t(y) * W + x; const float* c = &ch[i * NC]; if (!id[i] || c[CA] < 0.004f) continue;
+      const float r = std::sqrt(c[CX] * c[CX] + c[CY] * c[CY]); float ux = r + c[CX], uy = c[CY]; float l = std::sqrt(ux * ux + uy * uy);
+      if (l < 1e-6f) { ux = 0; uy = 1; } else { ux /= l; uy /= l; } if (ux * c[CS] + uy * c[CT] < 0) { ux = -ux; uy = -uy; }
+      const float a = std::max(p[x * 4 + 3] / 255.f, std::min(1.f, c[CA] * 1.6f));
+      p[x * 4] = uchar(std::clamp(ux * 127.5f + 127.5f, 0.f, 255.f) + 0.5f); p[x * 4 + 1] = uchar(std::clamp(uy * 127.5f + 127.5f, 0.f, 255.f) + 0.5f); p[x * 4 + 2] = 128; p[x * 4 + 3] = uchar(a * 255.f + 0.5f); } }
+}// (the islands' edges carried out into the gaps between them, a few texels — after the sides are made one: the texture's filtering at a
+//  seam read the empty gap)
+static void flowPadGaps(QImage& im, const QImage* ids, int reach, const std::vector<QRect>& rs) {
+  const int W = im.width(), H = im.height(); const size_t N = size_t(W) * size_t(H); if (!ids || ids->size() != im.size() || !N) return;
+  std::vector<char> got(N, 1);   // (outside the tiles smoothed: left as they are)
+  for (const QRect& rr : rs) for (int y = rr.top(); y <= rr.bottom(); y++) { const quint32* q = reinterpret_cast<const quint32*>(ids->constScanLine(y)); for (int x = rr.left(); x <= rr.right(); x++) got[size_t(y) * W + x] = (q[x] & 0xFFFFFFu) != 0; }
+  std::vector<qint32> edge; for (const QRect& rr : rs) for (int y = rr.top(); y <= rr.bottom(); y++) for (int x = rr.left(); x <= rr.right(); x++) if (!got[size_t(y) * W + x]) { const int nb[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+      for (const auto& d : nb) { const int xx = x + d[0], yy = y + d[1]; if (xx >= 0 && yy >= 0 && xx < W && yy < H && got[size_t(yy) * W + xx]) { edge.push_back(qint32(size_t(y) * W + x)); break; } } }
+  for (int it = 0; it < reach && !edge.empty(); it++) { std::vector<std::array<int, 4>> val(edge.size()); std::vector<qint32> next;
+    for (size_t k = 0; k < edge.size(); k++) { const int x = int(size_t(edge[k]) % W), y = int(size_t(edge[k]) / W); int n = 0, s0 = 0, s1 = 0, s3 = 0, sb = -1; const int nb[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+      for (const auto& d : nb) { const int xx = x + d[0], yy = y + d[1]; if (xx < 0 || yy < 0 || xx >= W || yy >= H || !got[size_t(yy) * W + xx]) continue; const uchar* q = im.constScanLine(yy) + xx * 4; s0 += q[0]; s1 += q[1]; s3 += q[3]; if (sb < 0) sb = q[2]; n++; }
+      val[k] = n ? std::array<int, 4>{s0 / n, s1 / n, s3 / n, sb} : std::array<int, 4>{-1, 0, 0, 128}; }   // (the strand line: one neighbour's — an angle is not averaged)
+    for (size_t k = 0; k < edge.size(); k++) { if (val[k][0] < 0) continue; const size_t i = size_t(edge[k]); uchar* q = im.scanLine(int(i / W)) + (i % W) * 4; q[0] = uchar(val[k][0]); q[1] = uchar(val[k][1]); q[2] = uchar(val[k][3]); q[3] = uchar(val[k][2]); got[i] = 1; }
+    for (size_t k = 0; k < edge.size(); k++) { const int x = int(size_t(edge[k]) % W), y = int(size_t(edge[k]) / W); const int nb[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+      for (const auto& d : nb) { const int xx = x + d[0], yy = y + d[1]; if (xx >= 0 && yy >= 0 && xx < W && yy < H && !got[size_t(yy) * W + xx]) { got[size_t(yy) * W + xx] = 2; next.push_back(qint32(size_t(yy) * W + xx)); } } }
+    for (qint32 j : next) got[size_t(j)] = 0; edge.swap(next); }
+}
+// (01.12 rec 20:01 — a strip of a lock cut as its own UV island still held a direction 20–30° off the face beside it — painted in its own
+//  frame, smoothed within its own island — and the band, sharp as it is, went out on it: a dark block at the crease. The seams are stitched
+//  in the world now: each mesh vertex on a UV seam takes the mean 3D strand line of all its sides, and the triangles round such vertices
+//  lean to it — fully at the seam, not at all at a vertex inside an island. A narrow strip, all of its vertices on seams, follows its
+//  neighbours whole. The direction ↔ UV as the shader reads it: along ∂P/∂u and ∂P/∂v, each made unit)
+struct FlowTri { int v[3]; Vec3 p[3]; float x[3], y[3]; Vec3 st[3], sn[3]; float sw[3] = {0, 0, 0}; bool fr = false; };   // (st/sn/sw: the corners' tangent, normal and side as the renderer hands them to the shader)
+static std::vector<FlowTri> flowTrisOf(const Scene& sc, const QString& set, QSize sz, int* nv) {
+  std::vector<FlowTri> out; int base = 0; const int W = sz.width(), H = sz.height(); if (W <= 0 || H <= 0) return out;
+  for (const auto& [id, it] : sc.items) { if (it.type != ItemType::IMesh || !it.poly) continue; const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); if (!B || B->cornerUV.size() != B->faceVerts.size()) continue;
+    int si = -1; for (size_t k = 0; k < B->uvSetNames.size(); k++) if (B->uvSetNames[k] == set) si = int(k); if (si < 0) continue;
+    const bool haveSet = size_t(si) < B->setUV.size() && B->setUV[size_t(si)].size() == B->faceVerts.size(); const auto& pos = it.poly->pos.size() >= B->pos.size() ? it.poly->pos : B->pos;
+    auto uvOf = [&](int f, int k) -> std::array<float, 2> { if (size_t(f) < B->faceLive.size() && B->faceLive[size_t(f)] == si) return B->cornerUV[size_t(k)]; return haveSet ? B->setUV[size_t(si)][size_t(k)] : B->cornerUV[size_t(k)]; };
+    const bool sameP = it.poly->faceVerts.size() == B->faceVerts.size(); const TexDraw td = sameP ? buildTexDraw(*it.poly, {}, false) : TexDraw();   // (the frames the shader gets)
+    const bool tdOk = td.verts.size() == B->faceVerts.size();
+    for (int f = 0; f < B->faceCount(); f++) { if (size_t(f) >= B->faceSets.size() || !(B->faceSets[size_t(f)] >> si & 1u)) continue; const int s0 = B->faceStart[size_t(f)], s1 = B->faceStart[size_t(f) + 1];
+      for (int t = s0 + 1; t + 1 < s1; t++) { const int ks[3] = {s0, t, t + 1}; FlowTri T;
+        for (int j = 0; j < 3; j++) { const int v = B->faceVerts[size_t(ks[j])]; const auto uv = uvOf(f, ks[j]); T.v[j] = base + v; T.p[j] = pos[size_t(v)];
+          T.x[j] = float(uv[0] * W); T.y[j] = float((B->flipY ? 1.0 - uv[1] : uv[1]) * H);   // (as the viewport draws it: V turned)
+          if (tdOk) { const TexVertex& tv = td.verts[size_t(ks[j])]; T.st[j] = Vec3(tv.t[0], tv.t[1], tv.t[2]); T.sn[j] = Vec3(tv.n[0], tv.n[1], tv.n[2]); T.sw[j] = tv.t[3]; } }
+        T.fr = tdOk && (size_t(f) < B->faceLive.size() && B->faceLive[size_t(f)] == si) && T.st[0].lengthSq() > 1e-12 && T.st[1].lengthSq() > 1e-12 && T.st[2].lengthSq() > 1e-12;   // (its live UV: the one the frames were made by)
+        out.push_back(T); } }
+    base += int(B->pos.size()); }
+  if (nv) *nv = base; return out;
+}
+// (then, 01.12 rec 20:01 again: the block stayed — the strip's own painted line was ~10° off the lock's beside it, each island smoothed
+//  apart. The vertices' lines are smoothed over the mesh too, across the islands, and a triangle smaller than the smoothing window takes
+//  that field whole — it holds no finer painting than the window keeps anyway; a big polygon (a dress) keeps its painting, seams stitched only)
+static void stitchFlowSeams(QImage& im, const std::vector<FlowTri>& tris, int nv, int R) {
+  const int W = im.width(), H = im.height(); if (tris.empty() || nv <= 0 || im.format() != QImage::Format_RGBA8888) return;
+  uchar* const Bt = im.bits(); const qsizetype bpl = im.bytesPerLine();
+  struct Fr { Vec3 du, dv; bool ok = false; };
+  auto frameOf = [&](const FlowTri& T) { Fr r; const double d1x = (T.x[1] - T.x[0]) / W, d1y = (T.y[1] - T.y[0]) / H, d2x = (T.x[2] - T.x[0]) / W, d2y = (T.y[2] - T.y[0]) / H, det = d1x * d2y - d2x * d1y; if (std::abs(det) < 1e-14) return r;
+    const Vec3 e1 = T.p[1] - T.p[0], e2 = T.p[2] - T.p[0]; Vec3 u = (e1 * d2y - e2 * d1y) * (1.0 / det), v = (e2 * d1x - e1 * d2x) * (1.0 / det); const double lu = u.length(), lv = v.length(); if (lu < 1e-12 || lv < 1e-12) return r;
+    r.du = u * (1.0 / W); r.dv = v * (1.0 / H); r.ok = true; return r; };   // (per texel: a direction in the picture → the world as the shader reads it back)
+  // (each vertex: its corners' places in the picture — a seam where they differ — and the strand line of its painted corners, in the world)
+  std::vector<float> fx(size_t(nv), -1e9f), fy(size_t(nv), -1e9f); std::vector<char> seam(size_t(nv), 0); std::vector<Vec3> acc(static_cast<size_t>(nv)); std::vector<Fr> frs(tris.size());
+  for (size_t ti = 0; ti < tris.size(); ti++) { const FlowTri& T = tris[ti]; frs[ti] = frameOf(T); const float cx = (T.x[0] + T.x[1] + T.x[2]) / 3, cy = (T.y[0] + T.y[1] + T.y[2]) / 3;
+    for (int j = 0; j < 3; j++) { const size_t v = size_t(T.v[j]); if (fx[v] < -1e8f) { fx[v] = T.x[j]; fy[v] = T.y[j]; } else if (std::abs(fx[v] - T.x[j]) > 0.5f || std::abs(fy[v] - T.y[j]) > 0.5f) seam[v] = 1;
+      if (!frs[ti].ok) continue; const float k = std::min(0.3f, 2.f / std::max(1.f, std::hypot(cx - T.x[j], cy - T.y[j])));   // (read a little inside the triangle: not the padding round the island)
+      const int px = std::clamp(int(T.x[j] + (cx - T.x[j]) * k), 0, W - 1), py = std::clamp(int(T.y[j] + (cy - T.y[j]) * k), 0, H - 1); const uchar* p = Bt + bpl * py + px * 4; if (p[3] < 26) continue;
+      const Vec3 D = frs[ti].du * (p[0] / 127.5 - 1.0) + frs[ti].dv * (p[1] / 127.5 - 1.0); const double l = D.length(); if (l < 1e-6) continue; const Vec3 Dn = D * (p[3] / 255.0 / l);
+      acc[v] += acc[v].dot(Dn) < 0 ? Dn * -1.0 : Dn; } }
+  // (the lines smoothed over the mesh's edges, twice: each vertex with its neighbours, half weight, sides matched — across the islands;
+  //  and with the vertices lying near it in space though not joined to it — the Moon lock's strip is a layer of its own laid over the lock,
+  //  0.1 units off it: within about an edge's length, fading with the distance)
+  std::vector<Vec3> vp(static_cast<size_t>(nv)); std::vector<char> has(static_cast<size_t>(nv), 0); std::vector<double> el; el.reserve(tris.size());
+  for (const FlowTri& T : tris) { for (int j = 0; j < 3; j++) { vp[size_t(T.v[j])] = T.p[j]; has[size_t(T.v[j])] = 1; } el.push_back((T.p[1] - T.p[0]).length()); }
+  std::vector<std::vector<std::pair<int, float>>> near(static_cast<size_t>(nv));
+  if (!el.empty()) { std::nth_element(el.begin(), el.begin() + el.size() / 2, el.end()); const double rr = std::max(1e-6, el[el.size() / 2] * 0.8);
+    std::unordered_map<qint64, std::vector<int>> grid; auto cellOf = [&](const Vec3& p, int dx, int dy, int dz) { return (qint64(std::floor(p.x / rr) + dx) * 73856093) ^ (qint64(std::floor(p.y / rr) + dy) * 19349663) ^ (qint64(std::floor(p.z / rr) + dz) * 83492791); };
+    for (int v = 0; v < nv; v++) if (has[size_t(v)] && acc[size_t(v)].lengthSq() > 1e-12) grid[cellOf(vp[size_t(v)], 0, 0, 0)].push_back(v);
+    for (int v = 0; v < nv; v++) { if (!has[size_t(v)]) continue; auto& L = near[size_t(v)];
+      for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) { const auto g = grid.find(cellOf(vp[size_t(v)], dx, dy, dz)); if (g == grid.end()) continue;
+        for (int u : g->second) { if (u == v || L.size() >= 24) continue; const double d = (vp[size_t(u)] - vp[size_t(v)]).length(); if (d < rr) L.push_back({u, float(1.0 - 0.5 * d / rr)}); } } } }
+  // (a vertex with another layer lying against it: a seam as much as a UV seam is — it takes the shared line whole)
+  { std::vector<std::vector<int>> nbr(static_cast<size_t>(nv)); for (const FlowTri& T : tris) for (int j = 0; j < 3; j++) for (int q = 1; q < 3; q++) nbr[size_t(T.v[j])].push_back(T.v[(j + q) % 3]);
+    for (int v = 0; v < nv; v++) { auto& N = nbr[size_t(v)]; std::sort(N.begin(), N.end());
+      for (const auto& [u, w] : near[size_t(v)]) if (!std::binary_search(N.begin(), N.end(), u)) { seam[size_t(v)] = 1; break; } } }
+  for (int it = 0; it < 2; it++) { std::vector<Vec3> nx = acc;
+    for (const FlowTri& T : tris) for (int j = 0; j < 3; j++) for (int q = 1; q < 3; q++) { const size_t a = size_t(T.v[j]), b = size_t(T.v[(j + q) % 3]); const Vec3 h = acc[b] * 0.5; nx[a] += nx[a].dot(h) < 0 ? h * -1.0 : h; }
+    for (int v = 0; v < nv; v++) for (const auto& [u, w] : near[size_t(v)]) { const Vec3 h = acc[size_t(u)] * double(w); nx[size_t(v)] += nx[size_t(v)].dot(h) < 0 ? h * -1.0 : h; }
+    acc.swap(nx); }
+  // (02.12 rec, "the polygons show" on the Staf's moon — bright lines along every triangle's edges under the hair highlight: each triangle
+  //  rewrote its texels in place and took the edge texels of its neighbour too, which read them back as painted and turned them a second
+  //  time. Every triangle reads the picture as it was before this pass now)
+  const QImage was = im.copy(); const uchar* const Bw = was.constBits(); const qsizetype wbpl = was.bytesPerLine();
+  for (size_t ti = 0; ti < tris.size(); ti++) { const FlowTri& T = tris[ti]; if (!frs[ti].ok) continue; double sw[3]; Vec3 Dv[3]; bool any = false;
+    const double lng = std::max({std::hypot(T.x[1] - T.x[0], T.y[1] - T.y[0]), std::hypot(T.x[2] - T.x[1], T.y[2] - T.y[1]), std::hypot(T.x[0] - T.x[2], T.y[0] - T.y[2])});
+    const double kIn = std::clamp((3.0 * R - lng) / (2.0 * R), 0.0, 1.0);   // (small: the field whole; big: the seams only)
+    for (int j = 0; j < 3; j++) { const size_t v = size_t(T.v[j]); const double l = acc[v].length(); sw[j] = l > 1e-6 ? (seam[v] ? 1.0 : kIn) : 0.0; Dv[j] = l > 1e-6 ? acc[v] * (1.0 / l) : Vec3(); any = any || sw[j] > 0; }
+    if (!any && !T.fr) continue;   // (nothing to stitch, and no frame to write it in: the painting as it is)
+    for (int j = 1; j < 3; j++) if (Dv[j].dot(Dv[0]) < 0) Dv[j] = Dv[j] * -1.0;
+    const double den = double(T.y[1] - T.y[2]) * (T.x[0] - T.x[2]) + double(T.x[2] - T.x[1]) * (T.y[0] - T.y[2]); if (std::abs(den) < 1e-9) continue;
+    const int x0 = std::max(0, int(std::floor(std::min({T.x[0], T.x[1], T.x[2]}))) - 1), x1 = std::min(W - 1, int(std::ceil(std::max({T.x[0], T.x[1], T.x[2]}))) + 1);
+    const int y0 = std::max(0, int(std::floor(std::min({T.y[0], T.y[1], T.y[2]}))) - 1), y1 = std::min(H - 1, int(std::ceil(std::max({T.y[0], T.y[1], T.y[2]}))) + 1);
+    const double longest = std::max({std::hypot(T.x[1] - T.x[0], T.y[1] - T.y[0]), std::hypot(T.x[2] - T.x[1], T.y[2] - T.y[1]), std::hypot(T.x[0] - T.x[2], T.y[0] - T.y[2])}), slack = std::min(0.5, 1.5 * longest / std::abs(den));
+    for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) { const double px = x + 0.5, py = y + 0.5;
+      double w0 = (double(T.y[1] - T.y[2]) * (px - T.x[2]) + double(T.x[2] - T.x[1]) * (py - T.y[2])) / den, w1 = (double(T.y[2] - T.y[0]) * (px - T.x[2]) + double(T.x[0] - T.x[2]) * (py - T.y[2])) / den, w2 = 1 - w0 - w1;
+      if (w0 < -slack || w1 < -slack || w2 < -slack) continue; w0 = std::max(0.0, w0); w1 = std::max(0.0, w1); w2 = std::max(0.0, w2); const double ws = w0 + w1 + w2; w0 /= ws; w1 /= ws; w2 /= ws;
+      uchar* o = Bt + bpl * y + x * 4; const uchar* ow = Bw + wbpl * y + x * 4; if (ow[3] < 4) continue;
+      const double k = any ? std::clamp(w0 * sw[0] + w1 * sw[1] + w2 * sw[2], 0.0, 1.0) : 0.0; if (k <= 0.01 && !T.fr) continue;
+      // (the painted direction in the world, as the brush meant it — through this triangle's own UV — leaning to the stitched field)
+      const double ox = ow[0] / 127.5 - 1.0, oy = ow[1] / 127.5 - 1.0; Vec3 D = frs[ti].du * ox + frs[ti].dv * oy; { const double l0 = D.length(); if (l0 < 1e-12) continue; D = D * (1.0 / l0); }
+      if (k > 0.01) { Vec3 F = Dv[0] * w0 + Dv[1] * w1 + Dv[2] * w2; const double lf = F.length(); if (lf > 1e-9) { F = F * (1.0 / lf); if (F.dot(D) < 0) F = F * -1.0; D = D * (1 - k) + F * k; const double l1 = D.length(); if (l1 < 1e-9) continue; D = D * (1.0 / l1); } }
+      double a, b;
+      if (T.fr) {   // (01.12, the dark block of rec 20:01 at last: the shader reads the map through the renderer's smooth frame — U made square to V —
+                    //  and on a strip whose UV is skewed the brush's value came out ~10° off; written in that frame, it comes out as meant)
+        Vec3 N = T.sn[0] * w0 + T.sn[1] * w1 + T.sn[2] * w2; const double ln = N.length(); if (ln < 1e-9) continue; N = N * (1.0 / ln);
+        Vec3 t = T.st[0] * w0 + T.st[1] * w1 + T.st[2] * w2; t = t - N * N.dot(t); const double lt = t.length(); if (lt < 1e-9) continue; t = t * (1.0 / lt);
+        const Vec3 Bd = N.cross(t).normalized(), Tu = (T.sw[0] * w0 + T.sw[1] * w1 + T.sw[2] * w2) < 0 ? t * -1.0 : t;
+        const Vec3 Dp = D - N * N.dot(D); a = Dp.dot(Tu); b = Dp.dot(Bd); }
+      else { const double g11 = frs[ti].du.dot(frs[ti].du), g12 = frs[ti].du.dot(frs[ti].dv), g22 = frs[ti].dv.dot(frs[ti].dv), gd = g11 * g22 - g12 * g12; if (gd <= 1e-30) continue;
+        const double r1 = D.dot(frs[ti].du), r2 = D.dot(frs[ti].dv); a = (r1 * g22 - r2 * g12) / gd; b = (r2 * g11 - r1 * g12) / gd; }
+      const double l = std::hypot(a, b); if (l < 1e-12) continue; a /= l; b /= l; if (a * ox + b * oy < 0) { a = -a; b = -b; }
+      o[0] = uchar(std::clamp(a * 127.5 + 127.5, 0.0, 255.0) + 0.5); o[1] = uchar(std::clamp(b * 127.5 + 127.5, 0.0, 255.0) + 0.5); } }
+}
+static int flowSmoothReach(int w) { return std::max(3, w / 160); }   // (25 texels at 4K: past the triangles' size on a garment)
+// (the lines' sides made one over each piece of the smoothed map: a line has no side for the highlight, but strokes back and forth left
+//  stripes of opposite directions, and the texture's filtering between +d and −d read nothing — a dotted line along every stripe's edge.
+//  Each joined piece of an island is gone through texel by texel, each taking its neighbour's side; the piece as a whole then turned the
+//  way most of the painted directions in it went (orig: the map before smoothing). Over the whole map at once — tiles would choose apart)
+static void flowSidesOne(QImage& im, const QImage& orig, const QImage* ids, const std::vector<QRect>& rs) {
+  const int W = im.width(), H = im.height(); const size_t N = size_t(W) * size_t(H); if (!N || orig.size() != im.size()) return;
+  const bool useIds = ids && ids->size() == im.size();
+  uchar* const B = im.bits(); const qsizetype bpl = im.bytesPerLine(); const uchar* const O = orig.constBits(); const qsizetype obpl = orig.bytesPerLine();
+  const uchar* const I = useIds ? ids->constBits() : nullptr; const qsizetype ibpl = useIds ? ids->bytesPerLine() : 0;
+  auto idOf = [&](int x, int y) { return I ? (reinterpret_cast<const quint32*>(I + ibpl * y)[x] & 0xFFFFFFu) : 1u; };
+  std::vector<char> seen(N, 0); std::vector<qint32> q; q.reserve(1 << 16);   // (a piece's texels: turned over at once when most of the paint in it goes the other way)
+  for (const QRect& rr : rs) for (int y0 = rr.top(); y0 <= rr.bottom(); y0++) for (int x0 = rr.left(); x0 <= rr.right(); x0++) {   // (only round the paint: the tiles smoothed)
+    const size_t s0 = size_t(y0) * W + x0; if (seen[s0] || !B[bpl * y0 + x0 * 4 + 3] || (I && !idOf(x0, y0))) continue;   // (the gaps: padded afterwards)
+    double vote = 0, c2 = 0, s2 = 0; seen[s0] = 1; q.assign(1, qint32(s0));
+    for (size_t h = 0; h < q.size(); h++) { const int x = int(size_t(q[h]) % W), y = int(size_t(q[h]) / W); const uchar* p = B + bpl * y + x * 4; const float ux = p[0] / 127.5f - 1.f, uy = p[1] / 127.5f - 1.f;
+      { const double wa = p[3] / 255.0; c2 += wa * (double(ux) * ux - double(uy) * uy); s2 += wa * 2.0 * ux * uy; }   // (the piece's own line: the mean of the doubled angles)
+      const uchar* o = O + obpl * y + x * 4; if (o[3]) vote += (ux * (o[0] / 127.5f - 1.f) + uy * (o[1] / 127.5f - 1.f)) * o[3];
+      const quint32 g = idOf(x, y); const int nb[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+      for (const auto& d : nb) { const int xx = x + d[0], yy = y + d[1]; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; const size_t j = size_t(yy) * W + xx;
+        uchar* r = B + bpl * yy + xx * 4; if (seen[j] || !r[3] || idOf(xx, yy) != g) continue;
+        if ((r[0] / 127.5f - 1.f) * ux + (r[1] / 127.5f - 1.f) * uy < 0) { r[0] = uchar(255 - r[0]); r[1] = uchar(255 - r[1]); }
+        seen[j] = 1; q.push_back(qint32(j)); } }
+    if (vote < 0) for (qint32 j : q) { uchar* r = B + bpl * (size_t(j) / W) + (size_t(j) % W) * 4; r[0] = uchar(255 - r[0]); r[1] = uchar(255 - r[1]); }
+    // (01.12 rec 18:54: the strands' teeth were counted along the texture's U — on a shell whose U runs along the lock they came out as
+    //  dark blocks along it. Each painted piece keeps its own strand line in blue (0…255 — 0…180° in the picture; 128 — down the picture,
+    //  as before): the shader counts the strands across that line, straight over the whole piece)
+    { double a = 0.5 * std::atan2(s2, c2); if (a < 0) a += 3.14159265358979; const uchar bl = c2 * c2 + s2 * s2 > 1e-12 ? uchar(std::clamp(a / 3.14159265358979 * 255.0 + 0.5, 0.0, 255.0)) : uchar(128);
+      for (qint32 j : q) B[bpl * (size_t(j) / W) + (size_t(j) % W) * 4 + 2] = bl; } }
+}// (the same over a whole picture: only round what is painted — a 4K map in full would be 0.7 GB of sums; ids at the picture's size or null)
+static QString smoothFlowPainted(QImage& im, const QImage* ids, int R) { QElapsedTimer st; st.start(); QStringList tl;
+  // (in tiles of 512 with the reach round them, read from the picture as it was; a tile with nothing painted near it is left — 01.12: a few
+  //  dabs in a far corner made the box round the paint the whole 4K map, 1 s a refresh)
+  if (im.format() != QImage::Format_RGBA8888) return {}; const QImage src = im; const bool useIds = ids && ids->size() == im.size(); const int T = 512, M = 3 * R; std::vector<QRect> rs;
+  // (the tiles with paint near them found, then smoothed side by side — one a core — and laid in)
+  struct Job { QRect tile, ext; QImage piece; }; std::vector<Job> jobs;
+  for (int ty = 0; ty < im.height(); ty += T) for (int tx = 0; tx < im.width(); tx += T) {
+    const QRect tile = QRect(tx, ty, T, T).intersected(im.rect()), ext = tile.adjusted(-M, -M, M, M).intersected(im.rect());
+    bool any = false; for (int y = ext.top(); y <= ext.bottom() && !any; y++) { const uchar* p = src.constScanLine(y); for (int x = ext.left(); x <= ext.right(); x++) if (p[x * 4 + 3]) { any = true; break; } }
+    if (any) { jobs.push_back({tile, ext, {}}); rs.push_back(tile); } }
+  { std::atomic<size_t> next{0}; auto run = [&] { for (;;) { const size_t k = next.fetch_add(1); if (k >= jobs.size()) return; Job& j = jobs[k];
+        j.piece = src.copy(j.ext); QImage idp; if (useIds) idp = ids->copy(j.ext); smoothFlowMap(j.piece, useIds ? &idp : nullptr, R, true); } };
+    const int nt = std::clamp(int(std::thread::hardware_concurrency()), 1, 12); std::vector<std::thread> ts; for (int k = 1; k < nt && size_t(k) < jobs.size(); k++) ts.emplace_back(run); run(); for (auto& t : ts) t.join(); }
+  { QPainter pp(&im); pp.setCompositionMode(QPainter::CompositionMode_Source);
+    for (const Job& j : jobs) pp.drawImage(j.tile.topLeft(), j.piece, QRect(j.tile.topLeft() - j.ext.topLeft(), j.tile.size())); } tl << QString("tiles %1: %2 ms").arg(jobs.size()).arg(st.restart()); if (rs.empty()) return tl.join(", "); flowSidesOne(im, src, useIds ? ids : nullptr, rs); tl << QString("sides %1 ms").arg(st.restart()); flowPadGaps(im, useIds ? ids : nullptr, 4, rs); tl << QString("pad %1 ms").arg(st.restart()); return tl.join(", "); }
+
 // (each UV set's toon maps composed from the Paint room's layers: the maps with layers in the set — the others left out, their modules
 //  take their plain values; the gray masks laid over their ground as the shader will read them)
 void MainWindow::toonMapsRefresh(const QString& onlySet) {
-  auto& T = scene_.toonView;
+  auto& T = scene_.toonView; qint64 tmrNs[6] = {0, 0, 0, 0, 0, 0};   // (checks: where a refresh's time goes — toontrace)
   if (!paint_ || paint_->doc.width() <= 0) { T.maps.clear(); viewport_->requestUpdate(); return; }
   paint::Document& d = paint_->doc; const QString cur = d.activeSet(); const int cw = d.width(), chh = d.height();
   using C = paint::Channel;   // (per slot: the Paint room's map; Count — not a painted map: the normal map made from the bump and the bake, the face SDF from its file)
-  static const paint::Channel chOf[toon::SlotCount] = {C::Color, C::Shade, C::ShadowMask, C::Specular, C::Rim, C::Emission, C::Count, C::Flow, C::Count, C::Outline, C::OverHair, C::MatId};
+  static const paint::Channel chOf[toon::SlotCount] = {C::Color, C::Shade, C::ShadowMask, C::Specular, C::Rim, C::Emission, C::Count, C::Flow, C::FaceSdf, C::Outline, C::OverHair, C::MatId, C::Roughness, C::Metallic, C::Opacity, C::Count, C::Count, C::Glitter, C::HeadBall};
   std::vector<QString> names; if (onlySet.isEmpty()) names = viewport_->uvSetNamesAll(); else names.push_back(onlySet);
   for (const QString& name : names) {
     if (name.isEmpty()) continue; const QSize sz = name == cur ? QSize(cw, chh) : d.setSize(name); if (sz.isEmpty()) continue;
-    if (name != d.activeSet()) { d.ensureLoaded(name); d.setActiveSet(name, sz.width(), sz.height()); }
+    { QElapsedTimer qw; qw.start(); if (name != d.activeSet()) { d.ensureLoaded(name); d.setActiveSet(name, sz.width(), sz.height()); } tmrNs[0] += qw.nsecsElapsed(); }
+    QByteArray docSig;   // (02.12 rec, "still a delay": the document's make-up turned into text for each of the 18 maps — 38 layers, at every live refresh)
     auto& M = T.maps[name];
+    // (30.11 rec: 214 stalls, 62 s — every pause of the brush composed each set it touched whole, 4K × 36 layers. Only the part the strokes
+    //  changed is composed now and laid into the picture there; the whole map when the layers themselves changed, or nothing says where)
+    // (30.11 rec 18:26: a projected stroke touches UV islands all over the texture — one rectangle round them was nearly the whole map; the
+    //  parts are kept apart now and each composed on its own)
+    // (30.11 rec 19:42, "the brush began to lag": the layers changed — a layer only clicked in the list too — marked every set stale, and only a
+    //  refresh of all of them took the mark off; the brush's pause refreshes the set painted alone, so from then on every stroke composed
+    //  its 4K map whole, 0.3 s. The mark is taken off a set when that set is refreshed; and a map whose layers are made up as they were
+    //  when last composed (a layer picked, not changed) still takes only the parts painted)
+    const bool allSt = toonAllStale_ && !toonAllDone_.count(name);
+    std::vector<QRect> parts; { const bool whole = toonDirtyWhole_.count(name) || !toonDirtyRect_.count(name);
+      if (!whole) for (const QRect& r : toonDirtyRect_[name]) { const QRect q = r.adjusted(-2, -2, 2, 2).intersected(QRect(QPoint(0, 0), sz)); if (!q.isEmpty()) parts.push_back(q); }
+      toonDirtyWhole_.erase(name); toonDirtyRect_.erase(name); }
     for (int s = 0; s < toon::SlotCount; s++) {
       const paint::Channel ch = chOf[s]; QImage img;
-      if (s == toon::SNormal) img = paint_->normalResult();
-      else if (ch != C::Count && ch == C::Flow) { if (d.hasLayers(ch)) img = d.compose(ch).convertToFormat(QImage::Format_RGBA8888); }
-      else if (ch != C::Count && d.hasLayers(ch)) {
-        img = d.compose(ch).convertToFormat(QImage::Format_ARGB32);
-        const paint::MapInfo& mi = paint::mapInfo(ch);
-        if (mi.gray) { const int gr = qRed(mi.ground);   // (a mask over its ground: 50 % gray, black or white where nothing is painted)
-          for (int y = 0; y < img.height(); y++) { QRgb* q = reinterpret_cast<QRgb*>(img.scanLine(y));
-            for (int x = 0; x < img.width(); x++) { const int a = qAlpha(q[x]), l = (qRed(q[x]) * 299 + qGreen(q[x]) * 587 + qBlue(q[x]) * 114) / 1000, v = (l * a + gr * (255 - a)) / 255; q[x] = qRgb(v, v, v); } } }
-      }
+      // (30.11: only the maps painted in this set are composed — a 4K set's twelve maps on every pause of the brush were 0.5–3 s of a frozen
+      //  window; an empty one has no picture: no material takes it)
+      if (s == toon::SFlowUV) {   // (the hair flows' coordinates: baked from the meshes' flows, not painted)
+        QElapsedTimer qf; qf.start(); const QByteArray sg = flowSigOf(name); tmrNs[2] += qf.nsecsElapsed(); auto& old = toonSig_[name][size_t(s)];
+        if (sg == old && (sg.isEmpty() || !M[size_t(s)].first.isNull())) continue; old = sg;
+        const QImage pic = sg.isEmpty() ? QImage() : flowCoordsBake(name, sz); M[size_t(s)] = {pic, pic.isNull() ? 0 : ++T.mapsRev}; continue; }
+      QElapsedTimer qn; qn.start(); const bool need = s == toon::SBase || (s == toon::SNormal ? (d.holdsPaint(name, C::Height) || d.holdsPaint(name, C::BakeMask) || paint_->baked.contains("normal")) : ch != C::Count && d.holdsPaint(name, ch)); tmrNs[1] += qn.nsecsElapsed();
+      if (!need) { M[size_t(s)] = {QImage(), 0}; toonSig_[name][size_t(s)].clear(); continue; }
+      // (30.11 rec: a set's maps were all composed again when any of them changed — the base colour of a 4K set with 36 layers, 1.3 s, after
+      //  a fill of its Shade colour; the library opened 2.9 s late. A map whose layers are as they were keeps its picture)
+      if (ch == C::FaceSdf) {   // (the face SDF: made in the background from its steps — the picture as made, not a mix of layers)
+        const QByteArray sg = d.sdfSig() + '|' + QByteArray::number(d.sdfOf() ? d.sdfOf()->cacheKey() : 0); auto& old = toonSig_[name][size_t(s)];
+        if (sg == old && !M[size_t(s)].first.isNull()) continue; old = sg; const QImage pic = d.sdfPicture(); M[size_t(s)] = {pic, pic.isNull() ? 0 : ++T.mapsRev}; continue; }
+      // (01.12 rec 16:25, "erased on the map, not on the model": a stroke paints into the layer's picture in place — its key, which the
+      //  make-up below reads, need not change, and a map that looked the same was left with the stroke missing in the shader. The maps the
+      //  brush writes and the one shown carry the set's count of pixel changes too: changed whenever anything was painted in the set)
+      const auto touches = [&](C c) { if (!paint_) return false; if (c == C::Flow && !flowTouched_.count(name)) return false; for (C b : paint_->brushMaps()) if (b == c) return true;   // (the brush and the eraser: its maps; the other tools — fill, blur, smudge… — the map shown)
+        return c == paint_->modeChannel() && paint_->tool != "brush" && paint_->tool != "eraser"; };
+      QByteArray sig; bool madeUp = false; if (s != toon::SNormal && ch != C::Count) { { QElapsedTimer qs; qs.start(); if (docSig.isEmpty()) docSig = d.sigJson(); sig = d.composeSig(ch, true, docSig); tmrNs[3] += qs.nsecsElapsed(); } if (touches(ch)) sig += "|px" + QByteArray::number(toonPixRev_[name]); auto& old = toonSig_[name][size_t(s)]; if (sig == old && !M[size_t(s)].first.isNull()) { if (toonTrace) *toonTrace << QString("%1/%2 same — left").arg(name, toon::slotName(s)); continue; } old = sig;
+        const QByteArray ss = d.composeSig(ch, false, docSig); auto& os = toonSigS_[name][size_t(s)]; madeUp = ss != os; os = ss; }   // (the layers' make-up changed: not a part — the whole map)
+      auto grayOver = [](QImage& im, const paint::MapInfo& mi) { if (!mi.gray || im.isNull()) return; const int gr = qRed(mi.ground);   // (a mask over its ground: 50 % gray, black or white where nothing is painted)
+        uchar* const b = im.bits(); const qsizetype bpl = im.bytesPerLine(); const int W = im.width(), H = im.height();   // (30.11 rec: 25 s of a session on one core — now on every core)
+        auto rows = [&](int y0, int y1) { for (int y = y0; y < y1; y++) { QRgb* q = reinterpret_cast<QRgb*>(b + bpl * y);
+          for (int x = 0; x < W; x++) { const int a = qAlpha(q[x]), l = (qRed(q[x]) * 299 + qGreen(q[x]) * 587 + qBlue(q[x]) * 114) / 1000, v = (l * a + gr * (255 - a)) / 255; q[x] = qRgb(v, v, v); } } };
+        const int nt = qint64(W) * H < 250000 ? 1 : std::clamp(int(std::thread::hardware_concurrency()), 1, 12);
+        if (nt <= 1) rows(0, H); else { const int band = (H + nt - 1) / nt; std::vector<std::thread> ts; for (int k = 1; k < nt && k * band < H; k++) ts.emplace_back(rows, k * band, std::min(H, (k + 1) * band)); rows(0, std::min(H, band)); for (auto& t : ts) t.join(); } };
+      QElapsedTimer st; st.start(); const QString how = !parts.empty() ? QString("parts %1").arg(parts.size()) : QString("whole");
+      const QImage& had = M[size_t(s)].first;
+      if (!parts.empty() && !(allSt && madeUp) && s != toon::SNormal && ch != C::Count && ch != C::Flow && had.size() == sz && had.format() == (ch == C::Flow ? QImage::Format_RGBA8888 : QImage::Format_ARGB32) && d.hasLayers(ch)) {
+        // (02.12: laid straight into the picture the material reads — the renderer keeps no copy of it any more, so no 4K copy here)
+        QImage& tgt = M[size_t(s)].first; QPainter pp(&tgt); pp.setCompositionMode(QPainter::CompositionMode_Source);   // (the flow too — 30.11: combed, the hair's highlight follows at each pause)
+        for (const QRect& part : parts) { ProfScope pc("tmrComposePart"); QImage piece = d.compose(ch, part).convertToFormat(had.format()); grayOver(piece, paint::mapInfo(ch)); pp.drawImage(part.topLeft(), piece); }
+        pp.end(); img = tgt;   // (the parts laid in, in place)
+        { auto& P = T.parts[name][size_t(s)]; const qint64 oldRev = M[size_t(s)].second, newRev = T.mapsRev + 1;   // (M below takes ++mapsRev: this one)
+          if (!P.segs.empty() && P.segs.back().to != oldRev) P.segs.clear(); P.segs.push_back({oldRev, newRev, parts}); if (P.segs.size() > 16) P.segs.erase(P.segs.begin()); } }
+      else if (s == toon::SNormal) { QElapsedTimer qm; qm.start(); img = paint_->normalResult(); tmrNs[4] += qm.nsecsElapsed(); if (!had.isNull() && img.cacheKey() == had.cacheKey()) continue; }   // (02.12: the same picture — not a new one for the renderer to compare whole)
+      else if (ch != C::Count && ch == C::Flow) { if (d.hasLayers(ch)) { QElapsedTimer ft; ft.start();   // (01.12: smoothed for the shader — the map as painted kept: the strokes' parts laid into it, then the whole smoothed)
+          QImage& raw = flowRaw_[name];
+          if (!parts.empty() && !(allSt && madeUp) && raw.size() == sz && raw.format() == QImage::Format_RGBA8888) { QPainter pp(&raw); pp.setCompositionMode(QPainter::CompositionMode_Source);
+            for (const QRect& part : parts) pp.drawImage(part.topLeft(), d.compose(ch, part).convertToFormat(QImage::Format_RGBA8888)); }
+          else raw = d.compose(ch).convertToFormat(QImage::Format_RGBA8888);
+          img = raw;   // (shared: the smoothing writes its own copy)
+          const qint64 tc = ft.restart(); const paint::IslandMap& im = viewport_->paintIslands(name, img.width(), img.height()); const qint64 ti = ft.restart();
+          // (on another thread while the brush goes on — the map before stays shown till the new one is made: 0.2 s of a 4K set's smoothing
+          //  was the window held at every pause of the brush. The first picture of a set, an export, a check: waited for)
+          const quint64 gen = ++flowGen_[name];
+          int nvSt = 0; std::vector<FlowTri> trisSt = flowTrisOf(scene_, name, img.size(), &nvSt);
+          if (!had.isNull() && !flowSync_) { const QImage ids = im.ids.size() == img.size() ? im.ids : QImage(); const int R = flowSmoothReach(img.width());
+            QPointer<MainWindow> self(this); const int slot = s;
+            std::thread([self, raw = img, ids, R, name, gen, slot, tris = std::move(trisSt), nvSt]() mutable { smoothFlowPainted(raw, ids.isNull() ? nullptr : &ids, R); stitchFlowSeams(raw, tris, nvSt, R);
+              QMetaObject::invokeMethod(qApp, [self, raw, name, gen, slot] { if (!self || self->flowGen_[name] != gen) return;
+                auto& T2 = self->scene_.toonView; T2.maps[name][size_t(slot)] = {raw, ++T2.mapsRev}; self->viewport_->requestUpdate(); }, Qt::QueuedConnection); }).detach();
+            if (toonTrace) *toonTrace << QString("%1/flow: compose %2 ms, smoothing on its own thread").arg(name).arg(tc);
+            continue; }
+          QString sm = smoothFlowPainted(img, im.ids.size() == img.size() ? &im.ids : nullptr, flowSmoothReach(img.width()));
+          { QElapsedTimer stt; stt.start(); stitchFlowSeams(img, trisSt, nvSt, flowSmoothReach(img.width())); sm += QString(", seams %1 ms (%2 triangles)").arg(stt.elapsed()).arg(trisSt.size()); }
+          if (toonTrace) *toonTrace << QString("%1/flow: compose %2 ms, islands %3 ms, smoothed %4 ms").arg(name).arg(tc).arg(ti).arg(ft.elapsed()) + " (" + sm + ")"; } }
+      else if (ch != C::Count && d.hasLayers(ch)) { img = d.compose(ch).convertToFormat(QImage::Format_ARGB32); grayOver(img, paint::mapInfo(ch)); }
+      if (T.parts.count(name)) { auto& P = T.parts[name][size_t(s)]; if (P.segs.empty() || P.segs.back().to != T.mapsRev + 1) P.segs.clear(); }   // (made whole: no parts to go by)
       M[size_t(s)] = {img, img.isNull() ? 0 : ++T.mapsRev};
+      if (toonTrace) *toonTrace << QString("%1/%2 %3 %4 ms").arg(name, toon::slotName(s), !parts.empty() && allSt && madeUp ? QString("whole (made up anew)") : how).arg(st.elapsed());
     }
   }
-  if (d.activeSet() != cur) d.setActiveSet(cur, cw, chh);
+  { QElapsedTimer qb; qb.start(); if (d.activeSet() != cur) d.setActiveSet(cur, cw, chh); tmrNs[5] += qb.nsecsElapsed(); }
+  if (toonTrace) *toonTrace << QString("timing: switch %1 need %2 flowsig %3 sig %4 normal %5 back %6 ms").arg(tmrNs[0] / 1e6, 0, 'f', 1).arg(tmrNs[1] / 1e6, 0, 'f', 1).arg(tmrNs[2] / 1e6, 0, 'f', 1).arg(tmrNs[3] / 1e6, 0, 'f', 1).arg(tmrNs[4] / 1e6, 0, 'f', 1).arg(tmrNs[5] / 1e6, 0, 'f', 1);
+  if (onlySet.isEmpty()) { toonStale_.clear(); toonAllStale_ = false; toonAllDone_.clear(); flowTouched_.clear(); } else { toonStale_.erase(onlySet); flowTouched_.erase(onlySet); if (toonAllStale_) toonAllDone_.insert(onlySet); }
   viewport_->requestUpdate();
 }
 
 // (where the head is: Head Collision's middle; else the parts over the hair; else an object named Head — its middle, a size for the axes)
+// (30.11: the head guessed by the HEAD tags took Moon Enchanter's whole body — every mesh wears the tag, and its "Head" mesh is the whole
+//  body in three UV sets; the polygons of the UV set the face SDF is for are the head)
+bool MainWindow::toonHeadGuessSet(const QString& set, double c[3], double& sz) const {
+  Box3 bx;
+  for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh || !it.poly) continue; const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); if (!B) continue;
+    int si = -1; for (size_t k = 0; k < B->uvSetNames.size(); k++) if (B->uvSetNames[k] == set) si = int(k); if (si < 0) continue;
+    const Affine M = it.base ? meshmods::meshMatrix(scene_, it) : Affine();
+    for (int f = 0; f < B->faceCount(); f++) { if (size_t(f) >= B->faceSets.size() || !(B->faceSets[size_t(f)] >> si & 1u)) continue;
+      for (int k = B->faceStart[size_t(f)]; k < B->faceStart[size_t(f) + 1]; k++) bx.expand(M.apply(B->pos[size_t(B->faceVerts[size_t(k)])])); } }
+  if (bx.empty()) return toonHeadGuess(c, sz);
+  const Vec3 m = bx.center(); c[0] = m.x; c[1] = m.y; c[2] = m.z; sz = std::max(1.0, bx.size().length() * 0.3); return true;
+}
+void MainWindow::toonHeadEnsure(const QString& set) {
+  auto& L = scene_.toonView.lib; if (L.head.on) return; double c[3], sz = 20; if (!toonHeadGuessSet(set, c, sz)) return;
+  L.head.on = true; for (int i = 0; i < 3; i++) L.head.pos[i] = c[i]; L.head.size = sz; L.head.yaw = 0; L.head.pitch = 0;
+  ui::toast(tr("The head locator put on the head facing the front view — the face SDF turns by it (the Material Library)"));
+}
 bool MainWindow::toonHeadGuess(double c[3], double& size) const {
+  // (01.12 — Moon's main project: "On the head" put the locator in the belly, 71 units wide — every mesh wears the HEAD tag there, the
+  //  whole body taken; the hair's ball round such a "head" lit the hair as one flat lamp. The head's own polygons first: the UV set a face
+  //  SDF material is worn on, else a UV set named as the head or the face)
+  { static bool busy = false;
+    if (!busy) { busy = true; QString pick; const auto& L = scene_.toonView.lib;
+      for (const auto& [ks, n] : viewport_->matLibSetCounts()) { (void)n; if (!ks.first.isEmpty() && !ks.second.isEmpty() && L.hasKey(ks.first) && toon::flag(L.paramsOfKey(ks.first), "sdfOn") && !toon::str(L.paramsOfKey(ks.first), "sdfPath").isEmpty()) { pick = ks.second; break; } }
+      if (pick.isEmpty()) for (const QString& n : viewport_->uvSetNamesAll()) if (n.contains("head", Qt::CaseInsensitive) || n.contains("face", Qt::CaseInsensitive)) { pick = n; break; }
+      bool ok = false; if (!pick.isEmpty()) { Box3 bx;   // (that set's polygons: found only if there are any — no falling back into this guess)
+        for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh || !it.poly) continue; const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); if (!B) continue;
+          int si = -1; for (size_t k = 0; k < B->uvSetNames.size(); k++) if (B->uvSetNames[k] == pick) si = int(k); if (si < 0) continue;
+          for (int f = 0; f < B->faceCount(); f++) if (size_t(f) < B->faceSets.size() && (B->faceSets[size_t(f)] >> si & 1u)) { bx.expand(B->pos[size_t(B->faceVerts[size_t(B->faceStart[size_t(f)])])]); break; } }
+        if (!bx.empty()) ok = toonHeadGuessSet(pick, c, size); }
+      busy = false; if (ok) return true; } }
   auto boxOf = [&](const std::function<bool(const Item&)>& take) { Box3 b; for (const auto& [id, it] : scene_.items) if (it.poly && take(it)) b.unite(it.poly->bounds()); return b; };
   Box3 b = boxOf([](const Item& it) { return it.headTag; });
-  if (b.empty()) { const auto& L = scene_.toonView.lib; b = boxOf([&](const Item& it) { for (const auto& s : viewport_->uvSets(it.id)) if (L.roleFor(it.id, s.name) == "over") return true; return false; }); }
+  if (b.empty()) { const auto& L = scene_.toonView.lib; std::set<QString> over; for (const auto& m : L.mats) if (int(toon::num(toon::merged(m.params, {}), "role") + 0.5) == 2) over.insert("m:" + m.id);   // (the parts over the hair: what wears an over-the-hair material)
+    for (const auto& i : L.insts) if (int(toon::num(L.paramsOf(i.id), "role") + 0.5) == 2) over.insert("i:" + i.id);
+    std::set<int> ids; for (const auto& [id, fs] : viewport_->matLibFaces(over)) ids.insert(id); b = boxOf([&](const Item& it) { return ids.count(it.id) > 0; }); }
   if (b.empty()) b = boxOf([](const Item& it) { return it.type == ItemType::IMesh && it.name.compare("Head", Qt::CaseInsensitive) == 0; });
   if (b.empty()) return false;
   const Vec3 m = b.center(); c[0] = m.x; c[1] = m.y; c[2] = m.z; size = std::max(1.0, b.size().length() * 0.3); return true;
@@ -3275,51 +5117,228 @@ bool MainWindow::toonHeadGuess(double c[3], double& size) const {
 // the shader written out for the engines (Release V2\Shader Plan, stage 6): every UV set's toon maps as PNG, hh_toon.json — the materials,
 // the instances, who wears which with its packed parameters (the same 32 float4 the viewport's shader reads), the roles, the head
 // locator — the shading core (one text: GLSL here and on the website, HLSL in Unreal and Unity) and the import scripts (resources/toon)
-QString MainWindow::toonExport(const QString& dir) {
+// (02.12, the author: "no export window — the program just hangs loading with no sign at all": the export composed every UV set's
+//  maps and wrote ~50 PNG files one by one on the window's own thread — a minute of a frozen window on Moon Enchanter. And "a choice
+//  what the shader is for". Now: the window — for Unreal / Unity / the website, the folder — then Mara's window: the sets composed
+//  one at a time with the bar moving, the files written on every core, Stop between them)
+void MainWindow::toonExportDialog(QWidget* parent) {
+  QWidget* host = parent ? parent : this;
+  QSettings st;
+  QDialog dlg(host); dlg.setWindowTitle(tr("Export the shader")); dlg.setMinimumWidth(500);
+  auto* v = new QVBoxLayout(&dlg); v->setSpacing(6);
+  auto head = [&](const QString& t) { auto* l = new QLabel(t); l->setStyleSheet("font-weight:600"); v->addSpacing(4); v->addWidget(l); return l; };
+  head(tr("For"));
+  const QStringList was = st.value("toon/exportTargets", QStringList{"unreal"}).toStringList();
+  struct T { const char* key; QString label, tip; QCheckBox* box = nullptr; };
+  std::vector<T> ts = {{"unreal", tr("Unreal Engine 5"), tr("unreal/hh_toon_import.py — makes the materials and gives them to the model's meshes")},
+                       {"unity", tr("Unity (URP)"), tr("unity/HHToon.shader and the importer — menu HairHarpy → Import Toon")},
+                       {"web", tr("Website (three.js)"), tr("web/hh_toon.js — the materials for three.js")}};
+  for (T& t : ts) { t.box = new QCheckBox(t.label); t.box->setToolTip(t.tip); t.box->setChecked(was.contains(t.key)); v->addWidget(t.box); }
+  head(tr("Folder"));
+  auto* row = new QHBoxLayout; auto* path = new QLineEdit(st.value("toon/exportDir").toString()); auto* browse = new QToolButton; browse->setText("…");
+  row->addWidget(path, 1); row->addWidget(browse); v->addLayout(row);
+  connect(browse, &QToolButton::clicked, &dlg, [&] { const QString d = QFileDialog::getExistingDirectory(&dlg, tr("Export the shader into"), path->text()); if (!d.isEmpty()) path->setText(d); });
+  // the maps
+  head(tr("Maps"));
+  auto* form = new QFormLayout; form->setLabelAlignment(Qt::AlignLeft); v->addLayout(form);
+  auto* size = new QComboBox; for (int sz : {0, 4096, 2048, 1024, 512}) size->addItem(sz ? QString("%1 px").arg(sz) : tr("As painted"), sz);
+  size->setCurrentIndex(std::max(0, size->findData(st.value("toon/exportMaxSize", 0).toInt())));
+  size->setToolTip(tr("The maps' longest side at most — smaller: less video memory (a map is never made larger)"));
+  form->addRow(tr("Size"), size);
+  auto* pack = new QComboBox; pack->addItem(tr("Each map its own picture"), false); pack->addItem(tr("Masks packed in one (R shadow, G highlight, B rim, A outline)"), true);
+  pack->setCurrentIndex(st.value("toon/exportPack", false).toBool() ? 1 : 0);
+  pack->setToolTip(tr("The four gray masks of a UV set in one RGBA picture: a quarter of the textures and samplers. Unreal only — Unity and the website read each map on its own"));
+  form->addRow(tr("Masks"), pack);
+  // Unreal
+  auto* ueHead = head(tr("Unreal"));
+  auto* uef = new QFormLayout; uef->setLabelAlignment(Qt::AlignLeft); v->addLayout(uef);
+  auto* hier = new QComboBox;
+  hier->addItem(tr("Material → model → HairHarpy materials → parts"), "full");
+  hier->addItem(tr("Material → model → parts"), "master");
+  hier->addItem(tr("Material → parts"), "flat");
+  hier->setCurrentIndex(std::max(0, hier->findData(st.value("toon/exportHierarchy", "full").toString())));
+  hier->setToolTip(tr("The instances' chain. Each sets only what differs from its parent: a value turned higher up reaches every part below it. "
+                      "Model — one master instance for the whole model (Global: Brightness, the head locator); HairHarpy materials — one per M_Default, M_Skin…"));
+  uef->addRow(tr("Hierarchy"), hier);
+  const QString project = QFileInfo(scene_.path).completeBaseName();
+  auto* model = new QLineEdit(st.value("toon/exportUeModel").toString()); model->setPlaceholderText(project.isEmpty() ? tr("the project's name") : project);
+  model->setToolTip(tr("The master instance's name: MI_<model>"));
+  uef->addRow(tr("Model name"), model);
+  auto* ueFolder = new QLineEdit(st.value("toon/exportUeFolder").toString()); ueFolder->setPlaceholderText(tr("beside the model's meshes"));
+  ueFolder->setToolTip(tr("Where Textures/ and Materials/ are made, as /Game/Characters/Name — empty: the folder the model's meshes are in"));
+  uef->addRow(tr("Folder in Unreal"), ueFolder);
+  auto* pull = new QDoubleSpinBox; pull->setRange(0, 20); pull->setDecimals(1); pull->setSingleStep(0.5); pull->setSuffix(tr(" cm"));
+  pull->setValue(st.value("toon/exportUePull", 3.0).toDouble());
+  pull->setToolTip(tr("The parts over the hair (brows, lashes) drawn this much nearer the camera: in front of the fringe lying closer than that"));
+  uef->addRow(tr("Brows over the fringe"), pull);
+  auto* outl = new QCheckBox(tr("Outline")); outl->setChecked(st.value("toon/exportUeOutline", true).toBool());
+  outl->setToolTip(tr("The outline's materials (MIO_) in the mesh slots' Overlay Material"));
+  auto* nanite = new QCheckBox(tr("Turn Nanite off")); nanite->setChecked(st.value("toon/exportUeNanite", true).toBool());
+  nanite->setToolTip(tr("Nanite off on the meshes that get the materials (a character needs none; the outline and the brows move the vertices)"));
+  auto* rebuild = new QCheckBox(tr("Make M_HHToon and its functions anew")); rebuild->setChecked(st.value("toon/exportUeRebuild", false).toBool());
+  rebuild->setToolTip(tr("Off: M_HHToon and the MF_HH_ functions already made by this version are kept with your nodes in them; on: made anew (your nodes in them are lost)"));
+  v->addWidget(outl); v->addWidget(nanite); v->addWidget(rebuild);
+  QList<QWidget*> ueOnly{hier, model, ueFolder, pull, outl, nanite, rebuild};
+  auto* bb = new QDialogButtonBox; auto* go = bb->addButton(tr("Export"), QDialogButtonBox::AcceptRole); bb->addButton(QDialogButtonBox::Cancel); v->addSpacing(6); v->addWidget(bb);
+  auto okNow = [&] { bool any = false; for (const T& t : ts) any = any || t.box->isChecked(); go->setEnabled(any && !path->text().trimmed().isEmpty());
+    const bool ue = ts[0].box->isChecked(), others = ts[1].box->isChecked() || ts[2].box->isChecked();
+    for (QWidget* w : ueOnly) w->setEnabled(ue); ueHead->setEnabled(ue);
+    pack->setEnabled(ue && !others); if (others) pack->setCurrentIndex(0); };
+  for (const T& t : ts) connect(t.box, &QCheckBox::toggled, &dlg, okNow); connect(path, &QLineEdit::textChanged, &dlg, okNow); okNow();
+  connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept); connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+  if (dlg.exec() != QDialog::Accepted) return;
+  ToonExportOpts o;
+  for (const T& t : ts) if (t.box->isChecked()) o.targets << t.key;
+  o.maxSize = size->currentData().toInt(); o.packMasks = pack->isEnabled() && pack->currentData().toBool();
+  o.hierarchy = hier->currentData().toString(); o.ueModel = model->text().trimmed(); o.ueFolder = ueFolder->text().trimmed();
+  o.ueOutline = outl->isChecked(); o.ueNaniteOff = nanite->isChecked(); o.ueRebuild = rebuild->isChecked(); o.ueOverPull = pull->value();
+  const QString dir = QDir::cleanPath(path->text().trimmed());
+  st.setValue("toon/exportTargets", o.targets); st.setValue("toon/exportDir", dir); st.setValue("toon/exportMaxSize", o.maxSize);
+  st.setValue("toon/exportPack", pack->currentData().toBool()); st.setValue("toon/exportHierarchy", o.hierarchy); st.setValue("toon/exportUeModel", o.ueModel);
+  st.setValue("toon/exportUeFolder", o.ueFolder); st.setValue("toon/exportUeOutline", o.ueOutline); st.setValue("toon/exportUeNanite", o.ueNaniteOff);
+  st.setValue("toon/exportUeRebuild", o.ueRebuild); st.setValue("toon/exportUePull", o.ueOverPull);
+  auto* pr = new MaraProgress(host, tr("Exporting the shader"), 1);
+  const QString r = toonExport(dir, o, pr);
+  if (r.startsWith('!')) pr->finish(tr("The shader was not exported"), r.mid(1), false, QDir(dir).exists() ? dir : QString());
+  else pr->finish(pr->stopped() ? tr("Stopped") : tr("The shader is exported"), r, !pr->stopped(), dir);
+}
+
+QString MainWindow::toonExport(const QString& dir, const ToonExportOpts& opt, MaraProgress* pr) {
+  const QStringList targets = opt.targets.isEmpty() ? QStringList{"unreal", "unity", "web"} : opt.targets;
+  const bool packMasks = opt.packMasks && targets == QStringList{"unreal"};   // (packed masks: Unreal reads them; the others each map on its own)
   QDir D(dir); if (!D.exists() && !D.mkpath(".")) return "!" + tr("The folder can't be made: %1").arg(dir);
   auto& T = scene_.toonView; if (T.lib.mats.empty()) toonLoadLib();
-  toonMapsRefresh();                                            // (every set's maps from the Paint room's layers, as now)
-  D.mkpath("maps"); int nMaps = 0;
-  // (a set with nothing painted — the Paint room not opened, or no Base colour layers — gets the model's own textures as its Base colour)
-  auto maps = T.maps;
-  for (const QString& name : viewport_->uvSetNamesAll()) { auto& M = maps[name]; if (!M[toon::SBase].first.isNull()) continue;
-    const auto pr = viewport_->uvSetProps(name); const int w = pr.w > 0 ? pr.w : 2048, h = pr.h > 0 ? pr.h : 2048;
-    const QImage pic = modelTexturePicture(name, w, h); if (!pic.isNull()) M[toon::SBase] = {pic.convertToFormat(QImage::Format_ARGB32), 1}; }
-  QJsonObject setsJ;
-  for (const auto& [set, M] : maps) {
-    QJsonObject mj; const QString safe = QString(set).replace(QRegularExpression("[^A-Za-z0-9_.-]"), "_");
-    for (int s = 0; s < toon::SlotCount; s++) { if (M[size_t(s)].first.isNull()) continue;
-      const QString f = QString("maps/%1_%2.png").arg(safe, toon::slotName(s)); if (M[size_t(s)].first.save(D.filePath(f))) { mj[toon::slotName(s)] = f; nMaps++; } }
-    setsJ[set] = QJsonObject{{"maps", mj}}; }
-  QJsonObject files;                                            // (the face SDF pictures copied beside the maps)
-  for (const auto& [path, img] : T.files) if (!img.isNull()) { const QString f = "maps/sdf_" + QFileInfo(path).completeBaseName() + ".png"; if (img.save(D.filePath(f))) files[path] = f; }
-  // (each object's UV set: its instance, its role, its parameters packed with which maps its set has)
+  QElapsedTimer clock; clock.start();
+  // the SmartTextures composed from the Paint room's layers, as now — a set at a time, the bar moving between them (the flow's smoothing
+  // waited for)
+  std::vector<QString> names; for (const QString& n : viewport_->uvSetNamesAll()) if (!n.isEmpty()) names.push_back(n);
+  const int nSets = int(names.size()); if (pr) pr->setTotal(nSets + 1);
+  flowSync_ = true;
+  for (int i = 0; i < nSets; i++) {
+    if (pr && !pr->step(i, tr("Composing the maps of %1 (%2 of %3)…").arg(names[size_t(i)]).arg(i + 1).arg(nSets))) { flowSync_ = false; return tr("Stopped while composing the maps: nothing written."); }
+    toonMapsRefresh(names[size_t(i)]); }
+  flowSync_ = false;
+  const qint64 tCompose = clock.restart();
+  D.mkpath("maps");
+  // (each material slot wearing a library material: a part — the slot's name as the exported model names it, the material's pictures —
+  //  files and SmartTextures — written beside, its parameters packed with which maps it has)
+  auto picOf = [&](const QString& ref) -> QImage { QString set; int slot = -1;
+    if (toon::smartRef(ref, &set, &slot)) { const auto m = T.maps.find(set); return m == T.maps.end() || slot < 0 || slot >= toon::SlotCount ? QImage() : m->second[size_t(slot)].first; }
+    const auto f = T.files.find(ref); return f == T.files.end() ? QImage() : f->second; };
+  // (02.12, "TEXTURE STREAMING POOL OVER 1.523 GiB BUDGET" in Unreal: 49 maps, mostly 4K, the masks 4-channel. A mask is written as one gray
+  //  channel, a colour map without its alpha where all of it is opaque, and a picture two parts wear (the brows' instance reading the
+  //  hair's set) once — the second part names the first one's file)
+  struct Job { QImage img; QString path; int conv = 0; };   // (conv: 1 — gray, 8 bits; 2 — the alpha dropped if all opaque)
+  std::vector<Job> jobs; std::map<QString, QString> fileOfRef;
+  QJsonObject setsJ; std::map<QString, std::array<bool, toon::SlotCount>> hasOf; std::map<QString, QString> sdfOf;
+  auto mapsOf = [&](const QString& key, const QString& slotName) {
+    if (setsJ.contains(slotName)) return; const QJsonObject P = T.lib.paramsOfKey(key); QJsonObject mj; std::array<bool, toon::SlotCount> has{};
+    const QString safe = QString(slotName).replace(QRegularExpression("[^A-Za-z0-9_.-]"), "_");
+    // (packed: shadow mask R, highlight G, rim B, outline width A — gathered, then one picture; their plain values where one is missing)
+    static const int packSlot[4] = {toon::SShadowMask, toon::SSpec, toon::SRim, toon::SOutline}; static const int packDef[4] = {128, 255, 255, 255};
+    QImage packIm[4]; QString packRef; QJsonObject cj;
+    for (int s = 0; s < toon::SlotCount; s++) { QImage img = picOf(toon::str(P, toon::slotFileKey(s))); if (img.isNull()) continue;
+      if (packMasks) { int pi = -1; for (int k = 0; k < 4; k++) if (packSlot[k] == s) pi = k;
+        if (pi >= 0) { packIm[pi] = img; packRef += toon::str(P, toon::slotFileKey(s)) + "|"; has[size_t(s)] = true; cj[toon::slotName(s)] = pi; continue; } }
+      // (the shadows' tint map: the material's Tint, its bottom layer, merged with the painted colours into one map — 30.11)
+      if (s == toon::SShade && img.hasAlphaChannel()) { QImage o(img.size(), QImage::Format_RGB32); o.fill(toon::col(P, "shadeColor")); QPainter pp(&o); pp.drawImage(0, 0, img); pp.end(); img = o; }
+      const QString ref = toon::str(P, toon::slotFileKey(s)) + (s == toon::SShade ? "|" + toon::col(P, "shadeColor").name() : QString());
+      QString f; if (const auto fr = fileOfRef.find(ref); fr != fileOfRef.end()) f = fr->second;
+      else { f = QString("maps/%1_%2.png").arg(safe, toon::slotName(s)); fileOfRef[ref] = f;
+        const bool gray = s == toon::SShadowMask || s == toon::SSpec || s == toon::SRim || s == toon::SOutline || s == toon::SOverHair || s == toon::SGlitter || s == toon::SHeadBall
+                          || s == toon::SOpacity || s == toon::SSdf || s == toon::SRoughness || s == toon::SMetallic || s == toon::SHairShape;
+        jobs.push_back({img, D.filePath(f), gray ? 1 : (s == toon::SFlow || s == toon::SFlowUV) ? 0 : 2}); }
+      has[size_t(s)] = true;
+      if (s == toon::SSdf) sdfOf[slotName] = f; else mj[toon::slotName(s)] = f; }
+    if (!cj.isEmpty()) {
+      QString f; const QString ref = "pack:" + packRef;
+      if (const auto fr = fileOfRef.find(ref); fr != fileOfRef.end()) f = fr->second;
+      else { f = QString("maps/%1_Masks.png").arg(safe); fileOfRef[ref] = f;
+        QSize sz; for (const QImage& im : packIm) if (!im.isNull() && im.width() * im.height() > sz.width() * sz.height()) sz = im.size();
+        QImage out(sz, QImage::Format_ARGB32);
+        QImage src[4]; for (int k = 0; k < 4; k++) if (!packIm[k].isNull()) src[k] = (packIm[k].size() == sz ? packIm[k] : packIm[k].scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)).convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < sz.height(); y++) { QRgb* o = reinterpret_cast<QRgb*>(out.scanLine(y)); const QRgb* rs[4];
+          for (int k = 0; k < 4; k++) rs[k] = src[k].isNull() ? nullptr : reinterpret_cast<const QRgb*>(src[k].constScanLine(y));
+          for (int x = 0; x < sz.width(); x++) { int c[4]; for (int k = 0; k < 4; k++) c[k] = rs[k] ? qRed(rs[k][x]) : packDef[k]; o[x] = qRgba(c[0], c[1], c[2], c[3]); } }
+        jobs.push_back({out, D.filePath(f), 0}); }
+      for (auto it = cj.begin(); it != cj.end(); ++it) mj[it.key()] = f; }
+    QJsonObject sj{{"maps", mj}}; if (!cj.isEmpty()) sj["channels"] = cj;
+    setsJ[slotName] = sj; hasOf[slotName] = has; };
   QJsonArray parts;
+  // (02.12 — UE 5.7: "0 slot(s) assigned": the parts were named by the polygons' mats (MI_Body) while the FBX names its slots by the
+  //  UV sets (Body_UVSet); now each part is the FBX's slot — the UV set the polygons show — wearing the instance most of them wear)
+  std::map<QString, QString> mapsOwner; const auto owners = exportSetOwners(scene_);   // (the slots as the FBX parts them: a second instance in a UV set — a slot of its own)
   for (const auto& [id, it] : scene_.items) { if (it.type != ItemType::IMesh || !it.poly || it.headTag) continue;
-    for (const auto& s : viewport_->uvSets(id)) {
-      const QString inst = T.lib.instFor(id, s.name); std::array<bool, toon::SlotCount> has{};
-      if (auto m = maps.find(s.name); m != maps.end()) for (int k = 0; k < toon::SlotCount; k++) has[size_t(k)] = !m->second[size_t(k)].first.isNull();
-      const QJsonObject P = T.lib.paramsOf(inst); has[toon::SSdf] = files.contains(toon::str(P, "sdfPath"));
-      const auto u = toon::ubo(P, has, T.lib.head); QJsonArray pa; for (float x : u) pa.append(double(x));
-      parts.append(QJsonObject{{"object", it.name}, {"objectId", id}, {"set", s.name}, {"instance", inst}, {"role", T.lib.roleFor(id, s.name)},
-                               {"transparent", toonPartSeeThru(it, s.name)},
-                               {"sdf", files.value(toon::str(P, "sdfPath")).toString()}, {"P", pa}}); } }
+    const PolyMesh* B = it.poly.get(); std::map<QString, std::map<int, int>> slotMats; std::map<QString, QString> slotSet;
+    for (int f = 0; f < B->faceCount(); f++) { QString real = exportSlotName(*B, f); if (real.isEmpty()) real = topo::defaultUvSetName(*B);
+      QString sn = exportSlotOf(scene_, it, f, owners); if (sn.isEmpty()) sn = real; slotSet[sn] = real;
+      slotMats[sn][size_t(f) < B->faceMat.size() ? B->faceMat[size_t(f)] : 0]++; }
+    for (const auto& [slotName, ks] : slotMats) { int k = -1, most = -1; for (const auto& [kk, n] : ks) { const QString kq = viewport_->libKeyOf(it, kk); if (n > most && !kq.isEmpty() && T.lib.hasKey(kq)) { k = kk; most = n; } }
+      if (k < 0) continue; const QString key = viewport_->libKeyOf(it, k);
+      // (the maps: the slot's name — unless another instance in the same slot (the brows' MI_Brows in the hair's set) took it first:
+      //  then <slot>@<instance>, its own pictures; the part's "maps" says which)
+      QString mk = slotName; if (const auto ow = mapsOwner.find(slotName); ow != mapsOwner.end() && ow->second != key) mk = slotName + "@" + T.lib.nameOfKey(key); else mapsOwner[slotName] = key;
+      mapsOf(key, mk); const QJsonObject P = T.lib.paramsOfKey(key); if (toon::shaderOf(P) != "toon") continue;   // (a standard material: its slot and pictures only)
+      const auto u = toon::ubo(P, hasOf[mk], T.lib.head); QJsonArray pa; for (float x : u) pa.append(double(x));
+      const int role = toon::flag(P, "overOn") ? int(toon::num(P, "role") + 0.5) : 0;
+      // (see-through as HairHarpy draws it — Renderer: an Opacity map, or the base map's own alpha when "Map's alpha" is on. 02.12, UE: the
+      //  UnderDress — its Opacity map, no alpha in its base — went out solid; the base's alpha was the only test)
+      const QImage bm = picOf(toon::str(P, "mapBase"));
+      const bool seeThru = !picOf(toon::str(P, "mapOpacity")).isNull() || (toon::flag(P, "alphaFromBase") && !bm.isNull() && bm.hasAlphaChannel());
+      parts.append(QJsonObject{{"object", it.name}, {"objectId", id}, {"set", slotName}, {"maps", mk}, {"instance", T.lib.nameOfKey(key)}, {"role", role == 1 ? "hair" : role == 2 ? "over" : ""},
+                               {"transparent", seeThru}, {"sdf", sdfOf.count(mk) ? sdfOf[mk] : QString()}, {"P", pa}}); } }
+  // the pictures written on every core: the window's thread only moves the bar (Stop: the files begun are finished, no new one begun)
+  const int nJobs = int(jobs.size()); if (pr) pr->setTotal(nSets + nJobs + 1);
+  std::atomic<int> next{0}, done{0}, failed{0}; std::atomic<bool> halt{false};
+  { const int nt = std::clamp(int(std::thread::hardware_concurrency()) - 1, 1, 8); std::vector<std::thread> pool;
+    for (int k = 0; k < std::min(nt, std::max(nJobs, 1)); k++) pool.emplace_back([&] { for (;;) { if (halt) return; const int i = next++; if (i >= nJobs) return;
+        QImage img = jobs[size_t(i)].img;
+        if (opt.maxSize > 0 && std::max(img.width(), img.height()) > opt.maxSize) img = img.scaled(opt.maxSize, opt.maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (jobs[size_t(i)].conv == 1 && img.format() != QImage::Format_Grayscale8 && img.format() != QImage::Format_Grayscale16) img = img.convertToFormat(QImage::Format_Grayscale8);
+        else if (jobs[size_t(i)].conv == 2 && img.hasAlphaChannel()) { const QImage a = img.convertToFormat(QImage::Format_ARGB32); bool opaque = true;
+          for (int y = 0; y < a.height() && opaque; y++) { const QRgb* r = reinterpret_cast<const QRgb*>(a.constScanLine(y)); for (int x = 0; x < a.width(); x++) if (qAlpha(r[x]) < 255) { opaque = false; break; } }
+          if (opaque) img = a.convertToFormat(QImage::Format_RGB888); }
+        QImageWriter w(jobs[size_t(i)].path, "png"); w.setCompression(1); if (!w.write(img)) failed++; done++; } });
+    for (;;) { const int d = done; if (d >= nJobs || (halt && d >= std::min(next.load(), nJobs))) break;
+      if (pr && !halt && !pr->step(nSets + d, tr("Writing the maps: %1 of %2").arg(d).arg(nJobs))) halt = true;
+      QThread::msleep(25); }
+    for (auto& t : pool) t.join(); }
+  const qint64 tWrite = clock.restart();
+  if (halt) return tr("Stopped: %1 of %2 map(s) written, hh_toon.json and the scripts not written.").arg(int(done)).arg(nJobs);
+  if (pr) pr->step(nSets + nJobs, tr("Writing hh_toon.json and the scripts…"));
   QJsonArray insts; for (const auto& i : T.lib.insts) insts.append(QJsonObject{{"id", i.id}, {"name", i.name}, {"material", i.material}, {"over", i.over}, {"params", T.lib.paramsOf(i.id)}});
   QJsonArray mats; for (const auto& m : T.lib.mats) mats.append(QJsonObject{{"id", m.id}, {"name", m.name}, {"params", toon::merged(m.params, {})}});
   QJsonArray slotArr, srgb; for (int s = 0; s < toon::SlotCount; s++) { slotArr.append(toon::slotName(s)); srgb.append(toon::slotSrgb(s)); }
   const QJsonObject J{{"app", "HairHarpy"}, {"format", 1}, {"project", QFileInfo(scene_.path).completeBaseName()}, {"core", "toon_core.glsl"},
     {"slots", slotArr}, {"srgb", srgb}, {"sets", setsJ}, {"materials", mats}, {"instances", insts}, {"parts", parts}, {"head", T.lib.toJson().value("head")},
-    {"normalMap", "OpenGL (green up)"}, {"uv", "row 0 = the picture's top: v_image = 1 - v"}};
+    {"targets", QJsonArray::fromStringList(targets)}, {"normalMap", "OpenGL (green up)"},
+    {"options", QJsonObject{{"maxSize", opt.maxSize}, {"packMasks", packMasks},
+      {"unreal", QJsonObject{{"hierarchy", opt.hierarchy}, {"model", opt.ueModel}, {"folder", opt.ueFolder}, {"outline", opt.ueOutline},
+                             {"naniteOff", opt.ueNaniteOff}, {"rebuild", opt.ueRebuild}, {"overPull", opt.ueOverPull}}}}}, {"uv", "row 0 = the picture's top: v_image = 1 - v"},
+    // (02.12: for the engines to show the parameters by name — each one's key, label, block, kind, range, default and tip; the blocks in
+    //  order; the slots' parameter keys; ubo()'s packing as text; the head locator's axes as the shader takes them)
+    {"params", [] { QJsonArray a; for (const toon::ParamDef& d : toon::params()) a.append(QJsonObject{{"key", d.key}, {"label", d.label}, {"module", d.module},
+        {"kind", QString(QChar(d.kind))}, {"lo", d.lo}, {"hi", d.hi}, {"def", d.kind == 'c' ? QJsonValue(toon::col(QJsonObject(), d.key).name()) : QJsonValue(d.def)}, {"tip", d.tip}}); return a; }()},
+    {"modules", [] { QJsonArray a; for (const toon::ModuleDef& m : toon::modules()) a.append(QJsonObject{{"key", m.key}, {"label", m.name}, {"tip", m.tip}}); return a; }()},
+    {"slotKeys", [] { QJsonArray a; for (int s = 0; s < toon::SlotCount; s++) a.append(toon::slotFileKey(s)); return a; }()},
+    {"layout", toon::uboLayout()},
+    {"headAxes", [&] { const toon::Head& H = T.lib.head; double F[3], U[3], R[3]; H.axes(F, U, R);
+        return QJsonObject{{"on", H.on}, {"pos", QJsonArray{H.pos[0], H.pos[1], H.pos[2]}}, {"fwd", QJsonArray{F[0], F[1], F[2]}}, {"right", QJsonArray{R[0], R[1], R[2]}},
+                           {"up", QJsonArray{U[0], U[1], U[2]}}, {"size", H.size}}; }()}};
   { QSaveFile f(D.filePath("hh_toon.json")); if (!f.open(QIODevice::WriteOnly)) return "!" + tr("hh_toon.json can't be written"); f.write(QJsonDocument(J).toJson()); f.commit(); }
-  // (the core and the templates: each engine's folder)
+  // (the core and the templates: the chosen engines' folders only)
   auto put = [&](const QString& res, const QString& to) { QFile r(res); if (!r.open(QIODevice::ReadOnly)) return false; D.mkpath(QFileInfo(D.filePath(to)).path());
     QFile o(D.filePath(to)); if (!o.open(QIODevice::WriteOnly)) return false; o.write(r.readAll()); return true; };
-  bool ok = put(":/toon/toon_core.glsl", "toon_core.glsl") && put(":/toon/toon_core.glsl", "unity/hh_toon_core.hlsl") && put(":/toon/README.md", "README.md")
-    && put(":/toon/hh_toon_import.py", "unreal/hh_toon_import.py") && put(":/toon/hh_toon.js", "web/hh_toon.js")
-    && put(":/toon/HHToon.shader", "unity/HHToon.shader") && put(":/toon/HHToonImporter.cs", "unity/Editor/HHToonImporter.cs");
+  bool ok = put(":/toon/README.md", "README.md");
+  if (targets.contains("unreal") || targets.contains("web")) ok = put(":/toon/toon_core.glsl", "toon_core.glsl") && ok;
+  if (targets.contains("unreal")) ok = put(":/toon/hh_toon_import.py", "unreal/hh_toon_import.py") && ok;
+  if (targets.contains("web")) ok = put(":/toon/hh_toon.js", "web/hh_toon.js") && ok;
+  if (targets.contains("unity")) ok = put(":/toon/toon_core.glsl", "unity/hh_toon_core.hlsl") && put(":/toon/HHToon.shader", "unity/HHToon.shader") && put(":/toon/HHToonImporter.cs", "unity/Editor/HHToonImporter.cs") && ok;
   if (!ok) return "!" + tr("The templates could not all be written into %1").arg(dir);
-  return tr("Written into %1:\n%2 map(s) of %3 UV set(s), hh_toon.json (%4 part(s), %5 instance(s)), the shading core and the scripts for Unreal, the website and Unity — README.md says how to bring them in.")
-           .arg(dir).arg(nMaps).arg(setsJ.size()).arg(parts.size()).arg(T.lib.insts.size());
+  if (failed) return "!" + tr("%1 of %2 map(s) could not be written into %3").arg(int(failed)).arg(nJobs).arg(D.filePath("maps"));
+  QStringList forW; if (targets.contains("unreal")) forW << "Unreal Engine 5"; if (targets.contains("unity")) forW << "Unity"; if (targets.contains("web")) forW << tr("the website");
+  return tr("%1 map(s) of %2 UV set(s), hh_toon.json (%3 part(s), %4 instance(s)) and the scripts for %5 — README.md says how to bring them in. (Maps composed in %6 s, written in %7 s.)")
+           .arg(nJobs).arg(setsJ.size()).arg(parts.size()).arg(T.lib.insts.size()).arg(forW.join(", ")).arg(tCompose / 1000.0, 0, 'f', 1).arg(tWrite / 1000.0, 0, 'f', 1);
 }
 
 QImage MainWindow::paintWireImage() const {
@@ -3348,8 +5367,11 @@ void MainWindow::paintDocksDefault() {
   resizeDocks({pa}, {280}, Qt::Horizontal); resizeDocks({pa, la}, {330, 600}, Qt::Vertical);
   paintDocksMade_ = true;
 }
-void MainWindow::paintPop(QFrame*& pop, QPushButton* anchor, const std::function<QWidget*()>& make) {
-  if (!pop) { pop = new QFrame(this, Qt::Popup); pop->setObjectName("pdPop"); pop->setStyleSheet(paintLeft_->sheet() + "#pdPop{background:#262626;border:1px solid #555;border-radius:6px}");
+void MainWindow::paintPop(QFrame*& pop, QPushButton* anchor, const std::function<QWidget*()>& make, const QString& stayTitle) {
+  // (01.12 — the Hair flows window closed at the first click on the model, and a flow is drawn on the model with it open: such windows stay)
+  const bool stay = !stayTitle.isEmpty();
+  if (stay && pop && pop->isVisible()) { pop->raise(); pop->activateWindow(); return; }
+  if (!pop) { pop = new QFrame(this, stay ? Qt::WindowFlags(Qt::Tool) : Qt::WindowFlags(Qt::Popup)); if (stay) pop->setWindowTitle(stayTitle); pop->setObjectName("pdPop"); pop->setStyleSheet(paintLeft_->sheet() + "#pdPop{background:#262626;border:1px solid #555;border-radius:6px}");
     auto* v = new QVBoxLayout(pop); v->setContentsMargins(8, 6, 8, 8); QWidget* body = make(); body->setMinimumWidth(320); v->addWidget(body);
     if (const QString h = helpOf(body); !h.isEmpty()) { auto* hq = new QToolButton; hq->setText("?"); hq->setToolTip(tr("About this panel")); hq->setCursor(Qt::PointingHandCursor); v->addWidget(hq, 0, Qt::AlignRight);   // (its notes under the "?")
       const QString title = anchor->text().remove(QString::fromUtf8(" ▾")).remove(QString::fromUtf8("🔗 "));

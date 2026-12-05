@@ -1,6 +1,7 @@
 ﻿// The Viewport's edits: the Curve tool (drawing), deleting, recalculating, merging, reversing, hiding and isolating —
 // each one an undo step, as the HTML version's Tools / Keyboard.
 #include "scene/Crown.h"
+#include "core/Plural.h"
 #include "scene/Edit.h"
 #include "scene/MeshMods.h"
 #include "scene/Network.h"
@@ -60,7 +61,7 @@ const Viewport::CapMesh& Viewport::capsuleOf(int id) const {
       // (the top of the skull: rays down along a line front to back over the middle of the model's top eighth — the third
       // highest they meet, antennae and ear tips left out; the head under it)
       Box3 B; for (auto& q : p->pos) B.expand(q); Vec3 bc; int n = 0; const double y0 = B.max.y - 0.12 * B.size().y; for (auto& q : p->pos) if (q.y >= y0) { bc += q; n++; } bc = n ? bc / double(n) : B.center();
-      auto hit = headHitFn(); std::vector<double> tops; const double R = B.size().y * 0.06;
+      auto hit = headHitFn(false); std::vector<double> tops; const double R = B.size().y * 0.06;
       for (int j = -8; j <= 8; j++) if (auto h = hit(Vec3(bc.x, B.max.y + B.size().y * 0.1, bc.z + j * R / 8), Vec3(0, -1, 0), false)) tops.push_back(h->y);
       std::sort(tops.rbegin(), tops.rend()); const double top = tops.empty() ? B.max.y : tops[std::min<size_t>(2, tops.size() - 1)];
       hb = crown::headRegion(*scene_, top);
@@ -274,7 +275,7 @@ void Viewport::mergeCoincidentCurves(const std::vector<int>& curves) {
   int n = edit::mergeCoincident(*scene_, hair_.curves, sel_, curves, cam_.sceneScale * 1e-3);
   if (!n) { ui::toast(tr("No anchors at identical places")); return; }
   afterEdit(true);
-  ui::toast(tr("Merged %1 anchor%2").arg(n).arg(n > 1 ? "s" : ""));
+  ui::toast(tr("Merged %1 anchor%2").arg(n).arg(n > 1 ? hm::pl("s") : ""));
 }
 
 void Viewport::reverseCurves(const std::vector<int>& curves) {

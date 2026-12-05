@@ -1,6 +1,9 @@
-﻿#include "ui/Keymap.h"
+#include <QCoreApplication>
+#include "core/Plural.h"
+#include "ui/Keymap.h"
 #include "app/TopoPanels.h"
 #include "app/ToonUi.h"
+#include "app/MatLibrary.h"
 #include "app/SymPanel.h"
 #include "app/Outliner.h"
 #include "scene/Primitives.h"
@@ -33,6 +36,8 @@
 #include <QColorDialog>
 #include <QMessageBox>
 #include <QFileDialog>
+#include <QDialogButtonBox>
+#include <QDialog>
 #include <QFileInfo>
 #include <QComboBox>
 #include <QDropEvent>
@@ -241,7 +246,7 @@ std::vector<QWidget*> uvSetCells(Viewport* vp, int id, const std::vector<int>& a
     QStringList holders; for (const auto& [x, it] : vp->scene()->items) if (it.type == ItemType::IMesh && (it.base || it.poly) && !vp->uvNone(x)) for (const auto& s2 : vp->uvSets(x)) if (s2.name == name) { holders << it.name; break; }
     const QString owner = holders.size() <= 4 ? QObject::tr("Mesh: %1").arg(holders.join(", ")) : QObject::tr("Meshes: %1 and %2 more").arg(QStringList(holders.mid(0, 4)).join(", ")).arg(holders.size() - 4);
     const QString tip = owner + "\n" + QObject::tr("%1: %2 polygons, %3 mat%4 — click: its contents shown (only it in the UV Editor; again — out of it); double click: all its polygons selected (Shift adds, Ctrl takes off); RMB: rename and more")
-                          .arg(name).arg(S[i].faces).arg(S[i].mats.size()).arg(S[i].mats.size() == 1 ? "" : "s");
+                          .arg(name).arg(S[i].faces).arg(S[i].mats.size()).arg(S[i].mats.size() == 1 ? "" : hm::pl("s"));
     auto k = [vp, id, si] { return vp->uvPicked.id == id && vp->uvPicked.set == si ? 2 : vp->uvSetsOfSel(id).count(si) ? 1 : 0; };
     auto click = [vp, id, si, name, also] {
       const bool dblC = secondClick(id, si + 1);
@@ -307,7 +312,7 @@ QIcon greenLit(const QString& name) {
 bool foldSec(QVBoxLayout* v, Viewport* vp, const QString& key, const QString& title, bool def = true, const QString& icon = {}) {
   const bool open = QSettings().value("topo/sec_" + key, def).toBool();
   auto* h = new QPushButton((open ? "▾ " : "▸ ") + title); if (!icon.isEmpty()) { h->setIcon(ui::icon(icon)); h->setIconSize(QSize(22, 22)); } h->setFlat(true); h->setFocusPolicy(Qt::NoFocus); h->setCursor(Qt::PointingHandCursor);
-  h->setStyleSheet("QPushButton{text-align:left;font-weight:600;color:#ddd;margin-top:8px;padding:2px 0;border:none} QPushButton:hover{color:#fff}");
+  h->setProperty("hhSection", true);                          // (one look for every section header: the theme's)
   QObject::connect(h, &QPushButton::clicked, vp, [vp, key, open] { QSettings().setValue("topo/sec_" + key, !open); emit vp->topoState(); });
   v->addWidget(h); return open;
 }
@@ -381,6 +386,7 @@ private:
 };
 
 class MatLibWin : public QFrame {
+  Q_DECLARE_TR_FUNCTIONS(hm::MatLibWin)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   MatLibWin(Viewport* vp, QWidget* owner) : QFrame(owner, Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint), vp_(vp) {
     setObjectName("matLib"); setStyleSheet("#matLib{background:#262626;border:1px solid #555;border-radius:6px} QLabel#mlh{color:#8a8f96;font-size:10px;padding:4px 6px}"
@@ -422,11 +428,11 @@ TopoModes::TopoModes(Viewport* vp, QWidget* parent) : QFrame(parent), vp_(vp) {
   auto* v = new QVBoxLayout(this); v->setContentsMargins(4, 6, 4, 6); v->setSpacing(5); v->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
   struct M { const char *k, *icon, *tip; };
   const M modes[] = {
-    {"object", "topo_object", "Object mode: whole meshes — click / box to select, drag to move, Ctrl+Shift — polygroups (hover lights one up, click picks it); Move / Rotate / Scale — the gizmo"},
-    {"poly", "topo_polygon", "Polygon mode: the active mesh's polygons — LMB, Shift add, Ctrl deselect (drag — a box), double click — the loop or the area inside a closed frame, Ctrl+Shift — the shortest path; drag a selected one — move. Shift+click — the selection carried into polygons"},
-    {"edge", "topo_edge", "Edge mode: the active mesh's edges — LMB, Shift add, Ctrl deselect, double click — the edge loop, Ctrl+Shift — the shortest path; drag — move. Shift+click — the selection carried into edges"},
-    {"vert", "topo_vertex", "Vertex mode: the active mesh's vertices — LMB, Shift add, Ctrl deselect, double click — the vertex loop, Ctrl+Shift — the shortest path; drag — move. Shift+click — the selection carried into vertices"}};
-  for (const M& m : modes) { auto* b = toolBtn(m.icon, tr(m.tip)); b->setObjectName(QString("tm_") + m.k); QString k = m.k;
+    {"object", "topo_object", QT_TRANSLATE_NOOP("QObject", "Object mode: whole meshes — click / box to select, drag to move, Ctrl+Shift — polygroups (hover lights one up, click picks it); Move / Rotate / Scale — the gizmo")},
+    {"poly", "topo_polygon", QT_TRANSLATE_NOOP("QObject", "Polygon mode: the active mesh's polygons — LMB, Shift add, Ctrl deselect (drag — a box), double click — the loop or the area inside a closed frame, Ctrl+Shift — the shortest path; drag a selected one — move. Shift+click — the selection carried into polygons")},
+    {"edge", "topo_edge", QT_TRANSLATE_NOOP("QObject", "Edge mode: the active mesh's edges — LMB, Shift add, Ctrl deselect, double click — the edge loop, Ctrl+Shift — the shortest path; drag — move. Shift+click — the selection carried into edges")},
+    {"vert", "topo_vertex", QT_TRANSLATE_NOOP("QObject", "Vertex mode: the active mesh's vertices — LMB, Shift add, Ctrl deselect, double click — the vertex loop, Ctrl+Shift — the shortest path; drag — move. Shift+click — the selection carried into vertices")}};
+  for (const M& m : modes) { auto* b = toolBtn(m.icon, QObject::tr(m.tip)); b->setObjectName(QString("tm_") + m.k); QString k = m.k;
     connect(b, &QPushButton::clicked, this, [this, k] { if (QApplication::keyboardModifiers() & Qt::ShiftModifier) vp_->tConvertSel(k); else vp_->setTopoMode(k); sync(); }); v->addWidget(b); }
   // the UV mode (with the modes: picking in the UV Editor follows them)
   auto* uvb = toolBtn("topo_uv", tr("UV mode: the selected mesh's UV in the UV Editor (a window of its own — the camera menu's views too) and a checker on it; its seams red, where the UV breaks teal. The modes pick there too: polygons, edges, UV points — drag to move them (Rotate / Scale tools: turn / scale). Its tools in the UV window"));
@@ -444,8 +450,8 @@ TopoModes::TopoModes(Viewport* vp, QWidget* parent) : QFrame(parent), vp_(vp) {
   auto* est = toolBtn("topo_snapsettings", tr("Element snap settings: what it snaps to, how near; the views' grids")); est->setObjectName("tt_esnapset"); est->setCheckable(false);
   connect(est, &QPushButton::clicked, this, [this, est] {
     QMenu menu(this); auto* grp = new QActionGroup(&menu); grp->setExclusive(true);
-    for (auto [k, t] : {std::pair<const char*, const char*>{"vert", "To a vertex"}, {"edge", "To an edge"}, {"face", "To a polygon"}, {"grid", "To the view's grid"}}) {
-      QAction* a = menu.addAction(tr(t)); a->setCheckable(true); a->setChecked(vp_->tset.esnapMode == k); grp->addAction(a); const QString key = k;
+    for (auto [k, t] : {std::pair<const char*, const char*>{"vert", QT_TRANSLATE_NOOP("QObject", "To a vertex")}, {"edge", QT_TRANSLATE_NOOP("QObject", "To an edge")}, {"face", QT_TRANSLATE_NOOP("QObject", "To a polygon")}, {"grid", QT_TRANSLATE_NOOP("QObject", "To the view's grid")}}) {
+      QAction* a = menu.addAction(QObject::tr(t)); a->setCheckable(true); a->setChecked(vp_->tset.esnapMode == k); grp->addAction(a); const QString key = k;
       connect(a, &QAction::triggered, this, [this, key] { vp_->tset.esnapMode = key; vp_->tset.esnap = true; vp_->saveTopoPrefs(); sync(); }); }
     menu.addSeparator(); QMenu* rm = menu.addMenu(tr("Reach: %1 px").arg(vp_->tset.esnapPx));
     for (double r : {8.0, 14.0, 20.0, 30.0, 45.0}) { QAction* a = rm->addAction(tr("%1 px").arg(r)); a->setCheckable(true); a->setChecked(std::abs(vp_->tset.esnapPx - r) < 0.5);
@@ -465,17 +471,8 @@ TopoModes::TopoModes(Viewport* vp, QWidget* parent) : QFrame(parent), vp_(vp) {
   auto* syt = toolBtn("topo_snapsettings", tr("Symmetry settings: planar / topology / radial, the axes X Y Z, the space, where the plane lies, Restrict, the tolerance, the planes shown; the UV part — symmetric unfold, the −X tint, the UV axis, Symmetrize")); syt->setObjectName("tt_symset"); syt->setCheckable(false);
   connect(syt, &QPushButton::clicked, this, [this, syt] { openSymPanel(vp_, syt, true); });   // (the panel: Symmetry's settings, the UV part under them)
   v->addWidget(sn); v->addWidget(es); v->addWidget(est); v->addWidget(mkGap(), 0, Qt::AlignHCenter); v->addWidget(sy); v->addWidget(syt);
-  // (UV Mats under Symmetry: the window with every material of the project — a row dragged onto an object or the picked shells)
-  auto* mt = toolBtn("uv_mats", tr("UV Mats: every material of the project in a window — drag one onto an object (in the view or the outliner) or onto the shells picked in the UV Editor: they get it"));
-  mt->setObjectName("tt_mats"); mt->setCheckable(true);
-  connect(mt, &QPushButton::clicked, this, [this, mt] {
-    if (!matWin_) matWin_ = new MatLibWin(vp_, window());
-    auto* w = static_cast<MatLibWin*>(matWin_);
-    if (w->isVisible()) { w->hide(); mt->setChecked(false); return; }
-    w->refresh(); w->move(mt->mapToGlobal(QPoint(mt->width() + 8, 0))); w->show(); mt->setChecked(true); });
-  v->addWidget(mkGap(), 0, Qt::AlignHCenter); v->addWidget(mt);
-  // (the shader mode under UV Mats: a click — on / off, a double click — Materials & Shader)
-  v->addWidget(mkGap(), 0, Qt::AlignHCenter); v->addWidget(new ToonButton(32));
+  // (the Material Library under Symmetry, 27.11 — UV Mats and the shader mode's switch gone: one window for the materials, their instances, the textures)
+  v->addWidget(mkGap(), 0, Qt::AlignHCenter); v->addWidget(new MatLibButton(30));
   connect(vp, &Viewport::topoState, this, &TopoModes::sync);
   connect(vp, &Viewport::toolChanged, this, &TopoModes::sync);
   connect(vp, &Viewport::selectionChanged, this, &TopoModes::sync);
@@ -629,7 +626,7 @@ UvTools::UvTools(QWidget* window, Viewport* vp) : QFrame(window, Qt::Tool | Qt::
   auto h5 = [&](const QString& s) {
     const QString key = s.section(QRegularExpression("\\s+[—–]\\s+"), 0, 0).trimmed();
     auto* hdr = new QPushButton; hdr->setFlat(true); hdr->setCursor(Qt::PointingHandCursor); hdr->setFocusPolicy(Qt::NoFocus); hdr->setToolTip(tr("Click — fold / unfold this block"));
-    hdr->setStyleSheet("QPushButton{text-align:left;color:#9a9a9a;font-size:11px;border:none;background:transparent;padding:4px 0 1px 0} QPushButton:hover{color:#e0e0e0}");
+    hdr->setProperty("hhSection", true);
     auto* sec = new QWidget; auto* sl = new QVBoxLayout(sec); sl->setContentsMargins(0, 0, 0, 0); sl->setSpacing(3);
     auto folded = std::make_shared<bool>(QSettings().value("uvwin/folded/" + key).toBool());
     auto upd = [hdr, folded, s] { hdr->setText(QString(*folded ? "▸ " : "▾ ") + s); };
@@ -656,7 +653,7 @@ UvTools::UvTools(QWidget* window, Viewport* vp) : QFrame(window, Qt::Tool | Qt::
       Viewport::SetClash mode = Viewport::SetClash::CopySame;
       if (c.n > 0) {
         QMessageBox box(this); box.setIcon(QMessageBox::Question); box.setWindowTitle(tr("Polygons already in another set"));
-        box.setText(tr("%1 of the selected polygon%2 already belong%3 to: %4.").arg(c.n).arg(c.n == 1 ? "" : "s").arg(c.n == 1 ? "s" : "").arg(c.sets.join(", ")));
+        box.setText(tr("%1 of the selected polygon%2 already belong%3 to: %4.").arg(c.n).arg(c.n == 1 ? "" : hm::pl("s")).arg(c.n == 1 ? hm::pl("s") : "").arg(c.sets.join(", ")));
         box.setInformativeText(tr("What to do with them in %1?").arg(n));
         auto* ex = box.addButton(tr("Leave them out"), QMessageBox::ActionRole);
         auto* mvb = box.addButton(tr("Add, take out of the other sets"), QMessageBox::ActionRole);
@@ -857,9 +854,9 @@ UvTools::UvTools(QWidget* window, Viewport* vp) : QFrame(window, Qt::Tool | Qt::
   { auto* tl = new QLabel(tr("Its box in UV — position (by the anchor), size")); tl->setProperty("h5", true); b->addWidget(tl); }
   { auto* w = new QWidget; auto* g = new QGridLayout(w); g->setContentsMargins(0, 0, 0, 0); g->setHorizontalSpacing(4); g->setVerticalSpacing(3);
     const char* names[4] = {"U", "V", "W", "H"};
-    const char* tips[4] = {"Its place in U (the anchor point of its box — below)", "Its place in V (the anchor point of its box — below)", "Its width in U", "Its height in V"};
+    const char* tips[4] = {QT_TRANSLATE_NOOP("QObject", "Its place in U (the anchor point of its box — below)"), QT_TRANSLATE_NOOP("QObject", "Its place in V (the anchor point of its box — below)"), QT_TRANSLATE_NOOP("QObject", "Its width in U"), QT_TRANSLATE_NOOP("QObject", "Its height in V")};
     for (int i = 0; i < 4; i++) {
-      auto* s = new QDoubleSpinBox; s->setRange(i < 2 ? -16 : 0, 16); s->setDecimals(4); s->setSingleStep(0.01); s->setKeyboardTracking(false); s->setToolTip(tr(tips[i])); s->setEnabled(false); box_[i] = s;
+      auto* s = new QDoubleSpinBox; s->setRange(i < 2 ? -16 : 0, 16); s->setDecimals(4); s->setSingleStep(0.01); s->setKeyboardTracking(false); s->setToolTip(QObject::tr(tips[i])); s->setEnabled(false); box_[i] = s;
       auto* l = new QLabel(names[i]); l->setStyleSheet("color:#9a9a9a"); g->addWidget(l, i / 2, (i % 2) * 2); g->addWidget(s, i / 2, (i % 2) * 2 + 1);
       connect(s, &QDoubleSpinBox::editingFinished, this, [this] { if (!box_[0]->isEnabled()) return; vp_->uvSetBox(box_[0]->value(), box_[1]->value(), box_[2]->value(), box_[3]->value()); });
     }
@@ -914,10 +911,10 @@ UvTools::UvTools(QWidget* window, Viewport* vp) : QFrame(window, Qt::Tool | Qt::
     connect(show, &QPushButton::toggled, this, [this](bool on) { vp_->uvo.diag = on; vp_->saveUvPrefs(); vp_->uvChanged(); });
     b->addWidget(show);
     auto* w = new QWidget; auto* g = new QGridLayout(w); g->setContentsMargins(0, 0, 0, 0); g->setHorizontalSpacing(6); g->setVerticalSpacing(2); int row = 0;
-    for (auto [kind, name, col] : {std::tuple<const char*, const char*, const char*>{"flipped", "Turned over", "#e03030"}, {"overlap", "Over another", "#e040e0"}, {"outside", "Past the tile", "#ff8c1a"},
-                                   {"padding", "Nearer than the padding", "#f0d020"}, {"density", "Off the texel density", "#30c0e0"}, {"asym", "Mirror pair not mirrored", "#9060ff"}}) {
+    for (auto [kind, name, col] : {std::tuple<const char*, const char*, const char*>{"flipped", QT_TRANSLATE_NOOP("QObject", "Turned over"), "#e03030"}, {"overlap", QT_TRANSLATE_NOOP("QObject", "Over another"), "#e040e0"}, {"outside", QT_TRANSLATE_NOOP("QObject", "Past the tile"), "#ff8c1a"},
+                                   {"padding", QT_TRANSLATE_NOOP("QObject", "Nearer than the padding"), "#f0d020"}, {"density", QT_TRANSLATE_NOOP("QObject", "Off the texel density"), "#30c0e0"}, {"asym", QT_TRANSLATE_NOOP("QObject", "Mirror pair not mirrored"), "#9060ff"}}) {
       auto* sw = new QLabel; sw->setFixedSize(10, 10); sw->setStyleSheet(QString("background:%1;border-radius:2px").arg(col));
-      auto* lb = new QLabel(tr(name)); auto* n = new QLabel("—"); n->setMinimumWidth(48); n->setAlignment(Qt::AlignRight | Qt::AlignVCenter); checkN_[kind] = n;
+      auto* lb = new QLabel(QObject::tr(name)); auto* n = new QLabel("—"); n->setMinimumWidth(48); n->setAlignment(Qt::AlignRight | Qt::AlignVCenter); checkN_[kind] = n;
       auto* sel = new QPushButton(tr("Select")); sel->setFocusPolicy(Qt::NoFocus); sel->setFixedHeight(20); const QString k = kind;
       connect(sel, &QPushButton::clicked, this, [this, k] { vp_->uvCheckSelect(k); });
       g->addWidget(sw, row, 0); g->addWidget(lb, row, 1); g->addWidget(n, row, 2); g->addWidget(sel, row, 3); row++; }
@@ -955,6 +952,38 @@ UvTools::UvTools(QWidget* window, Viewport* vp) : QFrame(window, Qt::Tool | Qt::
     auto* rs = new QPushButton(tr("Reset colours")); rs->setFocusPolicy(Qt::NoFocus); cg->addWidget(rs, (i + 1) / 2, 0, 1, 4);
     connect(rs, &QPushButton::clicked, this, [this, ce, btns, paint] { for (size_t n = 0; n < ce.size(); n++) { *ce[n].c = ce[n].def; paint((*btns)[n], ce[n].def); } vp_->saveUvColors(); vp_->uvChanged(); });
     b->addWidget(cw); }
+  // ---- 3D-Coat: the UV Sets in its .uv (26.11: the staff's UV redone in 3D-Coat, saved as a .uv — "import and export of the sets in
+  // this format; on import the program asks: a new set or the old one replaced") ----
+  h5(tr("3D-Coat — the UV Sets in its .uv file"));
+  { auto* im = big(glyphIcon(QString::fromUtf8("⤓")), tr("Import .uv"), tr("The UV of 3D-Coat's .uv (its Retopo / UV room saved) brought onto the meshes it holds: each mesh found by its name and polygons (moved, turned or scaled in 3D-Coat — matched by shape). Asks: the UV Sets of the same names replaced, or the layout in new sets. One Ctrl+Z step"), [this] {
+      QSettings st; const QString path = QFileDialog::getOpenFileName(this, tr("3D-Coat .uv"), st.value("uv/coatDir").toString(), tr("3D-Coat UV (*.uv)"));
+      if (path.isEmpty()) return; st.setValue("uv/coatDir", QFileInfo(path).absolutePath());
+      QApplication::setOverrideCursor(Qt::WaitCursor); QString why; const auto P = vp_->uvCoatPreview(path, &why); QApplication::restoreOverrideCursor();
+      if (P.empty()) { ui::toast(why.isEmpty() ? tr("No mesh of the project matches a group of %1 (by name and polygon count)").arg(QFileInfo(path).fileName()) : tr("Cannot read %1: %2").arg(QFileInfo(path).fileName(), why)); return; }
+      // (the meshes found, each ticked when its UV in the file differs from the project's and all of it was found — a mesh partly not found
+      //  has changed its shape since: left for the user to tick)
+      QDialog d(this); d.setWindowTitle(tr("Import .uv")); auto* lv = new QVBoxLayout(&d);
+      lv->addWidget(new QLabel(tr("%1 — the meshes found in it (ticked: their UV differs from the project's and every polygon was found):").arg(QFileInfo(path).fileName())));
+      std::vector<std::pair<QCheckBox*, int>> boxes;
+      for (const auto& x : P) { QString t = tr("%1 — %2 polygons").arg(x.name).arg(x.faces); t += x.changed ? tr(", %1 changed").arg(x.changed) : tr(", the same"); if (x.missing) t += tr(", %1 not found (kept)").arg(x.missing);
+        auto* c = new QCheckBox(t); c->setChecked(x.changed > 0 && !x.missing); lv->addWidget(c); boxes.push_back({c, x.mesh}); }
+      lv->addWidget(new QLabel(tr("The UV Sets of the same names replaced, or new UV Sets added (the old layouts stay)?")));
+      auto* bb = new QDialogButtonBox; auto* rep = bb->addButton(tr("Replace the sets"), QDialogButtonBox::AcceptRole); auto* add = bb->addButton(tr("Add as new sets"), QDialogButtonBox::AcceptRole); bb->addButton(QDialogButtonBox::Cancel); lv->addWidget(bb);
+      QAbstractButton* hit = nullptr; connect(bb, &QDialogButtonBox::clicked, &d, [&](QAbstractButton* b) { hit = b; if (b == rep || b == add) d.accept(); else d.reject(); });
+      rep->setDefault(true);
+      if (d.exec() != QDialog::Accepted || !hit) return;
+      std::set<int> only; for (auto& [c, id] : boxes) if (c->isChecked()) only.insert(id);
+      if (only.empty()) { ui::toast(tr("No mesh ticked — nothing imported")); return; }
+      QApplication::setOverrideCursor(Qt::WaitCursor); const QString r = vp_->uvCoatImport(path, hit == add, only); QApplication::restoreOverrideCursor();
+      ui::toast(r.startsWith('!') ? r.mid(1) : r); sync(); });
+    auto* ex = big(glyphIcon(QString::fromUtf8("⤒")), tr("Export .uv"), tr("The project's UV written into 3D-Coat's .uv of this model (the one last imported, else one you pick — 3D-Coat's own file is the base: its mesh, groups and marks kept, the UV points, the polygons' UV and the seams written anew) — saved as a new file"), [this] {
+      QSettings st; QString base = vp_->scene()->fileRaw.value("coatUvFile").toString();
+      if (base.isEmpty() || !QFileInfo::exists(base)) { base = QFileDialog::getOpenFileName(this, tr("3D-Coat .uv of this model — the base to write into"), st.value("uv/coatDir").toString(), tr("3D-Coat UV (*.uv)")); if (base.isEmpty()) return; }
+      const QFileInfo bi(base); const QString out = QFileDialog::getSaveFileName(this, tr("Export .uv"), bi.absolutePath() + "/" + bi.completeBaseName() + "_HairHarpy.uv", tr("3D-Coat UV (*.uv)"));
+      if (out.isEmpty()) return; st.setValue("uv/coatDir", QFileInfo(out).absolutePath());
+      QApplication::setOverrideCursor(Qt::WaitCursor); const QString r = vp_->uvCoatExport(base, out); QApplication::restoreOverrideCursor();
+      ui::toast(r.startsWith('!') ? r.mid(1) : r); });
+    grid({im, ex}); }
   auto* keys = muted(tr("In the UV Editor: LMB pick (Shift add, Ctrl take off), a drag on empty space — a box, double click — the shell / the edge loop (with the gizmo too), Ctrl+Shift — the shortest path from the last picked; drag the selection — move (Shift: one axis); the frame (E / R / T) — its sides and corners scale, its knob turns; Alt+LMB / MMB — pan, Alt+RMB / wheel — zoom, F — frame"));
   keys->setMaximumWidth(292); b->addWidget(keys);
   connect(vp, &Viewport::topoState, this, &UvTools::sync);
@@ -1018,7 +1047,7 @@ void UvTools::syncSets() {
     const auto& r = vp_->uvCheck();
     const std::map<QString, size_t> n = {{"flipped", r.flipped.size()}, {"overlap", r.overlap.size()}, {"outside", r.outside.size()}, {"padding", r.padding.size()}, {"density", r.density.size()}, {"asym", r.asym.size()}};
     for (auto& [k, lb] : checkN_) { const size_t c = m >= 0 ? n.at(k) : 0; lb->setText(c ? QString::number(c) : tr("✓")); lb->setStyleSheet(c ? "color:#ffb070" : "color:#7ad07a"); }
-    if (auto* o = checkN_["overlap"]; o && r.stacks) o->setToolTip(tr("%1 stack%2 (alike shells one on another) not counted").arg(r.stacks).arg(r.stacks == 1 ? "" : "s")); }
+    if (auto* o = checkN_["overlap"]; o && r.stacks) o->setToolTip(tr("%1 stack%2 (alike shells one on another) not counted").arg(r.stacks).arg(r.stacks == 1 ? "" : hm::pl("s"))); }
   if (tdWant_ && m >= 0) {                                       // (the texel density: in the Transform table's unit — and in px/m, the usual)
     const auto t = vp_->uvTex(m); const double k = unitK(vp_->tunit);
     if (!tdWant_->hasFocus()) { QSignalBlocker bl(tdWant_); tdWant_->setSuffix(tr(" px/%1").arg(vp_->tunit)); tdWant_->setValue(t.td * k); }
@@ -1073,49 +1102,49 @@ TopoTools::TopoTools(QWidget* window, Viewport* vp, std::function<void(const QSt
   struct T { const char *id, *icon, *tip; int r, c; };
   // (by what they do, a row each: moving, selecting (two), building, cutting, operations on the mesh — Subdivide, Relax, Weld, Collapse, Optimize —, repair and shaping, normals, symmetry and modifier groups)
   const T ts[] = {
-    {"move", "tool_move", "Move (E) — the gizmo; its axes and the soft selection in the options. Alt + a handle: the gizmo itself", 0, 0},
-    {"rotate", "tool_rotate", "Rotate (R) — Shift: 45° steps. Alt + a ring: the gizmo's axes turned", 0, 1},
-    {"gizmo", "tool_scale", "Scale (T) — Shift: 0.1 steps down to 0 (flatten), Ctrl: uniform; Ctrl + drag with polygons selected — inset (new polygons round them), then scaled", 0, 2},
-    {"tbrush", "tool_brush", "Brush — LMB: as its mode (RMB — the modes); Shift: smooth; Shift+Ctrl: relax; Ctrl: along the normals; Ctrl+RMB drag: size ←→, hardness ↑↓. With a selection — only it", 0, 3},
-    {"tslide", "tt_slide", "Slide — take hold of an edge / vertex and drag: it is picked and slides along its edges (LMB proportionally, RMB in parallel); a drag in empty space slides what is already picked", 0, 4},
-    {"sel:cursor", "tsel_cursor", "Select Cursor (Q) — a click picks, a held LMB paints the selection", 1, 0},
-    {"sel:rect", "tsel_rect", "Rectangle — a held LMB draws a box to select in", 1, 1},
-    {"sel:lasso", "tsel_lasso", "Lasso — a held LMB draws the outline to select inside", 1, 2},
-    {"sel:loop", "tsel_loop", "Loop — the loop under the pointer lit yellow, a click picks it", 1, 3},
-    {"sel:ring", "tsel_ring", "Ring — the parallel ring under the pointer lit yellow, a click picks it", 1, 4},
-    {"sel:fill", "tsel_fill", "Fill — a click picks the region (up to a cut or the selection's frame); Ctrl — the selected piece taken off", 2, 0},
-    {"sel:outline", "tsel_outline", "Outline — a click picks the open outline (or the picked polygons' border)", 2, 1},
-    {"sel:hard", "tsel_hard", "Hard edges — the line of hard edges under the pointer lit, a click picks it (Shift — adds, Ctrl — takes off); it runs on through each vertex two hard edges meet at", 2, 3},
-    {"act:ngons", "insp_ngons", "Select N-gons — every polygon of more than four sides of the active mesh (Shift — added to the selection)", 2, 2},
-    {"tpen", "tt_polypen", "PolyPen — the element under it lit, a held LMB drags it; clicks draw a polygon (the first point or a double click closes, Esc drops); Ctrl + drag — pull out / extrude, Ctrl + click — delete; Shift + click — an anchor, Shift+RMB — fill between points; Ctrl+Shift — Loop", 3, 0},
-    {"tbridge", "tt_bridge", "Bridge — a click: polygons between two chains of edges (or two groups of polygons)", 3, 1},
-    {"tfill", "tt_fillhole", "Fill Hole — the hole nearest the pointer (or those the selection touches) shown filled: LMB fills, RMB — the next variant, the wheel — the kind; Shift / Ctrl + RMB drag — Edge Flow / Subdivision", 3, 2},
-    {"tbevel", "tt_bevel", "Bevel / Extrude — the selected polygons pushed out: drag sideways — how far; the bevel, caps and what is selected in the options", 3, 3},
-    {"tinset", "tt_inset", "Inset — the selected polygons' rim drawn in: drag sideways — how far; on vertices — a circle round each one (click)", 3, 4},
-    {"tloop", "tt_loop", "Loop — a cut across the ring of polygons: the wheel — how many, Shift — onto the marks, Ctrl — parallel; LMB cuts, RMB cuts and selects", 4, 0},
-    {"tknife", "tt_knife", "Knife — clicks on the mesh draw a smooth cut (Esc ends a curve, Enter cuts), a drag from empty space — a straight cut; Ctrl + drag — move an anchor; Shift+RMB — its menu", 4, 1},
-    {"tplane", "tt_planecut", "Plane Cut — drag a line: the mesh cut by the plane through it (cut, split, one side removed)", 4, 2},
-    {"treveal", "topo_reveal", "Reveal Brush — paint over the Topology Ghost: its polygons under the stroke become real, welded onto what is built there (no mesh picked — a new one). Ctrl+wheel / [ ] — its size", 4, 3},
-    {"tpatch", "tt_patch", "PatchTool — LMB clicks place anchors of a curve on the references (double click / Enter ends it); RMB — pick an anchor and drag it, on a curve — a new anchor, Ctrl+RMB — delete one. Shift + drag along the open edges — an edge curve on them (its divisions their vertices). Crossing curves (or the mesh's open rim) close contours shown filled; Enter makes the patch", 4, 4},
-    {"tlobe", "tool_braid", "Lobe Brush — paint the lobes of a braid on the high-poly mesh, each a layer: LMB paints the active lobe (white), Ctrl erases it, Shift fills up to the crevices, Ctrl+Shift picks the lobe under the pointer; Enter — a new lobe. Build makes a quad mesh of them, a grid per lobe", 6, 4},
-    {"tweld", "tt_weld", "Weld — select, then RMB: in a point (onto the vertex under the pointer, else their middle) or in pairs (two chains of edges)", 5, 2},
-    {"act:collapse", "tt_collapse", "Collapse Edge — the selected edges each into a vertex (edges joined to each other — one)", 5, 3},
-    {"tfixmesh", "tt_fixmesh", "FixMesh — the Fix button in its options: collapsed and doubled polygons taken out, parts welded where they only touch (teeth sewn along their bite) cut apart, each part's polygons turned one way, the separate parts made meshes of their own", 6, 0},
-    {"toptimize", "tt_optimize", "Optimize — selects as the Select Cursor; the Optimize button in its options: the clean-up — points in one place welded (the distance — the options, or picked by a drag), unused points and polygons of one or two points taken out, doubled polygons made one; the selection, else all", 5, 4},
-    {"tshaper", "tt_shaper", "Edge Shaper — selects as the Select Cursor; a drag → in empty space: LMB even spacing, RMB Edge Flow, Shift+LMB flat on a plane (three vertices — their plane), Shift+RMB straight", 6, 1},
-    {"tchain", "tt_edgechain", "Smooth EdgeChain — select edges, Shift+RMB → a curve they follow; drag its anchors, a click on it — a new anchor; smooth / even them in the options", 6, 2},
-    {"act:relax", "tt_relax", "Relax Mesh (Ctrl+R) — the selected vertices (none — all) evened out on the surface, the rim kept", 5, 1},
-    {"act:snapgeom", "tt_snapgeom", "Snap to the references — the selected vertices (none — all) onto the reference meshes' surface", 6, 3},
-    {"tnormals", "tt_normals", "Normals — selects as the Select Cursor, the normals shown; its options: Smooth (hard at the border), Turn (then a drag in the viewport), Copy from a mesh (then a click on it)", 7, 0},
-    {"act:alignN", "tt_alignnormals", "Align Normals — the selected polygons (none — all) turned to face one way, each piece outward", 7, 1},
-    {"act:reverseN", "tt_reversenormals", "Reverse Normals — the selected polygons (none — all) turned round", 7, 2},
-    {"tmirror", "tt_mirror", "Mirror — the Mirror button in its options: a copy by the axis (the side found by itself, the seam welded), or round it — radial, kaleidoscope, half a flower; the axis and kind in the options", 8, 0},
-    {"tmodgroups", "tt_modgroups", "Modifier groups — the options list every kind: Symmetry (copies shown by an axis / round it, in any place) and Subdivision (smoothed, more polygons); the selected meshes go into a new group of the kind picked, its settings are in the Properties, Apply makes it real", 8, 2},
-    {"tsubdiv", "tt_subdivide", "Subdivide — selects as the Select Cursor; the Subdivide button in its options: the selected polygons (none — the whole mesh) split into quads for good — simple (new points on the edges and in the polygons) or smooth (Catmull–Clark's places); how many times in the options", 5, 0},
-    {"tscissors", "tt_scissors", "Scissors — selects as the Select Cursor; select the cut line along the lock (vertices / edges from where the split starts to the tip, or a stretch in the middle) — or a chain of loops — and press RMB (or Split in its options): it parts lengthwise into two branches as the orange lines show; Ctrl+RMB drag — the spread", 8, 3},
-    {"act:identical", "tt_identical", "Apply To Identical — the selected retopology polygons (none — the whole mesh) of one part of a high-poly copied onto every topologically identical part of it (and onto copies of that mesh); UVs, seams, creases, hard edges carried", 8, 1}};
+    {"move", "tool_move", QT_TRANSLATE_NOOP("QObject", "Move (E) — the gizmo; its axes and the soft selection in the options. Alt + a handle: the gizmo itself"), 0, 0},
+    {"rotate", "tool_rotate", QT_TRANSLATE_NOOP("QObject", "Rotate (R) — Shift: 45° steps. Alt + a ring: the gizmo's axes turned"), 0, 1},
+    {"gizmo", "tool_scale", QT_TRANSLATE_NOOP("QObject", "Scale (T) — Shift: 0.1 steps down to 0 (flatten), Ctrl: uniform; Ctrl + drag with polygons selected — inset (new polygons round them), then scaled"), 0, 2},
+    {"tbrush", "tool_brush", QT_TRANSLATE_NOOP("QObject", "Brush — LMB: as its mode (RMB — the modes); Shift: smooth; Shift+Ctrl: relax; Ctrl: along the normals; Ctrl+RMB drag: size ←→, hardness ↑↓. With a selection — only it"), 0, 3},
+    {"tslide", "tt_slide", QT_TRANSLATE_NOOP("QObject", "Slide — take hold of an edge / vertex and drag: it is picked and slides along its edges (LMB proportionally, RMB in parallel); a drag in empty space slides what is already picked"), 0, 4},
+    {"sel:cursor", "tsel_cursor", QT_TRANSLATE_NOOP("QObject", "Select Cursor (Q) — a click picks, a held LMB paints the selection"), 1, 0},
+    {"sel:rect", "tsel_rect", QT_TRANSLATE_NOOP("QObject", "Rectangle — a held LMB draws a box to select in"), 1, 1},
+    {"sel:lasso", "tsel_lasso", QT_TRANSLATE_NOOP("QObject", "Lasso — a held LMB draws the outline to select inside"), 1, 2},
+    {"sel:loop", "tsel_loop", QT_TRANSLATE_NOOP("QObject", "Loop — the loop under the pointer lit yellow, a click picks it"), 1, 3},
+    {"sel:ring", "tsel_ring", QT_TRANSLATE_NOOP("QObject", "Ring — the parallel ring under the pointer lit yellow, a click picks it"), 1, 4},
+    {"sel:fill", "tsel_fill", QT_TRANSLATE_NOOP("QObject", "Fill — a click picks the region (up to a cut or the selection's frame); Ctrl — the selected piece taken off"), 2, 0},
+    {"sel:outline", "tsel_outline", QT_TRANSLATE_NOOP("QObject", "Outline — a click picks the open outline (or the picked polygons' border)"), 2, 1},
+    {"sel:hard", "tsel_hard", QT_TRANSLATE_NOOP("QObject", "Hard edges — the line of hard edges under the pointer lit, a click picks it (Shift — adds, Ctrl — takes off); it runs on through each vertex two hard edges meet at"), 2, 3},
+    {"act:ngons", "insp_ngons", QT_TRANSLATE_NOOP("QObject", "Select N-gons — every polygon of more than four sides of the active mesh (Shift — added to the selection)"), 2, 2},
+    {"tpen", "tt_polypen", QT_TRANSLATE_NOOP("QObject", "PolyPen — the element under it lit, a held LMB drags it; clicks draw a polygon (the first point or a double click closes, Esc drops); Ctrl + drag — pull out / extrude, Ctrl + click — delete; Shift + click — an anchor, Shift+RMB — fill between points; Ctrl+Shift — Loop"), 3, 0},
+    {"tbridge", "tt_bridge", QT_TRANSLATE_NOOP("QObject", "Bridge — a click: polygons between two chains of edges (or two groups of polygons)"), 3, 1},
+    {"tfill", "tt_fillhole", QT_TRANSLATE_NOOP("QObject", "Fill Hole — the hole nearest the pointer (or those the selection touches) shown filled: LMB fills, RMB — the next variant, the wheel — the kind; Shift / Ctrl + RMB drag — Edge Flow / Subdivision"), 3, 2},
+    {"tbevel", "tt_bevel", QT_TRANSLATE_NOOP("QObject", "Bevel / Extrude — the selected polygons pushed out: drag sideways — how far; the bevel, caps and what is selected in the options"), 3, 3},
+    {"tinset", "tt_inset", QT_TRANSLATE_NOOP("QObject", "Inset — the selected polygons' rim drawn in: drag sideways — how far; on vertices — a circle round each one (click)"), 3, 4},
+    {"tloop", "tt_loop", QT_TRANSLATE_NOOP("QObject", "Loop — a cut across the ring of polygons: the wheel — how many, Shift — onto the marks, Ctrl — parallel; LMB cuts, RMB cuts and selects"), 4, 0},
+    {"tknife", "tt_knife", QT_TRANSLATE_NOOP("QObject", "Knife — clicks on the mesh draw a smooth cut (Esc ends a curve, Enter cuts), a drag from empty space — a straight cut; Ctrl + drag — move an anchor; Shift+RMB — its menu"), 4, 1},
+    {"tplane", "tt_planecut", QT_TRANSLATE_NOOP("QObject", "Plane Cut — drag a line: the mesh cut by the plane through it (cut, split, one side removed)"), 4, 2},
+    {"treveal", "topo_reveal", QT_TRANSLATE_NOOP("QObject", "Reveal Brush — paint over the Topology Ghost: its polygons under the stroke become real, welded onto what is built there (no mesh picked — a new one). Ctrl+wheel / [ ] — its size"), 4, 3},
+    {"tpatch", "tt_patch", QT_TRANSLATE_NOOP("QObject", "PatchTool — LMB clicks place anchors of a curve on the references (double click / Enter ends it); RMB — pick an anchor and drag it, on a curve — a new anchor, Ctrl+RMB — delete one. Shift + drag along the open edges — an edge curve on them (its divisions their vertices). Crossing curves (or the mesh's open rim) close contours shown filled; Enter makes the patch"), 4, 4},
+    {"tlobe", "tool_braid", QT_TRANSLATE_NOOP("QObject", "Lobe Brush — paint the lobes of a braid on the high-poly mesh, each a layer: LMB paints the active lobe (white), Ctrl erases it, Shift fills up to the crevices, Ctrl+Shift picks the lobe under the pointer; Enter — a new lobe. Build makes a quad mesh of them, a grid per lobe"), 6, 4},
+    {"tweld", "tt_weld", QT_TRANSLATE_NOOP("QObject", "Weld — select, then RMB: in a point (onto the vertex under the pointer, else their middle) or in pairs (two chains of edges)"), 5, 2},
+    {"act:collapse", "tt_collapse", QT_TRANSLATE_NOOP("QObject", "Collapse Edge — the selected edges each into a vertex (edges joined to each other — one)"), 5, 3},
+    {"tfixmesh", "tt_fixmesh", QT_TRANSLATE_NOOP("QObject", "FixMesh — the Fix button in its options: collapsed and doubled polygons taken out, parts welded where they only touch (teeth sewn along their bite) cut apart, each part's polygons turned one way, the separate parts made meshes of their own"), 6, 0},
+    {"toptimize", "tt_optimize", QT_TRANSLATE_NOOP("QObject", "Optimize — selects as the Select Cursor; the Optimize button in its options: the clean-up — points in one place welded (the distance — the options, or picked by a drag), unused points and polygons of one or two points taken out, doubled polygons made one; the selection, else all"), 5, 4},
+    {"tshaper", "tt_shaper", QT_TRANSLATE_NOOP("QObject", "Edge Shaper — selects as the Select Cursor; a drag → in empty space: LMB even spacing, RMB Edge Flow, Shift+LMB flat on a plane (three vertices — their plane; a scene plane XY / XZ / YZ — in the options), Shift+RMB straight"), 6, 1},
+    {"tchain", "tt_edgechain", QT_TRANSLATE_NOOP("QObject", "Smooth EdgeChain — select edges, Shift+RMB → a curve they follow; drag its anchors, a click on it — a new anchor; smooth / even them in the options"), 6, 2},
+    {"act:relax", "tt_relax", QT_TRANSLATE_NOOP("QObject", "Relax Mesh (Ctrl+R) — the selected vertices (none — all) evened out on the surface, the rim kept"), 5, 1},
+    {"act:snapgeom", "tt_snapgeom", QT_TRANSLATE_NOOP("QObject", "Snap to the references — the selected vertices (none — all) onto the reference meshes' surface"), 6, 3},
+    {"tnormals", "tt_normals", QT_TRANSLATE_NOOP("QObject", "Normals — selects as the Select Cursor, the normals shown; its options: Smooth (hard at the border), Turn (then a drag in the viewport), Copy from a mesh (then a click on it)"), 7, 0},
+    {"act:alignN", "tt_alignnormals", QT_TRANSLATE_NOOP("QObject", "Align Normals — the selected polygons (none — all) turned to face one way, each piece outward"), 7, 1},
+    {"act:reverseN", "tt_reversenormals", QT_TRANSLATE_NOOP("QObject", "Reverse Normals — the selected polygons (none — all) turned round"), 7, 2},
+    {"tmirror", "tt_mirror", QT_TRANSLATE_NOOP("QObject", "Mirror — the Mirror button in its options: a copy by the axis (the side found by itself, the seam welded), or round it — radial, kaleidoscope, half a flower; the axis and kind in the options"), 8, 0},
+    {"tmodgroups", "tt_modgroups", QT_TRANSLATE_NOOP("QObject", "Modifier groups — the options list every kind: Symmetry (copies shown by an axis / round it, in any place) and Subdivision (smoothed, more polygons); the selected meshes go into a new group of the kind picked, its settings are in the Properties, Apply makes it real"), 8, 2},
+    {"tsubdiv", "tt_subdivide", QT_TRANSLATE_NOOP("QObject", "Subdivide — selects as the Select Cursor; the Subdivide button in its options: the selected polygons (none — the whole mesh) split into quads for good — simple (new points on the edges and in the polygons) or smooth (Catmull–Clark's places); how many times in the options"), 5, 0},
+    {"tscissors", "tt_scissors", QT_TRANSLATE_NOOP("QObject", "Scissors — selects as the Select Cursor; select the cut line along the lock (vertices / edges from where the split starts to the tip, or a stretch in the middle) — or a chain of loops — and press RMB (or Split in its options): it parts lengthwise into two branches as the orange lines show; Ctrl+RMB drag — the spread"), 8, 3},
+    {"act:identical", "tt_identical", QT_TRANSLATE_NOOP("QObject", "Apply To Identical — the selected retopology polygons (none — the whole mesh) of one part of a high-poly copied onto every topologically identical part of it (and onto copies of that mesh); UVs, seams, creases, hard edges carried"), 8, 1}};
   for (const T& t : ts) {
-    auto* b = toolBtn(t.icon, tr(t.tip)); b->setFixedSize(44, 44); b->setIconSize(QSize(38, 38)); QString id = t.id;
+    auto* b = toolBtn(t.icon, QObject::tr(t.tip)); b->setFixedSize(44, 44); b->setIconSize(QSize(38, 38)); QString id = t.id;
     b->setObjectName("tw_" + id.replace(':', '_')); id = t.id;
     connect(b, &QPushButton::clicked, this, [this, id] {
       if (id.startsWith("act:")) { runAct(id.mid(4)); sync(); return; }
@@ -1175,7 +1204,7 @@ void TopoTools::buildOptions() {
   if (tool == "tnormals") psig += "|n" + vp_->ttools.normMode;      // (Face: the Nose slider in place of Smoothness)
   if (tool == "tchain") psig += "|a" + vp_->ttools.chainAnchor;       // (the anchor-move choice lit)
   if (tool == "tsubdiv") psig = QString("|s%1").arg(int(vp_->ttools.subdSmooth));   // (the Simple / Smooth switch lit)
-  if (tool == "tmodgroups") { psig = "|m"; for (int id : vp_->selection().items) { const int sg = vp_->vsymGroupOf(id); psig += QString("%1:%2%3%4,").arg(id).arg(vp_->subdivGroupOf(id)).arg(sg).arg(sg >= 0 ? vp_->scene()->item(sg)->raw.value("vsym").toObject().value("type").toString() : QString()); } }   // (the tile lit: the picked group's kind)
+  if (tool == "tmodgroups") { psig = "|m"; for (int id : vp_->selection().items) { const int sg = vp_->vsymGroupOf(id); psig += QString("%1:%2%3a%5%4,").arg(id).arg(vp_->subdivGroupOf(id)).arg(sg).arg(sg >= 0 ? vp_->scene()->item(sg)->raw.value("vsym").toObject().value("type").toString() : QString()).arg(vp_->arrayGroupOf(id)); } }   // (the tile lit: the picked group's kind)
   if (sig + psig == optSig_) return;
   optSig_ = sig + psig;
   auto* L = static_cast<QVBoxLayout*>(opts_->layout());
@@ -1420,7 +1449,7 @@ void TopoTools::buildModelOptions(QVBoxLayout* L) {
       { auto* ob = btn(P.ordering ? tr("Done (%1 in order)").arg(P.order.size()) : tr("Set order — click the curves"), tr("Click the curves one after another — the surface goes through them in that order (a curve clicked again — it and the ones after it out). The curves left out follow by nearness"));
         ob->setCheckable(true); ob->setChecked(P.ordering); connect(ob, &QPushButton::clicked, this, [vp] { vp->pt_.ordering = !vp->pt_.ordering; if (vp->pt_.ordering) ui::hud(QObject::tr("Loft order: click the curves in turn — the button again or Esc ends it"), 2000); vp->patchChanged(); }); L->addWidget(ob); }
       if (!P.order.empty()) action(tr("Clear order"), tr("Back to the automatic order — from the curve farthest out, each next the nearest"), [vp] { vp->pt_.order.clear(); vp->patchStore(); vp->patchChanged(); });
-      L->addWidget(muted(P.order.empty() ? tr("Order: automatic (by nearness)") : tr("Order: %1 curve%2 clicked").arg(P.order.size()).arg(P.order.size() == 1 ? "" : "s")));
+      L->addWidget(muted(P.order.empty() ? tr("Order: automatic (by nearness)") : tr("Order: %1 curve%2 clicked").arg(P.order.size()).arg(P.order.size() == 1 ? "" : hm::pl("s"))));
     }
     if (P.kind == 'l') L->addWidget(muted(tr("The wheel over a span of the preview — its rows between those two curves; over a curve — that curve's own edges (curves of different edges meet in the middle row: quads, a triangle for each edge more)")));
     if (P.selC >= 0 && size_t(P.selC) < P.c.size()) {
@@ -1455,7 +1484,7 @@ void TopoTools::buildModelOptions(QVBoxLayout* L) {
       connect(go, &QPushButton::clicked, this, [vp] { vp->patchCommit(); }); L->addWidget(go); }
     if (!P.c.empty()) action(tr("Delete all curves (%1)").arg(P.c.size()), tr("Every curve of the PatchTool gone"), [vp] { vp->patchDeleteAll(); });
     L->addWidget(muted(P.F.empty() ? (P.note.isEmpty() ? tr("Draw curves on the references.") : P.note)
-                                   : tr("Preview: %1 patch%2, %3 polygons").arg(P.patches).arg(P.patches == 1 ? "" : "es").arg(P.F.size())));
+                                   : tr("Preview: %1 patch%2, %3 polygons").arg(P.patches).arg(P.patches == 1 ? "" : hm::pl("es")).arg(P.F.size())));
     L->addWidget(muted(tr("LMB — anchors (double click / Enter ends the curve; Backspace — the last one back) · Shift + drag along the mesh's open edges — an edge curve on them, divided at each of their vertices · RMB — pick / drag an anchor, on a curve — a new one · Ctrl+RMB — delete an anchor · an end onto another curve's end — join or keep a corner · Esc — stop / deselect")));
     return;
   }
@@ -1554,6 +1583,9 @@ void TopoTools::buildModelOptions(QVBoxLayout* L) {
     head(tr("Edge Shaper"));
     L->addWidget(muted(tr("Select edges (a chain) as with the Select Cursor, then drag → in empty space or from the selection itself (RMB — anywhere):\nLMB — even spacing, the shape kept\nRMB — Edge Flow (the edges across carry on smoothly)\nShift+LMB — flat on a plane (the chain's ends on it; three vertices picked — the plane through them)\nShift+RMB — straight")));
     L->addWidget(muted(tr("Polygons selected (or edges / vertices covering them): their inside shaped, their rim kept as it is —\nLMB — a smooth surface spanned by the rim\nRMB — smooth lines: every line of edges across it a smooth curve\nShift — flat on the plane the rim lies nearest, the grid evened out")));
+    head(tr("Flat — the plane"));
+    choices({{"avg", tr("Average")}, {"xy", "XY"}, {"xz", "XZ"}, {"yz", "YZ"}}, T.shapePlane, [vp](const QString& k) { vp->ttools.shapePlane = k; }, false,
+            tr("Shift+LMB (Flat): Average — the plane the edges lie nearest (the chain's ends on it, three vertices — their plane); XY / XZ / YZ — the scene's plane, through the middle of what is flattened"));
   } else if (tool == "tslide") {
     head(tr("Slide"));
     L->addWidget(muted(tr("Take hold of an edge / vertex and drag — it is picked and slides (Shift + click — adds to the selection, Ctrl — selects as the Cursor); or pick several, then drag in empty space or from the selection itself (RMB — anywhere): LMB — proportionally (the same share of each edge), RMB — in parallel (the same distance)")));
@@ -1563,14 +1595,18 @@ void TopoTools::buildModelOptions(QVBoxLayout* L) {
     slider(tr("Shown length"), 0.01, 5, 0.01, T.normLen, num, [vp](double x) { vp->ttools.normLen = x; vp->saveModelPrefs(); vp->topoChanged(); }, false, tr("The lines' length: 1 — a 20th of the mesh's size"));
     slider(tr("Opacity"), 0.05, 1, 0.01, T.normOp, pct, [vp](double x) { vp->ttools.normOp = x; vp->saveModelPrefs(); vp->topoChanged(); }, false, tr("How visible the normals' lines are"));
     head(tr("Average normals"));
-    choices({{"shape", tr("Smoothed shape")}, {"sphere", tr("Sphere")}, {"face", tr("Face")}}, T.normMode, [vp](const QString& k) { const bool swap = (k == "face") != (vp->ttools.normMode == "face"); vp->ttools.normMode = k;
+    choices({{"shape", tr("Smoothed shape")}, {"sphere", tr("Sphere")}, {"tube", tr("Tube")}, {"face", tr("Face")}}, T.normMode, [vp](const QString& k) { const bool swap = (k == "face") != (vp->ttools.normMode == "face") || (k == "tube") != (vp->ttools.normMode == "tube"); vp->ttools.normMode = k;
               if (swap) QTimer::singleShot(0, vp, [vp] { emit vp->topoState(); }); }, true,   // (Face: the Nose slider in place of Smoothness — the options made again)
-            tr("Smoothed shape — the normals of the selection's surface smoothed over (the small forms melt away); Sphere — from its middle outward; "
+            tr("Smoothed shape — the normals of the selection's surface smoothed over (the small forms melt away); Sphere — from its middle outward (a bun); "
+               "Tube — out from the lock's own axis, round it as a tube's (a ponytail, a braid, a lock hanging down — the axis found by itself, or drawn by hand); "
                "Face — as game faces have them: one smooth shape over the cheeks and forehead, the nose still read (select the face's polygons, it looks along +Z or where they face)"));
     if (T.normMode == "face")
       slider(tr("Nose"), 0, 2, 0.01, T.normNose, pct, [vp](double x) { vp->ttools.normNose = x; }, true, tr("How much of a game face's shading: 0 — the face one smooth shape (an ellipsoid), 100% — as on game faces (flat cheeks, the nose's shadow), over 100% — stronger still"));
     else
-      slider(tr("Smoothness"), 0, 1, 0.01, T.normSmooth, pct, [vp](double x) { vp->ttools.normSmooth = x; }, true, tr("How far the shape is smoothed before its normals are taken"));
+      slider(tr("Smoothness"), 0, 1, 0.01, T.normSmooth, pct, [vp](double x) { vp->ttools.normSmooth = x; }, true, T.normMode == "tube" ? tr("Tube: how straight the axis found by itself is — low: it follows every bend of the lock, high: nearly straight") : tr("How far the shape is smoothed before its normals are taken"));
+    if (T.normMode == "tube") {
+      action(tr("Draw the axis…"), tr("The next drag in the viewport draws the tube's axis along the lock, as you see it (laid through the selection's middle) — the normals are made round it at once. For a lock the axis found by itself misses: one bending back, a curl"), [vp] { vp->armOnce("naxis"); });
+      if (T.normAxisM >= 0 && T.normAxis.size() >= 2) action(tr("Axis by itself again"), tr("The axis drawn by hand forgotten: the next Average finds it from the selection"), [vp] { vp->ttools.normAxis.clear(); vp->ttools.normAxisM = -1; vp->tNormalsSmooth(); QTimer::singleShot(0, vp, [vp] { emit vp->topoState(); }); }); }
     box(tr("Hard border"), T.normHardBorder, [vp](bool x) { vp->ttools.normHardBorder = x; }, true, tr("The selection's border a hard edge — the shading breaks there"));
     action(tr("Average the normals"), tr("Only the shading: the selected polygons' normals averaged as those of a simpler shape — no soft / hard edges or smoothing groups are set, the geometry stays (the settings above change the last one while it is selected)"), [vp] { vp->tNormalsSmooth(); });
     // (the two pressed again and again stay buttons; the other ways to set the normals — in the menu under them, with the captions and
@@ -1618,7 +1654,7 @@ void TopoTools::buildModelOptions(QVBoxLayout* L) {
         for (int m : ms) { Item* x = s.item(m); if (!x || !x->poly || (x->type != ItemType::IMesh && x->type != ItemType::Mesh)) continue; auto src = x->base ? x->base : x->poly; auto p = std::make_shared<PolyMesh>(*src); if (!tedit::makeManifold(*p)) continue;
           if (x->type == ItemType::IMesh) { vp->topoWrite(m, p); fixed++; continue; }   // (as every geometry edit of the room: a live source saved with the project, the per-polygon data and the caches following)
           const bool sameShown = x->poly == src; if (x->base) x->base = p; if (sameShown || !x->base) x->poly = p; fixed++; }
-        return fixed ? QObject::tr("%1 mesh%2 made manifold").arg(fixed).arg(fixed == 1 ? "" : "es") : QObject::tr("Already manifold — nothing to clean"); }); });
+        return fixed ? QObject::tr("%1 mesh%2 made manifold").arg(fixed).arg(fixed == 1 ? "" : hm::pl("es")) : QObject::tr("Already manifold — nothing to clean"); }); });
     action(tr("Fix mesh"), tr("The active mesh: collapsed polygons (no area, slivers) and doubled ones out, parts that only touch at a vertex or share a side with a third polygon cut apart, each part turned the way most of its polygons face"), [vp] { vp->tFixMesh(); });
   } else if (tool == "tmirror") {
     head(tr("Mirror"));
@@ -1734,17 +1770,20 @@ void TopoTools::buildModGroupOptions(QVBoxLayout* L) {
     gl->setColumnStretch(3, 1); L->addWidget(w); };
   head(tr("Symmetry"));
   struct K { const char *k, *icon, *tip; };
-  const K ks[] = {{"mirror", "sym_mirror", "Mirror — a mirrored copy by the axes picked (X, Y, Z, each with its kept side), only shown, in any place"},
-                  {"radial", "sym_radial", "Radial — copies turned evenly round an axis"},
-                  {"radialMirror", "sym_radialmirror", "Radial mirror — round an axis, each copy and its mirror: a kaleidoscope"},
-                  {"radialHalf", "sym_radialhalf", "Radial half — copies round half the axis: half a flower"}};
+  const K ks[] = {{"mirror", "sym_mirror", QT_TRANSLATE_NOOP("QObject", "Mirror — a mirrored copy by the axes picked (X, Y, Z, each with its kept side), only shown, in any place")},
+                  {"radial", "sym_radial", QT_TRANSLATE_NOOP("QObject", "Radial — copies turned evenly round an axis")},
+                  {"radialMirror", "sym_radialmirror", QT_TRANSLATE_NOOP("QObject", "Radial mirror — round an axis, each copy and its mirror: a kaleidoscope")},
+                  {"radialHalf", "sym_radialhalf", QT_TRANSLATE_NOOP("QObject", "Radial half — copies round half the axis: half a flower")}};
   std::vector<std::tuple<QString, QString, QString, bool, std::function<void()>>> sym;
   for (const K& k : ks) { const QString key = k.k; const QString extra = sy >= 0 ? tr(". The picked symmetry group changes to this type") : tr(". A new symmetry group is made (the selected meshes go into it, none selected — an empty group)");
-    sym.push_back({k.icon, tr(k.tip) + extra, "sym_" + key, sy >= 0 && curType == key, [vp, key] {
+    sym.push_back({k.icon, QObject::tr(k.tip) + extra, "sym_" + key, sy >= 0 && curType == key, [vp, key] {
       int sy = -1; for (int id : vp->selection().items) if (int x = vp->vsymGroupOf(id); x >= 0) sy = x;   // (the selection's group at the click: not the one of the panel's making)
       if (sy < 0 || !vp->scene()->item(sy)) vp->vsymCreate(key);
       else vp->runEdit([sy, key](Scene& sc, Selection&, const CurveCache&) { QJsonObject o = sc.item(sy)->raw.value("vsym").toObject(); o.insert("type", key); sc.item(sy)->raw.insert("vsym", o); return QObject::tr("Symmetry: %1").arg(key); }); }}); }
   tiles(sym);
+  { int ar = -1; for (int id : vp->selection().items) if (int x = vp->arrayGroupOf(id); x >= 0) ar = x;
+    head(tr("Array"));
+    tiles({{"mod_array", tr("Array — a group that shows its meshes again and again a step apart along an axis, every second copy mirrored: one segment of a braid modelled, its neighbours shown — a tileable retopology; a new group (the selected meshes go into it, none selected — an empty group)"), "array", ar >= 0, [vp] { vp->arrayCreate(); }}}); }
   head(tr("Subdivision"));
   tiles({{"tt_subdiv", tr("Subdivision — a group that subdivides and smooths its meshes (Catmull–Clark), the cage stays what you edit; a new group (the selected meshes go into it, none selected — an empty group)"), "subdiv", sd >= 0, [vp] { vp->subdivCreate(); }}});
 }
@@ -1834,13 +1873,13 @@ TransformTable::TransformTable(Viewport* vp, QWidget* parent) : QFrame(parent), 
   connect(space_, &QComboBox::currentIndexChanged, this, [this](int i) { vp_->tlocal = i == 1; vp_->saveTopoPrefs(); sync(true); });
   head->addWidget(lab_, 1); head->addWidget(space_); head->addWidget(unit_); v->addLayout(head);
   auto* g = new QGridLayout; g->setSpacing(2); g->setColumnStretch(1, 1); g->setColumnStretch(2, 1); g->setColumnStretch(3, 1);
-  const char* rows[3][2] = {{"P", "Position"}, {"R", "Rotation, degrees"}, {"S", "Size (the mesh's box; in a component mode — the selection's box along the world axes: 0 flattens it)"}};
+  const char* rows[3][2] = {{"P", QT_TRANSLATE_NOOP("QObject", "Position")}, {"R", QT_TRANSLATE_NOOP("QObject", "Rotation, degrees")}, {"S", QT_TRANSLATE_NOOP("QObject", "Size (the mesh's box; in a component mode — the selection's box along the world axes: 0 flattens it)")}};
   const char* axc[3] = {"#ff7070", "#7fe07f", "#7fa8ff"};
   for (int r = 0; r < 3; r++) {
-    auto* b = new QLabel(rows[r][0]); b->setProperty("mut", true); b->setToolTip(tr(rows[r][1])); b->setAlignment(Qt::AlignCenter); b->setFixedWidth(14); g->addWidget(b, r, 0);
+    auto* b = new QLabel(rows[r][0]); b->setProperty("mut", true); b->setToolTip(QObject::tr(rows[r][1])); b->setAlignment(Qt::AlignCenter); b->setFixedWidth(14); g->addWidget(b, r, 0);
     for (int c = 0; c < 3; c++) {
       auto* e = new QLineEdit; e->setAlignment(Qt::AlignRight); e->setMinimumWidth(30); e->setCursor(Qt::SizeHorCursor);
-      e->setToolTip(tr("%1 · %2 — Ctrl + drag: ±1, Ctrl+Shift + drag: ±0.1; drag across cells — select them, then type one number for all").arg(tr(rows[r][1])).arg(QChar("XYZ"[c])));
+      e->setToolTip(tr("%1 · %2 — Ctrl + drag: ±1, Ctrl+Shift + drag: ±0.1; drag across cells — select them, then type one number for all").arg(QObject::tr(rows[r][1])).arg(QChar("XYZ"[c])));
       e->setStyleSheet(QString("QLineEdit{border-left:2px solid %1}").arg(axc[c]));
       e->installEventFilter(this); g->addWidget(e, r, c + 1); cells_.push_back(e);
     }
@@ -2141,24 +2180,9 @@ void topoUvBlocks(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
     QObject::connect(rm, &QPushButton::clicked, vp, [vp, id, cur, later] { later([vp, id, cur] { vp->uvSetDelete(id, cur); }); });
     v->addWidget(hrow({nw, ap, du, se, rm}));
   }
-  // ---- UV Mats ----
-  if (foldSec(v, vp, "uvmats", QObject::tr("UV Mats (%1)").arg(M.size()), true, "uv_mats")) {
-    v->addWidget(uvMatGrid(vp, sc, id, 5));
-    const int cur = mine ? P.mat : -2;
-    auto* nw = glyph("＋", QObject::tr("A new UV Mat using the picked UV Set (else the first) — the selected polygons get it"));
-    auto* ap = glyph("⇲", QObject::tr("The selected polygons get the picked UV Mat"));
-    auto* se = glyph("◉", QObject::tr("Select the picked mat's polygons"));
-    auto* tx = glyph("▦", QObject::tr("The texture manager for the picked mat (double click on a mat — the same)"));
-    auto* rm = glyph("✕", QObject::tr("Delete the picked UV Mat (its polygons go to Default)"));
-    ap->setEnabled(cur != -2); se->setEnabled(cur != -2); tx->setEnabled(cur != -2); rm->setEnabled(cur >= 0);
-    QObject::connect(nw, &QPushButton::clicked, vp, [vp, id, later] { later([vp, id] { vp->uvMatNew(id); }); });
-    QObject::connect(ap, &QPushButton::clicked, vp, [vp, id, cur, later] { later([vp, id, cur] { vp->uvMatApply(id, cur); }); });
-    QObject::connect(se, &QPushButton::clicked, vp, [vp, id, cur, later] { later([vp, id, cur] { vp->uvSelectMats(id, {cur}); }); });
-    QObject::connect(tx, &QPushButton::clicked, vp, [vp, sc, id, cur, mainWin] { QTimer::singleShot(0, vp, [vp, sc, id, cur, mainWin] { openTexWindow(mainWin(), vp, sc, id, cur); }); });
-    QObject::connect(rm, &QPushButton::clicked, vp, [vp, id, cur, later] { later([vp, id, cur] { vp->uvMatDelete(id, cur); }); });
-    v->addWidget(hrow({nw, ap, se, tx, rm}));
-    v->addWidget(muted(QObject::tr("A UV Set is a UV layout of its own: one polygon can be in several (two layouts of a head); the picked set's layout is what its polygons show. Pack all / Unfold all — each mat into its own tile.")));
-  }
+  // (UV Mats gone, 27.11: what a polygon wears is the Material Library's)
+  (void)mainWin; (void)later;
+
 }
 
 void topoMeshProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
@@ -2213,7 +2237,7 @@ void topoMeshProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
       if (!n.isFolder) { it->setText(3, "⧉"); it->setToolTip(3, QObject::tr("Duplicate (a copy lying on it, a group of its own)")); it->setText(4, "✕"); it->setToolTip(4, QObject::tr("Delete the polygroup and its polygons"));
         it->setToolTip(0, QObject::tr("%1: %2 polygons — click: pick (Ctrl — add, Shift — a range), double click: select all of it, F2: rename, Ctrl+G: group the picked ones, RMB: more; drag: onto a row's middle — into it, its edge — before / after").arg(it->text(0)).arg(it->text(1))); }
       else { it->setText(4, "✕"); it->setToolTip(4, QObject::tr("Remove the folder (its polygroups stay)")); it->setForeground(0, QColor(0x99, 0xaa, 0xbb));
-        it->setToolTip(0, QObject::tr("%1: a folder of %2 polygroup%3 — double click: select them all, F2: rename, RMB: more").arg(n.f).arg(gs.size()).arg(gs.size() == 1 ? "" : "s")); }
+        it->setToolTip(0, QObject::tr("%1: a folder of %2 polygroup%3 — double click: select them all, F2: rename, RMB: more").arg(n.f).arg(gs.size()).arg(gs.size() == 1 ? "" : hm::pl("s"))); }
       if (off) for (int k = 0; k < 2; k++) it->setForeground(k, QColor(0x66, 0x66, 0x66));
       it->setFlags(it->flags() | Qt::ItemIsEditable | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
       add(n.kids, it);
@@ -2238,7 +2262,7 @@ void topoMeshProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
     QTreeWidgetItem* cur = tw->currentItem(); vp->tgList.last = cur ? cur->data(0, Qt::UserRole).toLongLong() : -1;
     int g = cur && cur->isSelected() ? cur->data(0, Qt::UserRole + 1).toInt() : -1;
     vp->tgSel = g >= 0 ? Viewport::TgSel{id, g} : vp->tgList.set.empty() ? Viewport::TgSel{} : vp->tgSel; vp->tgFocus = id;
-    if (g >= 0 && baseOf(*vp->scene()->item(id))->faceCount() < 200000) { auto sim = topo::similarFaces(vp->scene()->item(id)->base ? vp->scene()->item(id)->base : vp->scene()->item(id)->poly, g); if (!sim.empty()) ui::hud(QObject::tr("%1: and %2 polygon%3 on topologically identical parts").arg(cur->text(0)).arg(sim.size()).arg(sim.size() == 1 ? "" : "s"), 1400); }
+    if (g >= 0 && baseOf(*vp->scene()->item(id))->faceCount() < 200000) { auto sim = topo::similarFaces(vp->scene()->item(id)->base ? vp->scene()->item(id)->base : vp->scene()->item(id)->poly, g); if (!sim.empty()) ui::hud(QObject::tr("%1: and %2 polygon%3 on topologically identical parts").arg(cur->text(0)).arg(sim.size()).arg(sim.size() == 1 ? "" : hm::pl("s")), 1400); }
     vp->topoChanged();
   });
   QObject::connect(tw, &QTreeWidget::itemClicked, tw, [vp, id, underOf](QTreeWidgetItem* it, int col) {
@@ -2411,8 +2435,8 @@ void topoMeshProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
     QObject::connect(mb, &QPushButton::clicked, vp, [vp, id, mOn] { rawEdit(vp, id, [mOn](QJsonObject& r) { if (mOn) { r.insert("smOff", true); r.remove("smOn"); } else { r.remove("smOff"); r.insert("smOn", true); } }); });
     if (sc->room != "topo") { gb->deleteLater(); v->addWidget(hrow({rb, mb})); } else v->addWidget(hrow({rb, gb, mb})); }   // (the Hair room: the mask is painted in the Topology room)
   const bool mOn = !smOff && (cnt0 > 0 || m->raw.value("smOn").toBool());
-  v->addWidget(muted(!mOn ? (cnt0 ? QObject::tr("Mask off (%1 polygon%2 kept) — vertices snap to the whole mesh.").arg(cnt0).arg(cnt0 == 1 ? "" : "s") : QObject::tr("No mask — vertices snap to the whole mesh."))
-                          : cnt0 ? QObject::tr("%1 polygon%2 — vertices snap only to them (green while shown)").arg(cnt0).arg(cnt0 == 1 ? "" : "s") : QObject::tr("The mask is empty — paint it, or add polygroups")));
+  v->addWidget(muted(!mOn ? (cnt0 ? QObject::tr("Mask off (%1 polygon%2 kept) — vertices snap to the whole mesh.").arg(cnt0).arg(cnt0 == 1 ? "" : hm::pl("s")) : QObject::tr("No mask — vertices snap to the whole mesh."))
+                          : cnt0 ? QObject::tr("%1 polygon%2 — vertices snap only to them (green while shown)").arg(cnt0).arg(cnt0 == 1 ? "" : hm::pl("s")) : QObject::tr("The mask is empty — paint it, or add polygroups")));
   if (mOn) {
     auto* sh = btn(QObject::tr("Show mask"), QObject::tr("Show the mask (green) while its mesh is selected or Snap is on")); sh->setCheckable(true); sh->setChecked(vp->smo.show);
     QObject::connect(sh, &QPushButton::clicked, vp, [vp](bool x) { vp->smo.show = x; vp->saveTopoPrefs(); vp->topoChanged(); });
@@ -2492,7 +2516,12 @@ void topoMeshProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
     QObject::connect(sb, &QPushButton::clicked, vp, [vp, D] { rawEditAll(vp, D, [](QJsonObject& r) { r.insert("smoothN", true); r.remove("unlit"); }); });
     QObject::connect(fb, &QPushButton::clicked, vp, [vp, D] { rawEditAll(vp, D, [](QJsonObject& r) { r.insert("smoothN", false); r.remove("unlit"); }); });
     QObject::connect(xb, &QPushButton::clicked, vp, [vp, D] { rawEditAll(vp, D, [](QJsonObject& r) { r.insert("unlit", true); }); });
-    v->addWidget(hrow({sb, fb, xb}));
+    // (05.12, GitHub #6: this mesh's backface culling — its faces turned away from the camera not drawn, in every view and room; the
+    //  views' own switch is the icon by the wire's at their corner)
+    const bool cull = m->raw.value("cull").toBool();
+    auto* cb = picBtn(ui::icon("disp_cull"), QObject::tr("Backface culling: this mesh's faces turned away from the camera are not drawn — in every view and room, as a game engine that culls them shows it (only how it looks). Each view also has its own switch at its corner, by the wireframe"), cull);
+    QObject::connect(cb, &QPushButton::clicked, vp, [vp, D, cull] { rawEditAll(vp, D, [cull](QJsonObject& r) { if (cull) r.remove("cull"); else r.insert("cull", true); }); vp->requestUpdate(); });
+    v->addWidget(hrow({sb, fb, xb, cb}));
     const bool pg = m->raw.value("pgView").toBool();
     auto* pb = picBtn(ui::icon("disp_pgview"), QObject::tr("Polygroups: each polygroup in its own colour (only how it looks)"), pg);
     QObject::connect(pb, &QPushButton::clicked, vp, [vp, D, pg] { rawEditAll(vp, D, [pg](QJsonObject& r) { if (pg) r.remove("pgView"); else r.insert("pgView", true); }); vp->topoDisplayChanged(); });
@@ -2503,18 +2532,12 @@ void topoMeshProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
     QObject::connect(s3, &QPushButton::clicked, vp, [vp] { vp->uvo.s3d = !vp->uvo.s3d; vp->saveUvPrefs(); vp->uvChanged(); emit vp->topoState(); });
     v->addWidget(hrow({pb, c3, s3}));
   }
-  // ---- the Hair room: a copy of this mesh into Head Collision ----
-  if (vp->room() == "hair") {
-    auto* cb = btn(QObject::tr("Create collision object"), QObject::tr("A plain copy of this mesh into Head Collision — the drawn curves lie on it and keep off it; the mesh itself stays as it is"));
-    cb->setIcon(ui::icon("collision")); cb->setIconSize(QSize(20, 20));
-    QObject::connect(cb, &QPushButton::clicked, vp, [vp, id] { QTimer::singleShot(0, vp, [vp, id] { vp->collCreateFrom(id); }); });
-    v->addWidget(cb); }
   // ---- selection sets: polygons, edges, vertices — the pointer on one lights it, a click picks it (Shift adds, Ctrl
   // takes off), RMB deletes it; made with Shift+RMB → Selection Set ----
   if (foldSec(v, vp, "selsets", QObject::tr("Selection sets"))) {
     const QJsonArray sets = m->raw.value("selSets").toArray();
     if (sets.isEmpty()) v->addWidget(muted(QObject::tr("None yet — select polygons, edges or vertices, then Shift+RMB → Selection Set.")));
-    for (auto [kc, title] : {std::pair<char, const char*>{'f', "Polygons"}, {'e', "Edges"}, {'v', "Vertices"}}) {
+    for (auto [kc, title] : {std::pair<char, const char*>{'f', QT_TRANSLATE_NOOP("QObject", "Polygons")}, {'e', QT_TRANSLATE_NOOP("QObject", "Edges")}, {'v', QT_TRANSLATE_NOOP("QObject", "Vertices")}}) {
       std::vector<int> idx; for (int i = 0; i < sets.size(); i++) if (sets[i].toObject().value("k").toString() == QString(QChar(kc))) idx.push_back(i);
       if (idx.empty()) continue;
       v->addWidget(muted(QObject::tr(title)));
@@ -2546,7 +2569,7 @@ void topoMeshProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
         for (int m : ms) { Item* x = s.item(m); if (!x || !x->poly || (x->type != ItemType::IMesh && x->type != ItemType::Mesh)) continue; auto src = x->base ? x->base : x->poly; auto p = std::make_shared<PolyMesh>(*src); const int n = tedit::makeManifold(*p); if (!n) continue;
           if (x->type == ItemType::IMesh) { vp->topoWrite(m, p); fixed++; changes += n; continue; }   // (as every geometry edit of the room: a live source saved with the project, the per-polygon data and the caches following)
           const bool sameShown = x->poly == src; if (x->base) x->base = p; if (sameShown || !x->base) x->poly = p; fixed++; changes += n; }
-        return fixed ? QObject::tr("Clean geometry: %1 mesh%2 made manifold (%3 changes)").arg(fixed).arg(fixed == 1 ? "" : "es").arg(changes) : QObject::tr("Clean geometry: already manifold — nothing to clean"); }); });
+        return fixed ? QObject::tr("Clean geometry: %1 mesh%2 made manifold (%3 changes)").arg(fixed).arg(fixed == 1 ? "" : hm::pl("es")).arg(changes) : QObject::tr("Clean geometry: already manifold — nothing to clean"); }); });
     v->addWidget(cb);
   }
   // ---- the transform: the very last block ----
@@ -2606,7 +2629,7 @@ QIcon meshPreview(const PolyMesh& M) {
   return cache[key] = ic;
 }
 
-// the shapes an object may take, as tiles with their pictures (20.11): the primitives, the presets, then a copy of a mesh of the scene
+// the shapes a collision object may take, as tiles with their pictures: Sphere, Capsule, Head
 void addShapes(QMenu* m, Viewport* vp, Scene* sc, const std::function<void(const QString&)>& pick) {
   auto* box = new QWidget; box->setObjectName("shapeTiles");
   box->setStyleSheet("#shapeTiles QToolButton{border:1px solid transparent;border-radius:4px;color:#cfcfcf;font-size:10px;padding:2px}"
@@ -2626,13 +2649,13 @@ void addShapes(QMenu* m, Viewport* vp, Scene* sc, const std::function<void(const
     if (scroll && tiles.size() > 12) { auto* sa = new QScrollArea; sa->setWidget(rows); sa->setWidgetResizable(true); sa->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
       sa->setFixedSize(4 * 80 + 14, 3 * 80 + 2); v->addWidget(sa); }
     else v->addWidget(rows); };
-  std::vector<QToolButton*> P, R, C;
-  for (const QString& t : prim::types()) P.push_back(tile(primitiveIcon(t), prim::label(t), t));
+  // (Head Collision is a sphere, a capsule and the head — what the Crown and the Hair Guide are fitted on; no copies of meshes)
+  std::vector<QToolButton*> P, R;
+  P.push_back(tile(primitiveIcon("psphere"), coll::shapeLabel("psphere"), "psphere"));
+  P.push_back(tile(meshPreview(prim::build("psphere", coll::capsuleParams(), Vec3(), 1.0)), coll::shapeLabel("capsule"), "capsule"));
   for (const QString& n : coll::presets()) { const PolyMesh pm = coll::presetBuild(n, Vec3(), 1.0, 1.0); R.push_back(tile(meshPreview(pm), coll::presetLabel(n), "preset:" + n)); }
-  std::vector<const Item*> L; for (auto& [oid, o] : sc->items) if ((o.type == ItemType::IMesh || o.type == ItemType::Mesh) && o.poly && !o.headTag) L.push_back(&o);
-  std::sort(L.begin(), L.end(), [](const Item* a, const Item* b) { return a->order < b->order; });
-  for (const Item* o : L) C.push_back(tile(meshPreview(*o->poly), o->name, "mesh:" + QString::number(o->id)));
-  section(QObject::tr("Primitives"), P, false); section(QObject::tr("Presets"), R, false); section(QObject::tr("Copy of a mesh"), C, true);
+  section(QObject::tr("Primitives"), P, false); section(QObject::tr("Presets"), R, false);
+  (void)sc;
   auto* wa = new QWidgetAction(m); wa->setDefaultWidget(box); m->addAction(wa);
   (void)vp;
 }
@@ -2645,7 +2668,7 @@ void shapeTilesShot(Viewport* vp, Scene* sc, const QString& png) {
 
 void collGroupProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int gid) {
   const Item* g = sc->item(gid); if (!g) return;
-  auto* add = btn(QObject::tr("＋ Add"), QObject::tr("A new collision object: a primitive at the point the camera turns round, or a plain copy of a mesh of the scene"));
+  auto* add = btn(QObject::tr("＋ Add"), QObject::tr("A new collision object at the point the camera turns round: a sphere, a capsule or the head. The Crown and the Drawing Panels are fitted on these"));
   add->setIcon(ui::icon("collision")); add->setIconSize(QSize(20, 20));
   QObject::connect(add, &QPushButton::clicked, vp, [vp, sc, add] { QMenu m; addShapes(&m, vp, sc, [vp](const QString& k) { QTimer::singleShot(0, vp, [vp, k] { vp->collAdd(k); }); }); m.exec(add->mapToGlobal(QPoint(0, add->height()))); });
   v->addWidget(hrow({add}));
@@ -2656,7 +2679,7 @@ void collGroupProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int gid) {
   lk->setToolTip(QObject::tr("Its objects are not picked in the viewport — only in the outliner (🔒 there)"));
   QObject::connect(lk, &QCheckBox::toggled, vp, [vp, gid](bool x) { rawEdit(vp, gid, [x](QJsonObject& r) { r.insert("selLock", x); }); });
   v->addWidget(on); v->addWidget(lk);
-  v->addWidget(muted(QObject::tr("%1 object%2").arg(coll::count(*sc)).arg(coll::count(*sc) == 1 ? "" : "s")));
+  v->addWidget(muted(QObject::tr("%1 object%2").arg(coll::count(*sc)).arg(coll::count(*sc) == 1 ? "" : hm::pl("s"))));
 }
 
 void collObjProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
@@ -2664,14 +2687,13 @@ void collObjProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
   const QJsonObject pr = m->raw.value("prim").toObject(); const QString type = pr.value("type").toString();
   const int src = m->raw.value("collSrc").toInt(-1); const Item* srcIt = sc->item(src);
   const QJsonObject pre = m->raw.value("preset").toObject();
-  // ---- its shape: a primitive, a preset or a copy of a mesh ----
-  auto* sh = btn((!type.isEmpty() ? prim::label(type) : !pre.isEmpty() ? coll::presetLabel(pre.value("name").toString()) : srcIt ? srcIt->name : QObject::tr("A copy")) + "  ▾", QObject::tr("The object's shape: another primitive (where this one is, as big) or a plain copy of a mesh of the scene"));
+  // ---- its shape: a sphere, a capsule, the head (an older project's copy of a mesh: shown, not counted by the Crown / Hair Guide) ----
+  const bool capsule = type == "psphere" && pr.value("p").toObject().value("st").toDouble(0) > 0;
+  const QString cur = capsule ? coll::shapeLabel("capsule") : (type == "psphere" || type == "sphere") ? coll::shapeLabel(type) : !type.isEmpty() ? prim::label(type) : !pre.isEmpty() ? coll::presetLabel(pre.value("name").toString()) : srcIt ? srcIt->name : QObject::tr("A copy");
+  auto* sh = btn(cur + "  ▾", QObject::tr("The object's shape: a sphere, a capsule or the head (where this one is, as big)"));
   QObject::connect(sh, &QPushButton::clicked, vp, [vp, sc, sh, id] { QMenu mm; addShapes(&mm, vp, sc, [vp, id](const QString& k) { QTimer::singleShot(0, vp, [vp, id, k] { vp->collSetShape(id, k); }); }); mm.exec(sh->mapToGlobal(QPoint(0, sh->height()))); });
   QList<QWidget*> top{sh};
-  if (type.isEmpty() && pre.isEmpty() && srcIt && srcIt->poly) {   // (a copy: taken again from its mesh as it is now)
-    auto* again = btn("⟳", QObject::tr("Copy %1 again — as it is now").arg(srcIt->name)); again->setFixedWidth(34);
-    QObject::connect(again, &QPushButton::clicked, vp, [vp, id, src] { QTimer::singleShot(0, vp, [vp, id, src] { vp->collSetShape(id, "mesh:" + QString::number(src)); }); });
-    top << again; }
+  if (!coll::isShape(*m)) top << muted(QObject::tr("Not counted by the Crown and the Drawing Panels: they are fitted on a Sphere, a Capsule or the Head"));
   { auto* w = new QWidget; auto* h = new QHBoxLayout(w); h->setContentsMargins(0, 2, 0, 2); h->setSpacing(4); for (QWidget* x : top) h->addWidget(x); h->addStretch(1); v->addWidget(w); }
   if (!type.isEmpty()) {                                        // (the primitive's settings: the mesh made again as they change)
     const QJsonObject pp = pr.value("p").toObject();

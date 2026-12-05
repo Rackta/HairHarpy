@@ -1,3 +1,5 @@
+#include <QCoreApplication>
+#include "core/Plural.h"
 #include "app/TexWindow.h"
 #include "app/MaterialWindow.h"
 #include "scene/Looks.h"
@@ -141,6 +143,7 @@ int modelsIn(const std::vector<std::pair<int, int>>& at) { std::set<int> m; for 
 struct Slot { int id = -1, set = -1, k = -1; bool operator==(const Slot& o) const { return id == o.id && set == o.set && k == o.k; } };
 
 class TexWindow : public QWidget {
+  Q_DECLARE_TR_FUNCTIONS(hm::TexWindow)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   TexWindow(QWidget* parent, Viewport* vp, Scene* sc) : QWidget(parent, Qt::Tool), vp_(vp), sc_(sc) {
     setAttribute(Qt::WA_DeleteOnClose); setMinimumSize(760, 460);
@@ -201,7 +204,6 @@ public:
   }
 
 private:
-  QString tr(const char* s) const { return QObject::tr(s); }
   // the models the window can show: the selected imported meshes with UVs (a mesh's modifier stands for its mesh)
   std::vector<int> selTargets() const {
     std::vector<int> out;
@@ -222,7 +224,7 @@ private:
   // a map into the set and into every set that uses the same texture (the same material, the same image named by the file)
   void putAll(int id, int si, int k, const QJsonValue& img) {
     const auto at = sameTexSets(*sc_, id, si, k); putShared(vp_, at, k, img, false);
-    if (const int n = modelsIn(at); at.size() > 1) ui::toast(tr("Also put into %1 more set%2 that use the same texture (%3 model%4)").arg(at.size() - 1).arg(at.size() > 2 ? "s" : "").arg(n).arg(n > 1 ? "s" : ""));
+    if (const int n = modelsIn(at); at.size() > 1) ui::toast(tr("Also put into %1 more set%2 that use the same texture (%3 model%4)").arg(at.size() - 1).arg(at.size() > 2 ? hm::pl("s") : "").arg(n).arg(n > 1 ? hm::pl("s") : ""));
   }
   static void setMap(QJsonObject& L, int set, int k, const QJsonValue& v) { putMap(L, set, k, v); }
   static void setField(QJsonObject& L, int set, const QString& k, const QJsonValue& v) { putField(L, set, k, v); }
@@ -372,8 +374,8 @@ private:
           st.insert("maps", m); S[i] = st; }
         if (ch) { L.insert("sets", S); T->raw.insert("look", L); }
       }
-      if (!n) return "!" + (miss ? tr("%1 linked texture%2 not found — connect their folder first").arg(miss).arg(miss > 1 ? "s" : "") : tr("Every texture is already in the project"));
-      return tr("%1 texture%2 saved into the project").arg(n).arg(n > 1 ? "s" : "") + (miss ? tr(" · %1 not found — connect their folder and save again").arg(miss) : QString());
+      if (!n) return "!" + (miss ? tr("%1 linked texture%2 not found — connect their folder first").arg(miss).arg(miss > 1 ? hm::pl("s") : "") : tr("Every texture is already in the project"));
+      return tr("%1 texture%2 saved into the project").arg(n).arg(n > 1 ? hm::pl("s") : "") + (miss ? tr(" · %1 not found — connect their folder and save again").arg(miss) : QString());
     }, false);
     vp_->liveView();
   }
@@ -401,8 +403,8 @@ private:
       }
       L.insert("sets", out);
     });
-    ui::toast(tr("Textures shown / Flat of %1 → %2 model%3").arg(F->name).arg(rest.size()).arg(rest.size() > 1 ? "s" : "")
-              + (same ? tr(" · its maps → %1 set%2 of the same material").arg(same).arg(same > 1 ? "s" : "") : tr(" · no set of the same material — the maps left as they were")));
+    ui::toast(tr("Textures shown / Flat of %1 → %2 model%3").arg(F->name).arg(rest.size()).arg(rest.size() > 1 ? hm::pl("s") : "")
+              + (same ? tr(" · its maps → %1 set%2 of the same material").arg(same).arg(same > 1 ? hm::pl("s") : "") : tr(" · no set of the same material — the maps left as they were")));
   }
 
   Viewport* vp_; Scene* sc_;
@@ -424,7 +426,7 @@ void lookChanged(Viewport* vp, const std::vector<int>& ids, const std::function<
 }
 
 QString dropTextures(Viewport* vp, Scene* sc, const QStringList& files, int id, int face) {
-  const auto tr = [](const char* s) { return QObject::tr(s); };
+  const auto tr = [](const char* s) { return QCoreApplication::translate("hm", s); };   // (lupdate files these under "hm": a free function in namespace hm)
   if (id < 0 || !sc->item(id)) {                                // (not on a model: the one selected, else the only one there is)
     std::vector<int> c; for (int s : vp->selection().items) if (const Item* x = sc->item(s); x && x->type == ItemType::IMesh && looks::hasUV(*x)) c.push_back(s);
     if (c.empty()) for (auto& [k, x] : sc->items) if (x.type == ItemType::IMesh && looks::hasUV(x)) c.push_back(k);
@@ -469,7 +471,7 @@ QString dropTextures(Viewport* vp, Scene* sc, const QStringList& files, int id, 
     vp->liveView();
     for (const Put& p : put) { const Item* M = sc->item(p.at[0].first); const auto ms = looks::setsOf(*M);
       QString d = QString("%1 → %2 %3").arg(QFileInfo(p.f).completeBaseName(), M->name + " · " + ms[size_t(p.at[0].second)].name, QObject::tr(looks::SLOT_LABEL[p.k]));
-      if (p.at.size() > 1) d += QObject::tr(" (+%1 more set%2 with the same texture, %3 model%4)").arg(p.at.size() - 1).arg(p.at.size() > 2 ? "s" : "").arg(modelsIn(p.at)).arg(modelsIn(p.at) > 1 ? "s" : "");
+      if (p.at.size() > 1) d += QObject::tr(" (+%1 more set%2 with the same texture, %3 model%4)").arg(p.at.size() - 1).arg(p.at.size() > 2 ? hm::pl("s") : "").arg(modelsIn(p.at)).arg(modelsIn(p.at) > 1 ? hm::pl("s") : "");
       done << d; }
   }
   QString r = done.join(", ");

@@ -1,5 +1,5 @@
 // HairHarpy Toon for three.js (r160+, WebGL2) — the same shader as HairHarpy's shader mode: toon_core.glsl, the parameters of every
-// object's UV set from hh_toon.json (packed: 32 vec4, P), the maps of each UV set. Written by HairHarpy's Materials & Shader → Export.
+// object's UV set from hh_toon.json (packed: 36 vec4, P), the maps of each UV set. Written by HairHarpy's Materials & Shader → Export.
 //
 //   import * as THREE from 'three';
 //   import { loadHHToon } from './hh_toon.js';
@@ -18,6 +18,7 @@ const PRELUDE = `
 #define lerp mix
 #define frac fract
 #define saturate(x) clamp((x), 0.0, 1.0)
+#define atan2 atan
 `;
 
 const VERT = `
@@ -39,7 +40,7 @@ void main() {
 const OUTLINE_VERT = `
 #include <common>
 #include <skinning_pars_vertex>
-uniform vec4 P[32]; uniform sampler2D tOutline; uniform vec2 uView; uniform float uFlipV;
+uniform vec4 P[36]; uniform sampler2D tOutline; uniform vec2 uView; uniform float uFlipV;
 varying vec2 vUV;
 void main() {
   #include <skinbase_vertex>
@@ -50,19 +51,25 @@ void main() {
   vec3 pos = transformed, nrm = objectNormal;
   vUV = vec2(uv.x, uFlipV > 0.5 ? 1.0 - uv.y : uv.y);
   float w = P[17].w; if (P[16].y > 0.5) w *= textureLod(tOutline, vUV, 0.0).r;
-  vec4 c = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
-  vec4 cn = projectionMatrix * modelViewMatrix * vec4(pos + normalize(nrm) * 0.01, 1.0);
-  vec2 d = cn.xy / cn.w - c.xy / c.w; d = dot(d, d) > 1e-14 ? normalize(d) : vec2(0.0);
+  // (the hull 0.2 % of the distance behind the surface — the eye is the view space's origin: on an open mesh seen from inside it
+  //  must not fight the cloth at the same depth)
+  vec4 mv = modelViewMatrix * vec4(pos, 1.0); mv.xyz *= 1.002;
+  vec4 mvn = modelViewMatrix * vec4(pos + normalize(nrm) * 0.01, 1.0); mvn.xyz = mvn.xyz + (mv.xyz - mv.xyz / 1.002);
+  vec4 c = projectionMatrix * mv;
+  vec4 cn = projectionMatrix * mvn;
+  vec2 d = cn.xy / cn.w - c.xy / c.w;
   if (P[18].x < 0.5) w = 0.0;
-  c.xy += d * w * 2.0 / max(uView, vec2(1.0)) * c.w;
+  // (P[35].z — Outline → Fixed on the model: the width a length on the model, 0.124 units a "pixel" as HairHarpy; else screen pixels)
+  if (P[35].z > 0.5) c.xy += d * (w * 0.124 / 0.01) * c.w;
+  else { d = dot(d, d) > 1e-14 ? normalize(d) : vec2(0.0); c.xy += d * w * 2.0 / max(uView, vec2(1.0)) * c.w; }
   gl_Position = c;
 }`;
-const OUTLINE_FRAG = `uniform vec4 P[32]; void main() { gl_FragColor = vec4(P[17].rgb, 1.0); }`;
+const OUTLINE_FRAG = `uniform vec4 P[36]; void main() { gl_FragColor = vec4(P[17].rgb, 1.0); }`;
 
 function fragment(core) {
   return PRELUDE + `
-uniform vec4 P[32]; uniform vec3 uLight; uniform float uOverPass; uniform float uUseAlpha; uniform vec3 uBaseColor;
-uniform sampler2D tBase, tShade, tMask, tSpec, tRim, tEmis, tNormal, tFlow, tSdf, tOutline, tOver, tId;
+uniform vec4 P[36]; uniform vec3 uLight; uniform float uOverPass; uniform float uUseAlpha; uniform vec3 uBaseColor;
+uniform sampler2D tBase, tShade, tMask, tSpec, tRim, tEmis, tNormal, tFlow, tSdf, tOutline, tOver, tId, tFlowUV, tShape, tGlitter, tHeadBall;
 varying vec3 vN; varying vec2 vUV; varying vec3 vPos;
 ` + core + `
 void main() {
@@ -78,9 +85,17 @@ void main() {
   float im = inversesqrt(max(max(dot(Tu, Tu), dot(Bd, Bd)), 1e-20)); Tu *= im; Bd *= im;
   vec3 n = N;
   if (h15.z > 0.5 && P[11].y > 0.5) { vec3 t = texture(tNormal, vUV).xyz * 2.0 - 1.0; t.xy *= P[11].z; n = normalize(Tu * t.x - Bd * t.y + N * max(t.z, 1e-3)); }
-  vec3 T = vec3(0.0); int axis = int(P[21].x + 0.5);
+  vec3 T = vec3(0.0); float flowW = 0.0; int axis = int(P[21].x + 0.5);
+  // (the hair flows' coordinates — r across the strand, g along it, ba its direction in the picture — and the highlight shape, as HairHarpy)
+  vec4 fc = P[27].w > 0.5 ? texture(tFlowUV, vUV) : vec4(0.0); bool fcOn = fc.b + fc.a > 0.02;
+  vec4 hairFl = fcOn ? vec4(fc.r * max(P[3].w, 1.0), fc.g * 2.0 - 1.0, 1.0, 0.0) : hh_hairJit(vUV, P);
+  if (fcOn && P[25].w > 0.5) { vec2 su = hh_shapeUV(hairFl, V, P); vec2 gx = vec2(dFdx(hairFl.x), dFdx(su.y)), gy = vec2(dFdy(hairFl.x), dFdy(su.y));
+    hairFl.w = 1.0 + textureGrad(tShape, vec2(su.x, clamp(su.y, 0.002, 0.998)), gx, gy).r * step(0.0, su.y) * step(su.y, 1.0); }
   if (P[20].x > 0.5) {
-    if (axis == 0 && h15.w > 0.5) { vec4 f = texture(tFlow, vUV); vec2 d = f.xy * 2.0 - 1.0; T = (f.a > 0.05 && dot(d, d) > 1e-4) ? Tu * d.x + Bd * d.y : Bd; }
+    if (fcOn && !(axis == 0 && h15.w > 0.5 && texture(tFlow, vUV).a > 0.05)) { vec2 d = fc.ba * 2.0 - 1.0; T = dot(d, d) > 1e-4 ? Tu * d.x + Bd * d.y : Bd; }
+    else if (axis == 0 && h15.w > 0.5) { vec4 f = texture(tFlow, vUV); vec2 d = f.xy * 2.0 - 1.0; float dl = length(d);
+      T = Bd; if (dl > 1e-3) { vec3 Tp = Tu * (d.x / dl) + Bd * (d.y / dl); float w = smoothstep(0.0, 0.85, f.a) * smoothstep(0.0, 0.5, dl); T = normalize(mix(Bd * sign(dot(Tp, Bd) + 1e-4), Tp, w)); flowW = w; }
+      hairFl.x = mix(hairFl.x, hh_flowAcross(vUV, f.z, P), smoothstep(0.1, 0.5, f.a)); }
     else T = axis == 2 ? Tu : Bd;
     T = T - n * dot(T, n); if (dot(T, T) > 1e-8) T = normalize(T);
   }
@@ -91,7 +106,10 @@ void main() {
   vec3 emis = h15.y > 0.5 ? texture(tEmis, vUV).rgb : vec3(0.0);
   float sdfA = h16.x > 0.5 ? texture(tSdf, vUV).r : 0.5, sdfB = h16.x > 0.5 ? texture(tSdf, vec2(1.0 - vUV.x, vUV.y)).r : 0.5;
   vec3 idMap = h16.w > 0.5 ? texture(tId, vUV).rgb : vec3(0.0);
-  vec3 col = hh_toon(base, n, normalize(uLight), V, T, shadeMap, mask, specMask, rimMask, emis, sdfA, sdfB, idMap, P);
+  float hb = P[35].w > 0.5 ? texture(tHeadBall, vUV).r : 1.0;   // (the Head ball mask: black — the part keeps its own normals)
+  vec4 nh4 = hh_ballKeep(hh_hairN(n, vPos, P), n, hb); nh4.w *= 1.0 - flowW;   // (a painted Flow outweighs Round the head where it is)
+  vec3 col = hh_toon(base, hh_ballKeepN(hh_shadeN(n, vPos, P), n, hb), normalize(uLight), V, T, shadeMap, mask, specMask, rimMask, emis, sdfA, sdfB, idMap, nh4, hairFl, P);
+  col += hh_glitter(vUV, n, normalize(uLight), V, base, P[34].w > 0.5 ? texture(tGlitter, vUV).r : 1.0, P);   // (the sequins)
   if (uOverPass > 0.5) { a *= hh_overHair(V, h16.z > 0.5 ? texture(tOver, vUV).r : 1.0, P); if (a < 0.01) discard; }
   gl_FragColor = vec4(col, a);
   #include <colorspace_fragment>
@@ -120,11 +138,12 @@ export class HHToon {
   }
   part(objectName, set) { return this.lib.parts.find(p => p.object === objectName && p.set === set) || this.lib.parts.find(p => p.set === set); }
   uniforms(part) {
-    const T = this.THREE, maps = (this.lib.sets[part.set] || {}).maps || {}, slots = this.lib.slots, srgb = this.lib.srgb;
-    const P = []; for (let i = 0; i < 32; i++) P.push(new T.Vector4(part.P[i * 4], part.P[i * 4 + 1], part.P[i * 4 + 2], part.P[i * 4 + 3]));
-    const names = ['tBase', 'tShade', 'tMask', 'tSpec', 'tRim', 'tEmis', 'tNormal', 'tFlow', 'tSdf', 'tOutline', 'tOver', 'tId'];
+    const T = this.THREE, maps = (this.lib.sets[part.maps || part.set] || {}).maps || {}, slots = this.lib.slots, srgb = this.lib.srgb;
+    const P = []; for (let i = 0; i < 36; i++) P.push(new T.Vector4(part.P[i * 4] ?? 0, part.P[i * 4 + 1] ?? 0, part.P[i * 4 + 2] ?? 0, part.P[i * 4 + 3] ?? 0));
+    // (by the slot's place in hh_toon.json's "slots"; Roughness, Metallic, Opacity are not this shader's)
+    const names = ['tBase', 'tShade', 'tMask', 'tSpec', 'tRim', 'tEmis', 'tNormal', 'tFlow', 'tSdf', 'tOutline', 'tOver', 'tId', null, null, null, 'tFlowUV', 'tShape', 'tGlitter', 'tHeadBall'];
     const u = { P: { value: P }, uLight: { value: this.light }, uOverPass: { value: 0 }, uUseAlpha: { value: part.transparent ? 1 : 0 }, uBaseColor: { value: new T.Color(1, 1, 1) }, uView: { value: this.view }, uFlipV: { value: this.flipV } };
-    names.forEach((n, i) => { const f = i === 8 ? part.sdf : maps[slots[i]]; u[n] = { value: this.texture(f, srgb[i]) }; });
+    names.forEach((n, i) => { if (!n) return; const f = i === 8 ? part.sdf : maps[slots[i]]; u[n] = { value: this.texture(f, srgb[i]) }; });
     return u;
   }
   material(part, overPass = false) {

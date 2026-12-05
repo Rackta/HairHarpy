@@ -2,6 +2,7 @@
 // edge; near the outline any edge within 8 px), edge loops, the shortest path, the box deselect; the selected path →
 // curves and Mesh → curves & surfaces (src/scene/MeshCurves).
 #include "scene/MeshCurves.h"
+#include "core/Plural.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
 #include "scene/MeshMods.h"
@@ -78,7 +79,7 @@ void Viewport::edgeClick(const QPointF& m, bool ctrl, bool shift) {
   } else if (ctrl) { if (same) setEdgeSel(r->mesh, dbl ? meshc::edgeLoop(*T, r->e).edges : std::vector<int>{r->e}, "remove"); }
   else if (dbl) {
     auto L = meshc::edgeLoop(*T, r->e); setEdgeSel(r->mesh, L.edges, "add"); edges.last = r->e;
-    ui::toast(tr("Edge loop: %1 edge%2%3").arg(L.edges.size()).arg(L.edges.size() == 1 ? "" : "s").arg(L.closed ? tr(" (closed)") : QString()));
+    ui::toast(tr("Edge loop: %1 edge%2%3").arg(L.edges.size()).arg(L.edges.size() == 1 ? "" : hm::pl("s")).arg(L.closed ? tr(" (closed)") : QString()));
   } else { setEdgeSel(r->mesh, {r->e}, shift && same ? "add" : "set"); edges.last = r->e; }
   if (sel_.items.size() != 1 || sel_.items[0] != r->mesh) { sel_.anchors.clear(); sel_.items = {r->mesh}; onSelChange(); } else emit brushChanged();
 }
@@ -92,7 +93,7 @@ void Viewport::edgeBoxDeselect(double x0, double y0, double x1, double y1) {
     if (s.z < 1 && s.x >= x0 && s.x <= x1 && s.y >= y0 && s.y <= y1) out.push_back(e); }
   if (out.empty()) return;
   setEdgeSel(edges.mesh, out, "remove"); emit brushChanged();
-  ui::toast(tr("%1 edge%2 deselected").arg(out.size()).arg(out.size() == 1 ? "" : "s"));
+  ui::toast(tr("%1 edge%2 deselected").arg(out.size()).arg(out.size() == 1 ? "" : hm::pl("s")));
 }
 
 std::vector<Viewport::EdgeSeg> Viewport::edgeLines() const {

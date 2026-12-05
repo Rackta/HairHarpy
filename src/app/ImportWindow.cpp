@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include "app/ImportWindow.h"
 #include "app/ImportMesh.h"
 #include "scene/Primitives.h"
@@ -87,20 +88,21 @@ QStringList parsePaths(const QString& text) {
 
 struct Choice { const char* key; const char* label; const char* tip; bool TopoImport::* f; };
 const Choice CHOICES[] = {
-  {"groups", "Import polygroups", "Keep the file's polygroups (OBJ g / o, the meshes of a glTF / FBX file); off — one mesh, one polygroup", &TopoImport::groups},
-  {"objects", "Split polygroups into separate meshes", "Every polygroup a mesh of its own, in a group named after the file", &TopoImport::objects},
-  {"uvs", "Import UVs", "The file's UV layout (needed for the textures)", &TopoImport::uvs},
-  {"textures", "Import textures", "The textures the file carries or refers to, and the images / .mtl picked with it", &TopoImport::textures},
-  {"polypaint", "Import polypaint", "The colours painted on the vertices (ZBrush polypaint, vertex colours) — shown with the standard material", &TopoImport::polypaint},
-  {"creases", "Import creases", "The edge creases the file keeps (subdivision)", &TopoImport::creases},
-  {"hard", "Import hard edges",
-   "The file's hard edges. A model from 3ds Max or Cinema 4D keeps smoothing groups / split normals instead of hard edges: "
-   "the normals are worked out so that its hard edges are found", &TopoImport::hard},
-  {"curves", "Import curves", "The file's curves (OBJ lines, FBX line / NURBS curves) — made this program's curves, anchors fitted along them", &TopoImport::curves},
-  {"parts", "Split separate parts into polygroups", "Every separate (unconnected) part of the model a polygroup of its own — for a model of pieces without polygroups", &TopoImport::parts},
+  {"groups", QT_TRANSLATE_NOOP("QObject", "Import polygroups"), QT_TRANSLATE_NOOP("QObject", "Keep the file's polygroups (OBJ g / o, the meshes of a glTF / FBX file); off — one mesh, one polygroup"), &TopoImport::groups},
+  {"objects", QT_TRANSLATE_NOOP("QObject", "Split polygroups into separate meshes"), QT_TRANSLATE_NOOP("QObject", "Every polygroup a mesh of its own, in a group named after the file"), &TopoImport::objects},
+  {"uvs", QT_TRANSLATE_NOOP("QObject", "Import UVs"), QT_TRANSLATE_NOOP("QObject", "The file's UV layout (needed for the textures)"), &TopoImport::uvs},
+  {"textures", QT_TRANSLATE_NOOP("QObject", "Import textures"), QT_TRANSLATE_NOOP("QObject", "The textures the file carries or refers to, and the images / .mtl picked with it"), &TopoImport::textures},
+  {"polypaint", QT_TRANSLATE_NOOP("QObject", "Import polypaint"), QT_TRANSLATE_NOOP("QObject", "The colours painted on the vertices (ZBrush polypaint, vertex colours) — shown with the standard material"), &TopoImport::polypaint},
+  {"creases", QT_TRANSLATE_NOOP("QObject", "Import creases"), QT_TRANSLATE_NOOP("QObject", "The edge creases the file keeps (subdivision)"), &TopoImport::creases},
+  {"hard", QT_TRANSLATE_NOOP("QObject", "Import hard edges"),
+   QT_TRANSLATE_NOOP("QObject", "The file's hard edges. A model from 3ds Max or Cinema 4D keeps smoothing groups / split normals instead of hard edges: "
+   "the normals are worked out so that its hard edges are found"), &TopoImport::hard},
+  {"curves", QT_TRANSLATE_NOOP("QObject", "Import curves"), QT_TRANSLATE_NOOP("QObject", "The file's curves (OBJ lines, FBX line / NURBS curves) — made this program's curves, anchors fitted along them"), &TopoImport::curves},
+  {"parts", QT_TRANSLATE_NOOP("QObject", "Split separate parts into polygroups"), QT_TRANSLATE_NOOP("QObject", "Every separate (unconnected) part of the model a polygroup of its own — for a model of pieces without polygroups"), &TopoImport::parts},
 };
 
 class ImportDialog : public QDialog {
+  Q_DECLARE_TR_FUNCTIONS(hm::ImportDialog)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   ImportDialog(QWidget* parent, Viewport* vp, Scene* sc, const QStringList& files, bool head) : QDialog(parent), vp_(vp), sc_(sc), headDefault_(head) {
     topo_ = sc->room != "hair";
@@ -239,7 +241,7 @@ private:
     std::map<QString, QCheckBox*> cb; int left = 0, right = 0;
     for (const Choice& ch : CHOICES) {
       const QString k = ch.key; if (k == "parts" && !topo_) continue;
-      auto* b = new QCheckBox(tr(ch.label)); b->setToolTip(tr(ch.tip)); b->setChecked(opts_[f].*ch.f); cb[k] = b;
+      auto* b = new QCheckBox(QObject::tr(ch.label)); b->setToolTip(QObject::tr(ch.tip)); b->setChecked(opts_[f].*ch.f); cb[k] = b;
       const bool mesh = k == "groups" || k == "objects" || k == "head" || k == "parts";
       if (k == "objects") b->setStyleSheet("margin-left:16px");
       if (mesh) g->addWidget(b, left++, 0); else g->addWidget(b, right++, 1);

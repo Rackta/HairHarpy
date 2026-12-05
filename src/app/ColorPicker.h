@@ -4,6 +4,7 @@
 // pick colours from — loaded once, kept between runs). The colour changes as it is dragged (changed) and is settled on
 // release (committed — what goes to the recent colours).
 #pragma once
+#include <QCoreApplication>
 #include <QColor>
 #include <QImage>
 #include <QWidget>
@@ -13,6 +14,7 @@
 namespace hm {
 
 class ColorPicker : public QWidget {
+  Q_DECLARE_TR_FUNCTIONS(hm::ColorPicker)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   explicit ColorPicker(QWidget* parent = nullptr);
   static QStringList modes();                       // quad triangle round bars image (the keys)
@@ -45,6 +47,7 @@ private:
 
 // a row of colour squares: click — that colour (picked), right click — removed (when removing is allowed), the last one may be ＋
 class SwatchGrid : public QWidget {
+  Q_DECLARE_TR_FUNCTIONS(hm::SwatchGrid)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   explicit SwatchGrid(QWidget* parent = nullptr) : QWidget(parent) { setMouseTracking(true); }
   void setColors(const std::vector<QColor>& c) { c_ = c; relayout(); update(); }

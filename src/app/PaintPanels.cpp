@@ -1,11 +1,27 @@
+#include "app/PaintBar.h"
+#include "app/PaintMapIcons.h"
 #include "app/PaintPanels.h"
 #include "app/PaintSession.h"
+#include "app/MaraProgress.h"
 #include "app/ToolPanels.h"
+#include "paint/Region.h"
+#include "paint/Bake.h"
 #include "scene/Scene.h"
 #include "ui/Pie.h"
 #include "ui/Theme.h"
+#include "ui/LineIcons.h"
 #include "view/Viewport.h"
 #include <QInputDialog>
+#include <QToolTip>
+#include <QScrollArea>
+#include <functional>
+#include <cstring>
+#include <QSignalBlocker>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QImageWriter>
+#include <QProgressDialog>
+#include <QTreeWidget>
 #include <QPainter>
 #include <QLinearGradient>
 #include <QHash>
@@ -14,6 +30,9 @@
 #include <QMouseEvent>
 #include <QSettings>
 #include <tuple>
+#include <set>
+#include <QSlider>
+#include <map>
 #include <QDir>
 #include <QCheckBox>
 #include <QColorDialog>
@@ -34,6 +53,9 @@
 #include <QMimeData>
 #include <QFileDialog>
 #include "app/FileWindow.h"
+#include "app/ToonUi.h"
+#include "paint/FaceSdf.h"
+#include <QElapsedTimer>
 #include "paint/LayerFx.h"
 #include <QJsonArray>
 #include <QJsonValue>
@@ -44,6 +66,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QScrollBar>
 #include <QMenu>
 #include <QWheelEvent>
 #include <QFile>
@@ -72,7 +95,7 @@ namespace {
 //  map or a group, which the list does not show; −1: none)
 int nearestOfMode(const PaintSession* s, int at) {
   const auto& L = s->doc.layers(); const Channel ch = s->modeChannel(); const int n = int(L.size());
-  auto ok = [&](int j) { return L[size_t(j)].kind != LayerKind::Group && L[size_t(j)].channel == ch; };
+  auto ok = [&](int j) { return L[size_t(j)].kind != LayerKind::Group && (ch == Channel::Flow) == (L[size_t(j)].channel == Channel::Flow); };   // (29.11: one list for every map)
   for (int j = std::min(at, n - 1); j >= 0; j--) if (ok(j)) return L[size_t(j)].id;
   for (int j = std::max(at, 0); j < n; j++) if (ok(j)) return L[size_t(j)].id;
   return -1;
@@ -149,6 +172,109 @@ private:
   bool drag_ = false;
 };
 
+// ---- (03.12) the recolor kit — after INAB Hair Color Studio: the hair recoloured through a gradient, the gradient's colours taken off the
+// model, ready hair colours with the favourite and the recent ones, the hair made the colours of a picture keeping its highlights ----
+using GradStops = std::vector<std::pair<float, QColor>>;
+struct HairGrad { const char* name; const char* c[3]; };
+static const std::vector<HairGrad>& hairGrads() {
+  static const std::vector<HairGrad> G = {
+    {QT_TRANSLATE_NOOP("QObject", "Black"), {"#0b0b10", "#26262e", "#5a5a6a"}}, {QT_TRANSLATE_NOOP("QObject", "Blue-black"), {"#0a0d1a", "#1f2a4a", "#4d6290"}}, {QT_TRANSLATE_NOOP("QObject", "Dark brown"), {"#1a0f0a", "#3d2416", "#6e4a33"}},
+    {QT_TRANSLATE_NOOP("QObject", "Chestnut"), {"#2a120a", "#6b2f17", "#a8653a"}}, {QT_TRANSLATE_NOOP("QObject", "Auburn"), {"#2b0b0b", "#7a2318", "#c4583a"}}, {QT_TRANSLATE_NOOP("QObject", "Ginger"), {"#4a1606", "#b4471a", "#f0904a"}},
+    {QT_TRANSLATE_NOOP("QObject", "Copper"), {"#3b1508", "#9a4a1e", "#e0975a"}}, {QT_TRANSLATE_NOOP("QObject", "Honey blonde"), {"#5a3a14", "#b8873e", "#f0d08a"}}, {QT_TRANSLATE_NOOP("QObject", "Ash blonde"), {"#4f4a40", "#9d9581", "#ddd6c2"}},
+    {QT_TRANSLATE_NOOP("QObject", "Platinum"), {"#7d7468", "#c9c0ae", "#f7f2e6"}}, {QT_TRANSLATE_NOOP("QObject", "Silver"), {"#3b3f4f", "#8d93a8", "#e4e8f2"}}, {QT_TRANSLATE_NOOP("QObject", "White"), {"#8e93a3", "#d6dae4", "#ffffff"}},
+    {QT_TRANSLATE_NOOP("QObject", "Pink"), {"#6b2348", "#d46a9c", "#ffc4df"}}, {QT_TRANSLATE_NOOP("QObject", "Sakura"), {"#8a4a5e", "#e7a3b8", "#fde4ec"}}, {QT_TRANSLATE_NOOP("QObject", "Lilac"), {"#3c2a5e", "#8a6cc0", "#d7c6f4"}},
+    {QT_TRANSLATE_NOOP("QObject", "Purple"), {"#20103a", "#5a2a8a", "#a66fd8"}}, {QT_TRANSLATE_NOOP("QObject", "Blue"), {"#0d1d4a", "#2f5fb8", "#8ab8f0"}}, {QT_TRANSLATE_NOOP("QObject", "Ice blue"), {"#3a5a7a", "#8fc0e0", "#e6f6ff"}},
+    {QT_TRANSLATE_NOOP("QObject", "Teal"), {"#0c3a40", "#1fa3a3", "#8ef0e6"}}, {QT_TRANSLATE_NOOP("QObject", "Mint"), {"#2a5a48", "#7ccfac", "#dafff0"}}, {QT_TRANSLATE_NOOP("QObject", "Green"), {"#0f2a12", "#2f7a3a", "#8fd08a"}},
+    {QT_TRANSLATE_NOOP("QObject", "Red"), {"#3a0808", "#a01818", "#f06a5a"}}, {QT_TRANSLATE_NOOP("QObject", "Crimson"), {"#2a0412", "#7a0f2e", "#d04a6a"}}, {QT_TRANSLATE_NOOP("QObject", "Orange"), {"#5a2006", "#d8641a", "#ffb070"}}};
+  return G;
+}
+static GradStops hairGradStops(const HairGrad& g) { return {{0.f, QColor(g.c[0])}, {0.5f, QColor(g.c[1])}, {1.f, QColor(g.c[2])}}; }
+static QString gradKey(const GradStops& st) { QStringList l; for (const auto& [t, c] : st) l << QString::number(double(t), 'f', 3) + ":" + c.name(); return l.join(','); }
+static GradStops gradOfKey(const QString& k) { GradStops o; for (const QString& p : k.split(',', Qt::SkipEmptyParts)) { const int c = p.indexOf(':'); if (c > 0) o.push_back({p.left(c).toFloat(), QColor(p.mid(c + 1))}); } return o; }
+static QIcon gradIcon(const GradStops& st) {
+  QPixmap pm(44, 14); QPainter p(&pm); const auto lut = paint::Document::gradientLut(st);
+  for (int x = 0; x < 44; x++) { const size_t i = size_t(std::clamp(x * 255 / 43, 0, 255)) * 3; p.fillRect(x, 0, 1, 14, QColor::fromRgbF(lut[i], lut[i + 1], lut[i + 2])); }
+  p.setPen(QColor(90, 90, 96)); p.drawRect(0, 0, 43, 13); return QIcon(pm); }
+// a gradient bar's own tools, put in its row of buttons: the pick into the selected stop and the hair colours
+static void gradExtras(PaintSession* s, QHBoxLayout* row, GradientBar* gb) {
+  QPointer<GradientBar> g(gb);
+  auto arm = [s, g](bool on) { s->stopPick = on;
+    if (!on || !g) { s->pipetteTo = nullptr; return; }
+    s->pipetteTo = [g](const QColor& c) { if (!g || g->sel < 0 || g->sel >= int(g->stops.size())) return; g->stops[size_t(g->sel)].second = QColor(c.red(), c.green(), c.blue()); g->update(); if (g->changed) g->changed(); }; };
+  arm(s->stopPick);                                                // (the panel built anew: the pick follows the new bar)
+  auto* pk = new QToolButton; pk->setIcon(ui::lineIcon("pipette")); pk->setCheckable(true); pk->setChecked(s->stopPick); pk->setFocusPolicy(Qt::NoFocus);
+  pk->setToolTip(QObject::tr("Stop from the model: while on, the selected stop takes every colour the pipette takes off the model — click a stop, then V or Alt + click on the hair"));
+  QObject::connect(pk, &QToolButton::toggled, gb, [arm](bool on) { arm(on); if (on) ui::toast(QObject::tr("Click a stop, then V or Alt + click on the hair — the stop takes that colour")); });
+  row->insertWidget(0, pk);                                         // (first in the row: the column is narrow, the end gets cut)
+  auto* pr = new QToolButton; pr->setIcon(ui::lineIcon("palette")); pr->setPopupMode(QToolButton::InstantPopup); pr->setFocusPolicy(Qt::NoFocus);
+  pr->setStyleSheet("QToolButton::menu-indicator{image:none}");
+  pr->setToolTip(QObject::tr("Hair colours: a ready gradient in one click — your favourites and the recent ones first"));
+  auto* m = new QMenu(pr); m->setToolTipsVisible(true); pr->setMenu(m); row->insertWidget(1, pr);
+  QObject::connect(m, &QMenu::aboutToShow, m, [m, g] { m->clear(); if (!g) return;
+    auto apply = [g](const GradStops& st) { if (!g) return; g->stops = st; g->sel = 0; g->update(); if (g->changed) g->changed();
+      QSettings q; QStringList r = q.value("paint/gradRecent").toStringList(); const QString k = gradKey(st); r.removeAll(k); r.prepend(k); while (r.size() > 8) r.removeLast(); q.setValue("paint/gradRecent", r); };
+    QSettings q; const QStringList fav = q.value("paint/gradFav").toStringList(), rec = q.value("paint/gradRecent").toStringList();
+    auto nameOf = [](const QString& k) { for (const HairGrad& h : hairGrads()) if (gradKey(hairGradStops(h)) == k) return QObject::tr(h.name); return QString(); };
+    { const QString cur = gradKey(g->stops); const bool isFav = fav.contains(cur);
+      QAction* a = m->addAction(ui::lineIcon("star"), isFav ? QObject::tr("Take this gradient off the favourites") : QObject::tr("Add this gradient to the favourites"));
+      QObject::connect(a, &QAction::triggered, m, [cur, isFav] { QSettings q2; QStringList f = q2.value("paint/gradFav").toStringList(); if (isFav) f.removeAll(cur); else if (!f.contains(cur)) f.append(cur); q2.setValue("paint/gradFav", f); }); }
+    if (!fav.isEmpty()) { m->addSection(QObject::tr("Favourites")); int n = 0; for (const QString& k : fav) { const GradStops st = gradOfKey(k); if (st.size() < 2) continue; const QString nm = nameOf(k);
+        QAction* a = m->addAction(gradIcon(st), nm.isEmpty() ? QObject::tr("Mine %1").arg(++n) : nm); QObject::connect(a, &QAction::triggered, m, [apply, st] { apply(st); }); } }
+    if (!rec.isEmpty()) { m->addSection(QObject::tr("Recent")); for (const QString& k : rec) { const GradStops st = gradOfKey(k); if (st.size() < 2) continue; const QString nm = nameOf(k);
+        QAction* a = m->addAction(gradIcon(st), nm.isEmpty() ? QObject::tr("Recent") : nm); QObject::connect(a, &QAction::triggered, m, [apply, st] { apply(st); }); } }
+    m->addSection(QObject::tr("Hair colours"));
+    for (const HairGrad& h : hairGrads()) { const GradStops st = hairGradStops(h); QAction* a = m->addAction(gradIcon(st), QObject::tr(h.name)); QObject::connect(a, &QAction::triggered, m, [apply, st] { apply(st); }); } });
+}
+// the hair under the active layer made the colours of a picture (or of another UV set's hair): a Gradient Map whose stops lie where the
+// hair's own tones fall — its darkest tenth takes the colour of the picture's darkest tenth, and so on up; the highlights kept: what is
+// lighter than the threshold is masked out (soft), its own colour stays. −1 — nothing to match
+static float lumOf(QRgb p) { return (0.2126f * qRed(p) + 0.7152f * qGreen(p) + 0.0722f * qBlue(p)) / 255.f; }
+static int hairColoursFrom(PaintSession* s, const QImage& target0, bool keepHi, float hiAt, const QString& name) {
+  if (target0.isNull()) return -1; s->ensureDoc();
+  const QImage hair = s->doc.compose(Channel::Color).convertToFormat(QImage::Format_ARGB32); if (hair.isNull()) return -1;
+  std::vector<float> hl; hl.reserve(size_t(hair.width()) * hair.height() / 4);
+  for (int y = 0; y < hair.height(); y += 2) { const QRgb* r = reinterpret_cast<const QRgb*>(hair.constScanLine(y)); for (int x = 0; x < hair.width(); x += 2) if (qAlpha(r[x]) > 128) hl.push_back(lumOf(r[x])); }
+  // (the picture: its own pixels, a plain background left out — the colour all four corners share)
+  const QImage t = target0.convertToFormat(QImage::Format_ARGB32).scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+  const QRgb c0 = t.pixel(0, 0), c1 = t.pixel(t.width() - 1, 0), c2 = t.pixel(0, t.height() - 1), c3 = t.pixel(t.width() - 1, t.height() - 1);
+  auto near = [](QRgb a, QRgb b) { return std::abs(qRed(a) - qRed(b)) + std::abs(qGreen(a) - qGreen(b)) + std::abs(qBlue(a) - qBlue(b)) < 36; };
+  const bool bg = near(c0, c1) && near(c0, c2) && near(c0, c3);
+  std::vector<std::pair<float, QRgb>> tp; for (int y = 0; y < t.height(); y++) { const QRgb* r = reinterpret_cast<const QRgb*>(t.constScanLine(y)); for (int x = 0; x < t.width(); x++) { if (qAlpha(r[x]) < 128 || (bg && near(r[x], c0))) continue; tp.push_back({lumOf(r[x]), r[x]}); } }
+  if (hl.size() < 64 || tp.size() < 64) return -1;
+  std::sort(hl.begin(), hl.end()); std::sort(tp.begin(), tp.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  if (keepHi && hiAt < 0) hiAt = hl[size_t(double(hl.size() - 1) * 0.96)];   // (found by itself: the lightest 4 % of the hair)
+  GradStops st; const int N = 8;
+  for (int i = 0; i < N; i++) { const double q = double(i) / (N - 1);
+    const float at = hl[size_t(q * double(hl.size() - 1))];
+    const size_t a = size_t(std::max(0.0, q - 0.5 / N) * double(tp.size() - 1)), b = std::max(a + 1, size_t(std::min(1.0, q + 0.5 / N) * double(tp.size() - 1)));
+    double R = 0, Gc = 0, B = 0; for (size_t k = a; k < b; k++) { R += qRed(tp[k].second); Gc += qGreen(tp[k].second); B += qBlue(tp[k].second); } const double n = double(b - a);
+    const QColor c(int(R / n + 0.5), int(Gc / n + 0.5), int(B / n + 0.5));
+    if (!st.empty() && at <= st.back().first + 0.004f) { st.back().second = c; continue; }   // (tones bunched together: one stop)
+    st.push_back({at, c}); }
+  if (st.size() < 2) st = {{0.f, st.empty() ? QColor(0, 0, 0) : st[0].second}, {1.f, st.empty() ? QColor(255, 255, 255) : st[0].second}};
+  const int id = s->doc.addAdjust(AdjustKind::GradientMap, name, -1, Channel::Color); Layer* l = s->doc.layer(id); if (!l) return -1;   // (on top of all: the colours were measured on the whole picture)
+  l->grad = st; if (!s->doc.activeSet().isEmpty()) l->onlySets = QStringList{s->doc.activeSet()};
+  if (keepHi) {                                                    // (the highlight keeps its colour: masked out above the threshold, softly)
+    QImage mk(hair.width(), hair.height(), QImage::Format_Grayscale8);
+    for (int y = 0; y < hair.height(); y++) { const QRgb* r = reinterpret_cast<const QRgb*>(hair.constScanLine(y)); uchar* o = mk.scanLine(y);
+      for (int x = 0; x < hair.width(); x++) { const float v = std::clamp((lumOf(r[x]) - (hiAt - 0.05f)) / 0.1f, 0.f, 1.f); o[x] = uchar(std::lround(255 * (1 - v * v * (3 - 2 * v)))); } }
+    l->mask = mk; l->maskOn = true; }
+  return id;
+}
+// what the picture's highlights should start at: asked with the hair's own light found already
+static bool hairColoursAsk(QWidget* parent, bool& keep, float& at) {
+  QDialog d(parent); d.setWindowTitle(QObject::tr("Hair colours from a picture")); auto* v = new QVBoxLayout(&d);
+  auto* kb = new QCheckBox(QObject::tr("Keep the highlights")); kb->setChecked(true); kb->setToolTip(QObject::tr("The lightest of the hair keeps its own colour: the new layer's mask leaves it out — paint the mask to change where")); v->addWidget(kb);
+  auto* au = new QCheckBox(QObject::tr("Find the highlights by themselves")); au->setChecked(true); au->setToolTip(QObject::tr("The lightest 4 % of the hair counts as the highlight")); v->addWidget(au);
+  auto* th = new SliderRow(QObject::tr("Highlight from"), 0.3, 1.0, 0.01, 0.8, [](double x) { return QString::number(int(std::lround(x * 100))) + "%"; }); th->setTip(QObject::tr("The hair's lightness from which on it counts as the highlight")); th->setEnabled(false); v->addWidget(th);
+  QObject::connect(au, &QCheckBox::toggled, th, [th](bool on) { th->setEnabled(!on); });
+  QObject::connect(kb, &QCheckBox::toggled, au, [au, th](bool on) { au->setEnabled(on); th->setEnabled(on && !au->isChecked()); });
+  auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel); v->addWidget(bb);
+  QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept); QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+  if (d.exec() != QDialog::Accepted) return false;
+  keep = kb->isChecked(); at = au->isChecked() ? -1.f : float(th->value()); return true;
+}
+
 // the layer's blend: a mode under the pointer in the open list is shown on the model at once (Photoshop's preview); the list closed
 // without a choice — the blend as it was (the author tried seven blends with two clicks and the eye each, 16.11)
 class BlendCombo : public QComboBox {
@@ -163,7 +289,7 @@ private:
 
 // a layer's row as in Photoshop / 3D-Coat (the author, 16.11: "where are the layers? what are these check boxes?"): an eye to click,
 // the layer's picture, its name, then what it is — its blend and opacity when they are not plain, a mask, a lock
-enum LayerRole { RId = Qt::UserRole, RDepth, RVisible, RBadge, RThumb, RDim, RTag, RMask, RMaskEdit, RClip, RBase };
+enum LayerRole { RId = Qt::UserRole, RDepth, RVisible, RBadge, RThumb, RDim, RTag, RMask, RMaskEdit, RClip, RBase, RMaps };   // (RMaps: the maps it holds besides the colour — their marks)
 class LayerRowDelegate : public QStyledItemDelegate {
 public:
   std::function<void(int)> toggleEye; std::function<void(int, bool)> thumbClick; std::function<void(int)> maskOpen;
@@ -197,10 +323,12 @@ public:
       p->setPen(QPen(sel && onMask ? QColor(0xe8, 0xe8, 0xee) : QColor(0x4a, 0x4a, 0x4e), sel && onMask ? 2 : 1)); p->drawRect(QRectF(mr).adjusted(-0.5, -0.5, 0.5, 0.5)); }
     // (the name, then the badges at the right)
     QFont f = o.font; f.setPixelSize(12); f.setUnderline(i.data(RBase).toBool()); p->setFont(f); const QString badge = i.data(RBadge).toString();
-    const int bw = badge.isEmpty() ? 0 : QFontMetrics(f).horizontalAdvance(badge) + 8;
+    const QVariantList maps = i.data(RMaps).toList(); const int mw = maps.isEmpty() ? 0 : int(maps.size()) * 14 + 4;   // (the maps it holds: a small mark each, before the badges)
+    const int bw = (badge.isEmpty() ? 0 : QFontMetrics(f).horizontalAdvance(badge) + 8) + mw;
     const QRect nr = nameRect(r, depth, hasMask, clip), tr(nr.left(), r.top(), nr.width() - bw, r.height());
+    for (int k = 0; k < maps.size(); k++) p->drawPixmap(r.right() - bw + 2 + k * 14, r.top() + (r.height() - 12) / 2, paintMapIcon(Channel(maps[k].toInt()), 12));
     p->setPen(dim || !vis ? QColor(135, 135, 140) : QColor(225, 225, 228)); p->drawText(tr, Qt::AlignVCenter | Qt::AlignLeft, QFontMetrics(f).elidedText(i.data(Qt::DisplayRole).toString(), Qt::ElideRight, tr.width()));
-    if (bw) { p->setPen(QColor(160, 150, 175)); p->drawText(QRect(r.right() - bw, r.top(), bw - 4, r.height()), Qt::AlignVCenter | Qt::AlignRight, badge); }
+    if (!badge.isEmpty()) { p->setPen(QColor(160, 150, 175)); p->drawText(QRect(r.right() - bw + mw, r.top(), bw - mw - 4, r.height()), Qt::AlignVCenter | Qt::AlignRight, badge); }
     p->restore(); }
   bool editorEvent(QEvent* ev, QAbstractItemModel*, const QStyleOptionViewItem& o, const QModelIndex& i) override {
     if (!i.data(RId).isValid()) return false; const int depth = i.data(RDepth).toInt(), id = i.data(RId).toInt(); const bool hasMask = !i.data(RMask).isNull(), clip = i.data(RClip).toBool();
@@ -281,6 +409,59 @@ QStringList shadowCasters(Viewport* vp) {
   if (out.isEmpty()) for (const auto& [id, it] : sc.items) if (it.type == ItemType::IMesh && it.poly && it.name.contains("hair", Qt::CaseInsensitive) && !out.contains(it.name)) out << it.name;
   return out;
 }
+// (a short RMB click on the model: the piece's menu — Copy to all the same; 25.11, Staf: one chain link stamped onto 13 in Photoshop)
+// "Copy to all the same": the active layer's paint on piece `pi` carried onto every piece of the same make in the UV set shown
+QString copyToSameImpl(PaintSession* paint_, Viewport* viewport_, int pi, int* count = nullptr) {
+  if (count) *count = 0;
+  const QString set = paint_->doc.activeSet(); const auto& P = viewport_->paintPieces(set); if (pi < 0 || size_t(pi) >= P.size()) return QObject::tr("No piece of the mesh there");
+  const auto src = P[size_t(pi)];
+  std::vector<int> same; for (size_t i = 0; i < P.size(); i++) if (int(i) != pi && P[i].sig == src.sig && P[i].faces.size() == src.faces.size()) same.push_back(int(i));
+  if (same.empty()) return QObject::tr("No other piece like this one in this UV set");
+  paint::Layer* l = paint_->doc.layer(paint_->layer);
+  if (!l || l->kind != paint::LayerKind::Paint || l->image.isNull()) return QObject::tr("Copy to all the same works on a paint layer — pick one");
+  if (l->locked) return QObject::tr("The layer is locked");
+  const int W = l->image.width(), H = l->image.height();
+  std::map<std::pair<int, int>, std::vector<QPointF>> uv;   // (the polygons wanted: the source's and the targets')
+  std::set<std::pair<int, int>> want; for (int f : src.faces) want.insert({src.mesh, f}); for (int t : same) for (int f : P[size_t(t)].faces) want.insert({P[size_t(t)].mesh, f});
+  viewport_->paintSetFaces(set, [&](int mesh, const PolyMesh&, int f, const std::vector<QPointF>& u) { if (want.count({mesh, f})) uv[{mesh, f}] = u; });
+  std::vector<paint::TriPair> tris;
+  for (int t : same) { const auto& T = P[size_t(t)];
+    for (size_t j = 0; j < src.faces.size(); j++) { const auto ia = uv.find({src.mesh, src.faces[j]}), ib = uv.find({T.mesh, T.faces[j]}); if (ia == uv.end() || ib == uv.end() || ia->second.size() != ib->second.size()) continue;
+      const auto& su = ia->second; const auto& du = ib->second;
+      for (size_t k = 1; k + 1 < su.size(); k++) { paint::TriPair tp; const size_t c[3] = {0, k, k + 1};
+        for (int q = 0; q < 3; q++) { tp.s[q] = QPointF(su[c[q]].x() * W, su[c[q]].y() * H); tp.d[q] = QPointF(du[c[q]].x() * W, du[c[q]].y() * H); }
+        tris.push_back(tp); } } }
+  if (tris.empty()) return QObject::tr("Nothing to copy — the pieces have no UVs in this set");
+  PaintSession::Undo u; u.layer = l->id; u.img = l->image; paint_->pushUndo(std::move(u));
+  const QImage before = l->image; QRect box; const int n = paint::copyTriangles(l->image, before, tris, 1.5f, &box);
+  paint_->edits++; emit paint_->pixelsChanged({}); if (count) *count = int(same.size());
+  return QObject::tr("Copied onto %1 pieces like it (%2 texels) — Ctrl+Z takes it back").arg(same.size()).arg(n);
+}
+void pieceMenuImpl(PaintSession* paint_, Viewport* viewport_, const QPointF& m) {
+  if (!paint_ || paint_->doc.width() <= 0) return;
+  const QString set = paint_->doc.activeSet(); const int pi = viewport_->paintPieceAt(m, set); if (pi < 0) return;
+  const auto& P = viewport_->paintPieces(set); int same = 0; for (size_t i = 0; i < P.size(); i++) if (int(i) != pi && P[i].sig == P[size_t(pi)].sig && P[i].faces.size() == P[size_t(pi)].faces.size()) same++;
+  QMenu menu; menu.setToolTipsVisible(true);
+  QAction* cp = menu.addAction(same == 0 ? QObject::tr("Copy to all the same — no other piece like this") : QObject::tr("Copy to all the same (%1)").arg(same));
+  cp->setEnabled(same > 0);
+  cp->setToolTip(QObject::tr("The active layer's paint on this piece of the mesh goes onto every piece of the same make in this UV set (the links of a chain, the rivets…) — polygon by polygon, however each is turned or laid in the UV. One Ctrl+Z step"));
+  if (menu.exec(viewport_->mapToGlobal(m.toPoint())) != cp) return;
+  ui::toast(copyToSameImpl(paint_, viewport_, pi));
+}
+// Bake light without the window (checks): the colour of the set shown, lit, as an ordinary layer on top; its id, or -1 (why says)
+int bakeLightImpl(PaintSession* s, Viewport* vp, const paint::LightBake& o, bool cast, QString* why) {
+  s->ensureDoc(); const QString set = s->doc.activeSet(); const int W = s->doc.width(), H = s->doc.height(); const float *P0 = nullptr, *N0 = nullptr;
+  if (W <= 0 || !s->doc.positionsOf || !s->doc.positionsOf(set, W, H, P0, N0) || !P0 || !N0) { if (why) *why = QObject::tr("No surface under this UV set to light"); return -1; }
+  const QImage base = s->doc.composeSet(set, Channel::Color).convertToFormat(QImage::Format_ARGB32); if (base.isNull()) { if (why) *why = QObject::tr("Nothing painted"); return -1; }
+  const std::vector<float> Pv(P0, P0 + size_t(W) * H * 3), Nv(N0, N0 + size_t(W) * H * 3);
+  QImage shadow;
+  if (cast) { QStringList names; if (const Scene* sc = vp->scene()) for (int id : vp->pvMeshes()) if (const Item* it = sc->item(id); it && !names.contains(it->name)) names << it->name;
+    if (const auto casters = s->castersOf ? s->castersOf(names) : nullptr; casters && !casters->empty()) { const auto F = paint::shadowFrame(Pv.data(), Nv.data(), W, H); float L[3]; paint::fxLight(o.az, o.el, L); shadow = paint::castShadow(*F, *casters, L, 2.f, 8); } }
+  const QImage lit = paint::bakeLight(base, Nv.data(), o, shadow);
+  int nid = -1; const QString nm = s->doc.freeName("Light");
+  s->layersEdit([&] { nid = s->doc.addPaint(Channel::Color, nm); if (paint::Layer* l = s->doc.layer(nid)) l->image = lit; return nid >= 0; });
+  s->layer = nid; s->edits++; emit s->layersChanged(); emit s->pixelsChanged({}); if (why) *why = nm; return nid;
+}
 void toggleClip(PaintSession* s, int id) {
   Layer* l = s->doc.layer(id); if (!l || !(l->kind == LayerKind::Paint || l->kind == LayerKind::Fill || l->kind == LayerKind::Adjust || l->kind == LayerKind::Group)) return;
   if (!l->clip) l->clip = true;
@@ -301,6 +482,8 @@ QPixmap layerThumb(const Layer& l) {
     const QPixmap pm = QPixmap::fromImage(sm); cache.insert(k, pm); return pm; }
   if (l.kind == LayerKind::Fill) { QPixmap pm(T, T); pm.fill(Qt::transparent); QPainter q(&pm); q.setRenderHint(QPainter::Antialiasing);
     if (l.gradLive && l.liveKind == QLatin1String("spheres")) { q.fillRect(pm.rect(), QColor(40, 40, 44)); int n = 0; for (const auto& sp : l.spheres) { if (n >= 6) break; q.setBrush(sp.col); q.setPen(Qt::NoPen); q.drawEllipse(QPointF(7 + (n % 3) * 8, 10 + (n / 3) * 10), 5, 5); n++; } }
+    else if (l.gradLive && l.liveKind == QLatin1String("strands")) { QLinearGradient g(0, 0, 0, T); for (const auto& [at, c] : l.grad) g.setColorAt(std::clamp(double(at), 0.0, 1.0), c); if (l.grad.empty()) { g.setColorAt(0, l.fill); g.setColorAt(1, l.fill.darker(160)); }
+      q.fillRect(pm.rect(), g); q.setPen(QPen(QColor(0, 0, 0, 110), 1.6)); for (int i = 0; i < 6; i++) { const double x = 3 + i * 4.8; QPainterPath pp(QPointF(x, 1)); pp.cubicTo(x + 2, T * 0.35, x - 2, T * 0.65, x + 0.5, T - 1); q.drawPath(pp); } }
     else if (l.gradLive) { QLinearGradient g(0, 0, 0, T); for (const auto& [at, c] : l.grad) g.setColorAt(std::clamp(double(at), 0.0, 1.0), c); if (l.grad.empty()) { g.setColorAt(0, l.fill); g.setColorAt(1, Qt::black); } q.fillRect(pm.rect(), g); }
     else q.fillRect(pm.rect(), l.fill);
     return pm; }
@@ -317,6 +500,10 @@ QString kindTag(const Layer& l) {
 }
 
 }  // namespace
+void paintPieceMenu(PaintSession* s, Viewport* vp, const QPointF& m) { pieceMenuImpl(s, vp, m); }
+QString paintCopyToSame(PaintSession* s, Viewport* vp, const QPointF& m, int* count) { return copyToSameImpl(s, vp, vp->paintPieceAt(m, s->doc.activeSet()), count); }
+int paintHairColours(PaintSession* s, const QImage& pic, bool keep, float at, const QString& name) { return hairColoursFrom(s, pic, keep, at, name); }
+int paintBakeLight(PaintSession* s, Viewport* vp, const paint::LightBake& o, bool cast, QString* why) { return bakeLightImpl(s, vp, o, cast, why); }
 
 // ================= Layers =================
 
@@ -325,9 +512,10 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
   w->setStyleSheet("QToolButton{padding:2px 5px}");             // (five buttons in a row: narrow enough for the column — a wider row pushed the whole panel past its right edge)
   // the room's mode — the map being painted: each map its own layers, the brush writes what that map holds
   auto* mode = new QComboBox; mode->setFocusPolicy(Qt::NoFocus);
-  for (const MapInfo& m : maps()) { mode->addItem(QObject::tr(m.name), QString::fromLatin1(m.key)); mode->setItemData(mode->count() - 1, QObject::tr(m.about), Qt::ToolTipRole);
-    if (m.ch == Channel::Height) { mode->addItem(QObject::tr("Normal map (the result)"), "normalBump"); mode->setItemData(mode->count() - 1, QObject::tr("The normal map as it will be written: the baked normals where the Bake mask is painted, the painted bump over them. Painting here goes into the bump"), Qt::ToolTipRole); } }
-  { auto* row = new QHBoxLayout; row->addWidget(new QLabel(QObject::tr("Map"))); row->addWidget(mode, 1); v->addLayout(row); }
+  fillMapList(mode);
+  { auto* row = new QHBoxLayout; row->addWidget(new QLabel(QObject::tr("Map"))); mode->setParent(w); mode->hide(); row->addWidget(makeMapPicker(s), 1); v->addLayout(row); }   // (30.11: the double list)
+  // (30.11, the author: the maps painted alone — the Face SDF, the Material ID, the bake mask — have their own panel in place of the layers)
+  auto* soloBox = new QWidget; auto* soloV = new QVBoxLayout(soloBox); soloV->setContentsMargins(0, 2, 0, 0); soloV->setSpacing(4); v->addWidget(soloBox); soloBox->hide();
   QComboBox* about = mode;                                      // (what the map is for: the picker's own tip — and each row's in the list)
   // the UV set painted in: one list of layers for all of them, each set its own pixels and its own size
   auto* setC = new QComboBox; setC->setFocusPolicy(Qt::NoFocus); setC->setToolTip(QObject::tr("The UV set being painted. The layers are the same for every set — a layer keeps pixels only in the sets it was painted in; the texture's size is the set's own (the UV Editor's Texture block)"));
@@ -405,7 +593,7 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
   auto menuBtn = [&](const char* icon, const QString& tip) { auto* b = icoBtn(icon, tip, nullptr); b->setPopupMode(QToolButton::InstantPopup); auto* m = new QMenu(b); m->setToolTipsVisible(true); b->setMenu(m); return m; };
   auto item = [s](QMenu* m, const QString& name, const QString& tip, std::function<void()> f, const char* icon = nullptr) { QAction* a = m->addAction(name); a->setToolTip(tip); if (icon) a->setIcon(ui::icon(icon)); QObject::connect(a, &QAction::triggered, s, f); return a; };
   icoBtn("rc_layer_new", QObject::tr("New paint layer of the map shown (the Map above): colour, a gray mask, the bump's relief or the flow's direction — whatever that map holds"), [s, after] {
-    s->ensureDoc(); s->layer = s->doc.addPaint(s->modeChannel(), {}, s->layer); after(); });
+    s->ensureDoc(); s->layer = s->doc.addPaint(s->modeChannel() == Channel::Flow ? Channel::Flow : Channel::Color, {}, s->layer); after(); });   // (29.11: a paint layer holds every map — the brush's maps say what goes in)
   { QMenu* m = menuBtn("pt_adjust", QObject::tr("New fill or adjustment layer"));
     item(m, QObject::tr("Solid colour"), QObject::tr("A fill layer of the map shown: one flat value over everything under it, to be masked or blended (white in the Bake mask: the whole bake is used)"), [s, after] {
       s->ensureDoc(); const Channel c = s->modeChannel(); const MapInfo& mi = mapInfo(c);
@@ -424,15 +612,105 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
       s->ensureDoc(); const int id = s->doc.addFill(s->modeChannel(), s->color, s->doc.freeName("Spheres"), s->layer);
       if (paint::Layer* f = s->doc.layer(id)) { f->gradLive = true; f->liveKind = "spheres"; if (!s->doc.activeSet().isEmpty()) f->onlySets = QStringList{s->doc.activeSet()}; }
       s->layer = id; s->sphereSel = -1; after(); ui::toast(QObject::tr("Colour spheres: take Fill and click the model — a sphere in the brush's colour")); }, "rc_fill_layer");
-    item(m, QObject::tr("Light and shade"), QObject::tr("A light-and-shade layer: Overlay, filled with neutral 50 % gray in this UV set — paint lighter or darker than gray to light or shade what is under it, paint the gray back to take the effect off (the brush's colour is set to that gray)"), [s, after] {
+    item(m, QObject::tr("Ring highlight"), QObject::tr("A live ring of light round the head — the anime hair's halo — of a shape: fangs, a band, ovals, a zigzag, diamonds; its segments, gap, height on the head, tilt, the arc it covers and every shape's own settings in the Layers panel. Pieces of it by hand: Place by hand, then drag a rectangle over the hair. Best on the Highlight mask; right-click the layer — an ordinary paint layer of it"), [s, after] {
+      if (mapInfo(s->modeChannel()).storage != Storage::Colour) { ui::toast(QObject::tr("The ring belongs to a colour or a mask map — the Highlight mask best")); return; }
+      s->ensureDoc(); const int id = s->doc.addFill(s->modeChannel(), QColor(255, 255, 255), s->doc.freeName("Ring"), s->layer);
+      if (paint::Layer* f = s->doc.layer(id)) { f->gradLive = true; f->liveKind = "ring"; f->ringP = paint::Layer::ringDefaults(); if (!s->doc.activeSet().isEmpty()) f->onlySets = QStringList{s->doc.activeSet()}; }
+      s->layer = id; after(); if (s->modeChannel() != Channel::Specular) ui::toast(QObject::tr("The ring is drawn on this map: the shader reads the hair's ring from the Highlight mask")); }, "pt_gradient");
+    item(m, QObject::tr("Light and shade…"), QObject::tr("A light-and-shade layer: Overlay, filled with neutral 50 % gray in the UV sets ticked (the one shown at first) — paint lighter or darker than gray to light or shade what is under it, paint the gray back to take the effect off (the brush's colour is set to that gray, X — back to yours)"), [s, vp, after] {
       if (mapInfo(s->modeChannel()).storage != Storage::Colour) { ui::toast(QObject::tr("A light-and-shade layer belongs to a colour map")); return; }
-      s->ensureDoc(); const int id = s->doc.addPaint(s->modeChannel(), {}, s->layer); if (paint::Layer* l = s->doc.layer(id)) { l->blend = Blend::Overlay; l->image.fill(QColor(128, 128, 128, 255)); l->name = s->doc.smartName(id); }
-      s->layer = id; s->color2 = s->color; s->color = QColor(128, 128, 128); emit s->brushChanged(); after(); }, "pt_light");
+      s->ensureDoc();
+      // (26.11, Staf_2: the gray laid on five UV sets through five Ctrl+P round trips to Photoshop, 9 min; the author: "сеты галочками,
+      //  сразу отмечен только показанный")
+      QStringList names; for (const auto& x : s->doc.sets()) if (!names.contains(x.key)) names << x.key;
+      if (vp) for (const QString& n : vp->uvSetNamesAll()) if (!names.contains(n)) names << n;
+      if (!names.contains(s->doc.activeSet())) names.prepend(s->doc.activeSet());
+      QStringList chosen{s->doc.activeSet()};
+      if (names.size() > 1) {
+        QDialog d; d.setWindowTitle(QObject::tr("Light and shade")); auto* lv = new QVBoxLayout(&d);
+        lv->addWidget(new QLabel(QObject::tr("Gray 50 % in the UV sets:")));
+        std::vector<std::pair<QCheckBox*, QString>> boxes;
+        for (const QString& n : names) { auto* c = new QCheckBox(n.isEmpty() ? QObject::tr("(the default set)") : n); c->setChecked(n == s->doc.activeSet()); lv->addWidget(c); boxes.push_back({c, n}); }
+        auto* row = new QHBoxLayout; auto* all = new QPushButton(QObject::tr("All")); auto* none = new QPushButton(QObject::tr("None")); row->addWidget(all); row->addWidget(none); row->addStretch(); lv->addLayout(row);
+        QObject::connect(all, &QPushButton::clicked, &d, [&boxes] { for (auto& b : boxes) b.first->setChecked(true); });
+        QObject::connect(none, &QPushButton::clicked, &d, [&boxes] { for (auto& b : boxes) b.first->setChecked(false); });
+        auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel); lv->addWidget(bb);
+        QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept); QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        if (d.exec() != QDialog::Accepted) return;
+        chosen.clear(); for (auto& b : boxes) if (b.first->isChecked()) chosen << b.second;
+        if (chosen.isEmpty()) { ui::toast(QObject::tr("No UV set ticked — nothing made")); return; } }
+      const int id = s->doc.addPaint(s->modeChannel(), {}, s->layer); paint::Layer* l = s->doc.layer(id); if (!l) return;
+      l->blend = Blend::Overlay; l->name = s->doc.smartName(id);
+      int n = 0;
+      for (const QString& set : chosen) {
+        if (set == s->doc.activeSet()) { l->image.fill(QColor(128, 128, 128, 255)); n++; continue; }
+        if (s->doc.setSize(set).isEmpty() && vp) { const auto p = vp->uvSetProps(set); if (p.w > 0 && p.h > 0) s->doc.declareSet(set, p.w, p.h); }
+        if (QImage* im = s->doc.pixelsIn(id, set, true)) { im->fill(QColor(128, 128, 128, 255)); n++; emit s->setPixels(set, {}); } }
+      s->layer = id; s->color2 = s->color; s->color = QColor(128, 128, 128); emit s->brushChanged(); after();
+      if (n > 1) ui::toast(QObject::tr("Light and shade: gray in %1 UV sets").arg(n)); }, "pt_light");
     item(m, QObject::tr("Object shadow"), QObject::tr("A live shadow the chosen objects cast onto this UV set — the hair onto the shoulders, say: a Multiply layer worked out from the scene, its own light (round, height), softness and colour in the Layers panel; hidden objects still cast. The casters: the objects selected in the outliner, else the ones named \"hair\". Bake it to paint over it"), [s, vp, after] {
       if (!vp || mapInfo(s->modeChannel()).storage != Storage::Colour) { ui::toast(QObject::tr("An object shadow belongs to a colour map")); return; }
       const QStringList names = shadowCasters(vp); if (names.isEmpty()) { ui::toast(QObject::tr("Select the objects that cast the shadow in the outliner first (no object is named \"hair\")")); return; }
       s->ensureDoc(); const int id = s->addShadow(names); if (id < 0) { ui::toast(QObject::tr("No UV set to lay the shadow on")); return; }
       after(); ui::toast(QObject::tr("The shadow of %1 — made in the background; its light and softness in the Layers panel").arg(names.join(", "))); }, "pt_light");
+    item(m, QObject::tr("Bake light…"), QObject::tr("The colour of this UV set as it looks lit — one ordinary colour layer over the whole model at once, every side, no seams: its own light (round, height), how dark the shade, how soft its edge, the highlight and the metal, cast shadows if wanted. Seen on the model while the window is open"), [s, vp, after] {
+      if (!vp || s->modeChannel() != Channel::Color) { ui::toast(QObject::tr("Bake light works in the Color map")); return; }
+      s->ensureDoc(); const QString set = s->doc.activeSet(); const int W = s->doc.width(), H = s->doc.height();
+      const float *P0 = nullptr, *N0 = nullptr;
+      if (W <= 0 || !s->doc.positionsOf || !s->doc.positionsOf(set, W, H, P0, N0) || !P0 || !N0) { ui::toast(QObject::tr("No surface under this UV set to light")); return; }
+      const size_t n3 = size_t(W) * H * 3; auto Pv = std::make_shared<std::vector<float>>(P0, P0 + n3); auto Nv = std::make_shared<std::vector<float>>(N0, N0 + n3);
+      QApplication::setOverrideCursor(Qt::WaitCursor); const QImage base = s->doc.composeSet(set, Channel::Color).convertToFormat(QImage::Format_ARGB32); QApplication::restoreOverrideCursor();
+      if (base.isNull()) { ui::toast(QObject::tr("Nothing painted in this UV set to light")); return; }
+      QStringList names; if (const Scene* sc = vp->scene()) for (int id : vp->pvMeshes()) if (const Item* it = sc->item(id); it && !names.contains(it->name)) names << it->name;
+      QSettings st; paint::LightBake o; o.az = st.value("paint/bl/az", 30).toDouble(); o.el = st.value("paint/bl/el", 50).toDouble(); o.shade = st.value("paint/bl/shade", 0.55).toFloat();
+      o.soft = st.value("paint/bl/soft", 0.25).toFloat(); o.spec = st.value("paint/bl/spec", 0.5).toFloat(); o.rough = st.value("paint/bl/rough", 0.35).toFloat(); o.metal = st.value("paint/bl/metal", 0.5).toFloat();
+      const int id = s->doc.addPaint(Channel::Color, s->doc.freeName("Light"));   // (on top: the whole lit picture — a preview while the window is open)
+      s->layer = id; after();
+      QDialog d; d.setWindowTitle(QObject::tr("Bake light")); auto* lv = new QVBoxLayout(&d);
+      auto deg = [](double x) { return QString::number(int(std::lround(x))) + QString::fromUtf8("°"); };
+      auto pc = [](double x) { return QString::number(int(std::lround(x * 100))) + "%"; };
+      auto* az = new SliderRow(QObject::tr("Light round"), -180, 180, 1, o.az, deg); az->setTip(QObject::tr("Where the light comes from round the model: 0° — from the front, 90° — from its left side")); lv->addWidget(az);
+      auto* el = new SliderRow(QObject::tr("Light height"), -30, 90, 1, o.el, deg); el->setTip(QObject::tr("How high the light stands: 90° — straight from above")); lv->addWidget(el);
+      auto* sh = new SliderRow(QObject::tr("Shade"), 0, 1, 0.01, o.shade, pc); sh->setTip(QObject::tr("How dark the side away from the light gets: 0 — no shade, 100% — black")); lv->addWidget(sh);
+      auto* so = new SliderRow(QObject::tr("Softness"), 0, 1, 0.01, o.soft, pc); so->setTip(QObject::tr("How far the light wraps round: 0 — the shade begins where the surface turns from the light, more — a softer, wider passage")); lv->addWidget(so);
+      auto* sp = new SliderRow(QObject::tr("Highlight"), 0, 1.5, 0.01, o.spec, pc); sp->setTip(QObject::tr("How bright the highlight on the side facing the light")); lv->addWidget(sp);
+      auto* ro = new SliderRow(QObject::tr("Highlight width"), 0.05, 1, 0.01, o.rough, pc); ro->setTip(QObject::tr("The surface's roughness: small — a tight bright spot (polished metal), large — a wide soft sheen")); lv->addWidget(ro);
+      auto* me = new SliderRow(QObject::tr("Metal"), 0, 1, 0.01, o.metal, pc); me->setTip(QObject::tr("0 — a white highlight, 100% — the highlight takes the colour under it (gold gives a golden one)")); lv->addWidget(me);
+      auto* cs = new QCheckBox(QObject::tr("Cast shadows")); cs->setChecked(st.value("paint/bl/cast", false).toBool()); cs->setToolTip(QObject::tr("The parts of the model shade one another from this light (slower)")); lv->addWidget(cs);
+      auto* hint = new QLabel; hint->setStyleSheet("color:#8a8a8a"); lv->addWidget(hint);
+      auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel); lv->addWidget(bb);
+      QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept); QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+      auto shKey = std::make_shared<QString>(); auto shImg = std::make_shared<QImage>(); auto shFrame = std::make_shared<std::shared_ptr<paint::ShadowFrame>>();
+      auto render = [=]() {
+        paint::LightBake q; q.az = az->value(); q.el = el->value(); q.shade = float(sh->value()); q.soft = float(so->value()); q.spec = float(sp->value()); q.rough = float(ro->value()); q.metal = float(me->value());
+        QImage shadow;
+        if (cs->isChecked()) {
+          const QString k = QString("%1|%2").arg(q.az).arg(q.el);
+          if (*shKey != k) { QApplication::setOverrideCursor(Qt::WaitCursor);
+            const auto casters = s->castersOf ? s->castersOf(names) : nullptr;
+            if (casters && !casters->empty()) { if (!*shFrame) *shFrame = paint::shadowFrame(Pv->data(), Nv->data(), W, H);
+              float L[3]; paint::fxLight(q.az, q.el, L); *shImg = paint::castShadow(**shFrame, *casters, L, 2.f, 8); } else *shImg = QImage();
+            *shKey = k; QApplication::restoreOverrideCursor(); }
+          shadow = *shImg; }
+        const QImage lit = paint::bakeLight(base, Nv->data(), q, shadow);
+        if (paint::Layer* l = s->doc.layer(id)) { l->image = lit; s->edits++; emit s->pixelsChanged({}); }
+        hint->setText(QObject::tr("%1 × %2, UV set %3").arg(W).arg(H).arg(set.isEmpty() ? QObject::tr("(the only one)") : set)); };
+      auto* tm = new QTimer(&d); tm->setSingleShot(true); tm->setInterval(120); QObject::connect(tm, &QTimer::timeout, &d, render);
+      for (SliderRow* r : {az, el, sh, so, sp, ro, me}) QObject::connect(r, &SliderRow::changed, tm, [tm] { tm->start(); });
+      QObject::connect(cs, &QCheckBox::toggled, tm, [tm] { tm->start(); });
+      render();
+      const bool ok = d.exec() == QDialog::Accepted;
+      st.setValue("paint/bl/az", az->value()); st.setValue("paint/bl/el", el->value()); st.setValue("paint/bl/shade", sh->value()); st.setValue("paint/bl/soft", so->value());
+      st.setValue("paint/bl/spec", sp->value()); st.setValue("paint/bl/rough", ro->value()); st.setValue("paint/bl/metal", me->value()); st.setValue("paint/bl/cast", cs->isChecked());
+      // (the preview layer goes; on OK it comes back inside one layer-list step — Ctrl+Z takes the whole bake away)
+      QImage keep; if (paint::Layer* l = s->doc.layer(id)) keep = l->image;
+      const QString nm = s->doc.layer(id) ? s->doc.layer(id)->name : QStringLiteral("Light");
+      s->doc.remove(id); s->layer = -1;
+      if (ok && !keep.isNull()) { int nid = -1; s->layersEdit([&] { nid = s->doc.addPaint(Channel::Color, nm); if (paint::Layer* l = s->doc.layer(nid)) l->image = keep; return nid >= 0; });
+        s->layer = nid; ui::toast(QObject::tr("%1: the lit colour as an ordinary layer on top — paint over it; hide the layers under it or keep them").arg(nm)); }
+      else if (!s->doc.layers().empty()) s->layer = s->doc.layers().back().id;
+      s->edits++; emit s->pixelsChanged({}); after(); }, "pt_light");
+    item(m, QObject::tr("Face SDF…"), QObject::tr("The face's shadow picture for the shader (as Genshin's) from light steps — the layers ticked (the lowest: the face lit; each above: the shadow of the light turned further) or the steps' pictures. Smooth between the steps, a 16-bit PNG, worn by this UV set in the shader mode at once"), [s, vp] { faceSdfDialog(s, vp); }, "pt_light");
     item(m, QObject::tr("Scalp shadow…"), QObject::tr("A Multiply layer darkening the locks where they leave the scalp, fading with the distance — in the colour in hand; then paint it as any layer. Mark the scalp first: Select tool → Freeze menu → Mark as the scalp"), [s, vp, after] {
       if (!vp || !vp->pvHasScalp()) { ui::toast(QObject::tr("Mark the scalp first: select its polygons (Select tool) → the Freeze menu → Mark as the scalp")); return; }
       if (mapInfo(s->modeChannel()).storage != Storage::Colour) { ui::toast(QObject::tr("The scalp shadow belongs to a colour map")); return; }
@@ -456,10 +734,28 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
       n++;
       item(m, adjustName(k), QObject::tr("An adjustment layer: changes everything under it in the map shown (in its group), through its mask"), [s, k, after] {
         if (mapInfo(s->modeChannel()).storage != Storage::Colour) { ui::toast(QObject::tr("Adjustments work on colour and mask maps — not on the bump or the flow")); return; }
-        s->ensureDoc(); s->layer = s->doc.addAdjust(k, {}, s->layer, s->modeChannel()); after(); }); } }
+        s->ensureDoc(); s->layer = s->doc.addAdjust(k, {}, s->layer, s->modeChannel()); after(); }); }
+    m->addSeparator();
+    item(m, QObject::tr("Hair colours from a picture…"), QObject::tr("A Gradient Map that gives the hair under it the colours of a picture — its dark, middle and light tones each take the picture's of the same rank; the highlights may keep their own colour (the layer's mask leaves them out). Then: the stops, the hair colours, the pick from the model as any gradient"), [s, after] {
+      if (s->modeChannel() != Channel::Color) { ui::toast(QObject::tr("Hair colours are matched on the colour map")); return; }
+      const QString f = QFileDialog::getOpenFileName(nullptr, QObject::tr("Hair colours from a picture"), QSettings().value("paint/matchDir").toString(), QObject::tr("Pictures (*.png *.jpg *.jpeg *.webp *.bmp *.tga)"));
+      if (f.isEmpty()) return; QSettings().setValue("paint/matchDir", QFileInfo(f).absolutePath());
+      bool keep = true; float at = -1; if (!hairColoursAsk(nullptr, keep, at)) return;
+      QApplication::setOverrideCursor(Qt::WaitCursor); const int id = hairColoursFrom(s, QImage(f), keep, at, QObject::tr("Colours of %1").arg(QFileInfo(f).completeBaseName())); QApplication::restoreOverrideCursor();
+      if (id < 0) { ui::toast(QObject::tr("Nothing to match: the picture or the hair here has too few pixels")); return; }
+      s->layer = id; s->edits++; after(); ui::toast(QObject::tr("The hair takes the picture's colours: a Gradient Map over it — hold ' to see it without")); }, "pt_gradient");
+    { QMenu* sm = m->addMenu(ui::icon("pt_gradient"), QObject::tr("Hair colours from another UV set")); sm->setToolTipsVisible(true);
+      QObject::connect(sm, &QMenu::aboutToShow, sm, [s, sm, after] { sm->clear();
+        for (const auto& x : s->doc.sets()) { if (x.key == s->doc.activeSet()) continue; const QString key = x.key;
+          QAction* a = sm->addAction(key.isEmpty() ? QObject::tr("(the default set)") : key); a->setToolTip(QObject::tr("The hair here takes the colours of that set's hair as it is painted now, keeping its own highlights"));
+          QObject::connect(a, &QAction::triggered, sm, [s, key, after] { bool keep = true; float at = -1; if (!hairColoursAsk(nullptr, keep, at)) return;
+            QApplication::setOverrideCursor(Qt::WaitCursor); const QImage other = s->doc.composeSet(key, Channel::Color); const int id = hairColoursFrom(s, other, keep, at, QObject::tr("Colours of %1").arg(key)); QApplication::restoreOverrideCursor();
+            if (id < 0) { ui::toast(QObject::tr("Nothing to match: that set has too little paint")); return; } s->layer = id; s->edits++; after(); }); }
+        if (sm->isEmpty()) { QAction* a = sm->addAction(QObject::tr("No other UV set painted yet")); a->setEnabled(false); } }); } }
   icoBtn("pt_psd", QObject::tr("Layers from a file: a texture made elsewhere — 3D-Coat, Photoshop, Substance — brought in over the active layer. A PSD: each of its layers with its name, blend and opacity (the ones empty in this UV set left out); a picture: one layer. Show the map and the UV set first"), [s, vp, after] {
     const QString f = QFileDialog::getOpenFileName(nullptr, QObject::tr("Layers from a file"), QSettings().value("paint/importDir").toString(), QObject::tr("Textures (*.psd *.png *.jpg *.jpeg *.tga *.bmp *.webp)"));
     if (f.isEmpty()) return; QSettings().setValue("paint/importDir", QFileInfo(f).absolutePath());
+    if (!importSetAsk(s, vp, f)) return;
     QApplication::setOverrideCursor(Qt::WaitCursor); const QString r = s->importLayers(f, layerSizeAsk(s, vp)); QApplication::restoreOverrideCursor(); ui::toast(r); after(); });
   icoBtn("rc_group_new", QObject::tr("New group: layers put into it blend as one"), [s, after] { s->ensureDoc(); s->layer = s->doc.addGroup({}, s->layer); after(); });
   { QMenu* m = menuBtn("rc_mask", QObject::tr("The layer's mask: add, invert, apply, remove"));
@@ -525,6 +821,91 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
               if (v) for (size_t i = 0; i < y->spheres.size(); i++) if (int(i) != s->sphereSel && y->spheres[i].link == v) { me.col = y->spheres[i].col; me.r = y->spheres[i].r; me.hard = y->spheres[i].hard; break; }
               s->edits++; emit s->pixelsChanged({}); QTimer::singleShot(0, s, [s] { emit s->layersChanged(); }); }); }
           sl->setToolTip(QObject::tr("Fill tool: click the model — a sphere; drag from a sphere — move it; Ctrl + click — remove it")); }
+        else if (l->gradLive && l->liveKind == QLatin1String("strands")) {   // (03.12: the strands along the flows — the colours root → tip and the strokes' settings)
+          auto* gb = new GradientBar; gb->stops = l->grad.empty() ? std::vector<std::pair<float, QColor>>{{0.f, l->fill}, {1.f, l->fill.darker(160)}} : l->grad; pv->addWidget(gb);
+          gb->setToolTip(QObject::tr("The strands' colours: the left end at the roots, the right end at the tips. Click the bar — a new stop; drag a stop; double-click — its colour; right-click — remove it"));
+          gb->changed = [s, gb] { if (Layer* y = s->active(); y && y->gradLive) { y->grad = gb->stops; s->edits++; emit s->pixelsChanged({}); } };
+          { auto* row = new QHBoxLayout; row->setSpacing(3);
+            auto gbtn = [&](const QString& t, const QString& tip, std::function<void()> f) { auto* b = new QToolButton; b->setText(t); b->setToolTip(tip); b->setFocusPolicy(Qt::NoFocus); row->addWidget(b); QObject::connect(b, &QToolButton::clicked, gb, f); };
+            gbtn(QObject::tr("Stop ← brush colour"), QObject::tr("The selected stop takes the brush's colour: pick a colour off the model with V, then press this"), [s, gb] { if (gb->sel >= 0 && gb->sel < int(gb->stops.size())) { gb->stops[size_t(gb->sel)].second = QColor(s->color.red(), s->color.green(), s->color.blue()); gb->update(); if (gb->changed) gb->changed(); } });
+            gbtn(QObject::tr("New pattern"), QObject::tr("The strands laid out anew: other widths, lengths and shades, the same settings"), [s] { if (Layer* y = s->active()) { QJsonObject P = y->strandP.isEmpty() ? paint::Layer::strandDefaults() : y->strandP; P["seed"] = P.value("seed").toInt(1) + 1; y->strandP = P; s->edits++; emit s->pixelsChanged({}); } });
+            gradExtras(s, row, gb); row->addStretch(1); pv->addLayout(row); }
+          const QJsonObject P0 = l->strandP.isEmpty() ? paint::Layer::strandDefaults() : l->strandP;
+          auto setP = [s](const char* k, const QJsonValue& v) { if (Layer* y = s->active(); y && y->gradLive) { QJsonObject P = y->strandP.isEmpty() ? paint::Layer::strandDefaults() : y->strandP; P[k] = v; y->strandP = P; s->edits++; emit s->pixelsChanged({}); } };
+          struct SP { const char* key; const char* name; double lo, hi, st; bool whole; const char* tip; };
+          const SP sps[] = {
+            {"count", QT_TRANSLATE_NOOP("QObject", "Strands"), 2, 60, 1, true, QT_TRANSLATE_NOOP("QObject", "How dense the strands are: about this many across a sixteenth of the texture — more, thinner")},
+            {"width", QT_TRANSLATE_NOOP("QObject", "Width"), 0.05, 1, 0.01, false, QT_TRANSLATE_NOOP("QObject", "How much of its share across the lock a strand fills — the rest is the gap")},
+            {"taper", QT_TRANSLATE_NOOP("QObject", "Taper"), 0, 1, 0.01, false, QT_TRANSLATE_NOOP("QObject", "How much a strand narrows to the tip")},
+            {"len", QT_TRANSLATE_NOOP("QObject", "Length spread"), 0, 1, 0.01, false, QT_TRANSLATE_NOOP("QObject", "Some strands end before the lock does: how much shorter the shortest one is")},
+            {"wave", QT_TRANSLATE_NOOP("QObject", "Wave"), 0, 1, 0.01, false, QT_TRANSLATE_NOOP("QObject", "How much the strands sway from side to side along the lock")},
+            {"waveLen", QT_TRANSLATE_NOOP("QObject", "Wave length"), 0.3, 12, 0.1, false, QT_TRANSLATE_NOOP("QObject", "The length of one sway along the lock (flow units: a quarter of the head)")},
+            {"contrast", QT_TRANSLATE_NOOP("QObject", "Contrast"), 0, 1, 0.01, false, QT_TRANSLATE_NOOP("QObject", "How much darker the gaps between the strands are")},
+            {"vary", QT_TRANSLATE_NOOP("QObject", "Shade spread"), 0, 1, 0.01, false, QT_TRANSLATE_NOOP("QObject", "How much the strands differ in shade from each other")},
+            {"fine", QT_TRANSLATE_NOOP("QObject", "Fine hairs"), 0, 1, 0.01, false, QT_TRANSLATE_NOOP("QObject", "Thinner hairs inside each strand")},
+            {"soft", QT_TRANSLATE_NOOP("QObject", "Softness"), 0, 1, 0.01, false, QT_TRANSLATE_NOOP("QObject", "The strands' edges: sharp — soft")}};
+          for (const SP& p : sps) { const double v0 = P0.value(p.key).toDouble(paint::Layer::strandDefaults().value(p.key).toDouble());
+            auto* sr = new SliderRow(QObject::tr(p.name), p.lo, p.hi, p.st, v0, p.whole ? std::function<QString(double)>([](double x) { return QString::number(int(std::lround(x))); }) : p.key == std::string("waveLen") ? std::function<QString(double)>(num) : std::function<QString(double)>(pct));
+            sr->setTip(QObject::tr(p.tip)); sr->setReset(paint::Layer::strandDefaults().value(p.key).toDouble()); pv->addWidget(sr);
+            const char* key = p.key; const bool whole = p.whole;
+            QObject::connect(sr, &SliderRow::changed, s, [setP, key, whole](double x) { setP(key, whole ? QJsonValue(int(std::lround(x))) : QJsonValue(x)); }); }
+          auto* gp = check(pv, QObject::tr("Gaps only"), P0.value("gaps").toBool(), QObject::tr("Only the dark between the strands, over what lies under the layer — no colours of its own"));
+          QObject::connect(gp, &QCheckBox::toggled, s, [setP](bool on) { setP("gaps", on); }); }
+        else if (l->gradLive && l->liveKind == QLatin1String("ring")) {   // (03.12: the ring highlight — its shape and every shape's own settings)
+          const QJsonObject D = paint::Layer::ringDefaults(), P0 = l->ringP.isEmpty() ? D : l->ringP;
+          auto setP = [s](const char* k, const QJsonValue& v, bool rebuild = false) { if (Layer* y = s->active(); y && y->gradLive) { QJsonObject P = y->ringP.isEmpty() ? paint::Layer::ringDefaults() : y->ringP; P[k] = v; y->ringP = P; s->edits++; emit s->pixelsChanged({});
+            if (rebuild) QTimer::singleShot(0, s, [s] { emit s->layersChanged(); }); } };
+          const QString shape = P0.value("shape").toString("fangs");
+          { auto* row = new QHBoxLayout; row->setSpacing(3); auto* sh = new QComboBox; sh->setFocusPolicy(Qt::NoFocus);
+            const std::pair<const char*, const char*> shs[] = {{"fangs", QT_TRANSLATE_NOOP("QObject", "Fangs")}, {"band", QT_TRANSLATE_NOOP("QObject", "Band")}, {"oval", QT_TRANSLATE_NOOP("QObject", "Ovals")}, {"zigzag", QT_TRANSLATE_NOOP("QObject", "Zigzag")}, {"diamonds", QT_TRANSLATE_NOOP("QObject", "Diamonds")}};
+            for (const auto& [k, n] : shs) { sh->addItem(QObject::tr(n), QString(k)); if (shape == k) sh->setCurrentIndex(sh->count() - 1); }
+            sh->setToolTip(QObject::tr("The ring's shape: each has its own settings below")); row->addWidget(sh, 1);
+            QObject::connect(sh, &QComboBox::currentIndexChanged, s, [sh, setP](int) { setP("shape", sh->currentData().toString(), true); });
+            auto* hand = new QToolButton; hand->setIcon(ui::lineIcon("pin")); hand->setCheckable(true); hand->setChecked(s->ringPlace); hand->setFocusPolicy(Qt::NoFocus);
+            hand->setToolTip(QObject::tr("Place by hand: while on, drag a rectangle over the hair on the model — a piece of the ring of this shape lies there (its width round the head, its top and its foot). Alt — the camera as ever"));
+            QObject::connect(hand, &QToolButton::toggled, s, [s, vp](bool on) { s->ringPlace = on; if (vp) vp->paintOverlayChanged(); ui::hud(on ? QObject::tr("Ring: drag a rectangle over the hair") : QString(), on ? 2500 : 0); });
+            row->addWidget(hand);
+            const int np = P0.value("pieces").toArray().size();
+            auto* more = new QToolButton; more->setIcon(ui::lineIcon("more")); more->setPopupMode(QToolButton::InstantPopup); more->setFocusPolicy(Qt::NoFocus); more->setStyleSheet("QToolButton::menu-indicator{image:none}");
+            more->setToolTip(QObject::tr("The ring's commands: a new pattern, the pieces placed by hand (%1)").arg(np)); auto* mm = new QMenu(more); more->setMenu(mm); row->addWidget(more);
+            QObject::connect(mm->addAction(QObject::tr("New pattern")), &QAction::triggered, s, [s, setP] { if (Layer* y = s->active()) setP("seed", (y->ringP.isEmpty() ? 1 : y->ringP.value("seed").toInt(1)) + 1); });
+            QAction* a1 = mm->addAction(QObject::tr("Take the last piece off")); a1->setEnabled(np > 0);
+            QObject::connect(a1, &QAction::triggered, s, [s, setP] { if (Layer* y = s->active()) { QJsonArray a = y->ringP.value("pieces").toArray(); if (!a.isEmpty()) a.removeLast(); setP("pieces", a, true); } });
+            QAction* a2 = mm->addAction(QObject::tr("Take all %1 pieces off").arg(np)); a2->setEnabled(np > 0);
+            QObject::connect(a2, &QAction::triggered, s, [setP] { setP("pieces", QJsonArray(), true); });
+            pv->addLayout(row); }
+          auto deg = [](double x) { return QString::number(int(std::lround(x))) + QString::fromUtf8("°"); };
+          auto whole = [](double x) { return QString::number(int(std::lround(x))); };
+          auto* ar = check(pv, QObject::tr("Round the head"), P0.value("around").toBool(true), QObject::tr("The ring round the head by the settings below. Off — only the pieces placed by hand"));
+          QObject::connect(ar, &QCheckBox::toggled, s, [setP](bool on) { setP("around", on); });
+          struct RP { const char* key; const char* name; double lo, hi, st; int fmt; const char* shapes; const char* tip; };   // (fmt: 0 — %, 1 — degrees, 2 — whole, 3 — a number; shapes: where it shows, empty — all)
+          const RP rps[] = {
+            {"pos", QT_TRANSLATE_NOOP("QObject", "Height on the head"), -40, 85, 1, 1, "", QT_TRANSLATE_NOOP("QObject", "How high round the head the ring lies: degrees up from the head's middle (the head locator's), 90 — the crown")},
+            {"height", QT_TRANSLATE_NOOP("QObject", "Band height"), 1, 40, 0.5, 1, "", QT_TRANSLATE_NOOP("QObject", "How tall the ring's band is, in degrees of the head")},
+            {"segments", QT_TRANSLATE_NOOP("QObject", "Segments"), 1, 64, 1, 2, "", QT_TRANSLATE_NOOP("QObject", "How many pieces round the head")},
+            {"gap", QT_TRANSLATE_NOOP("QObject", "Gap"), 0, 0.9, 0.01, 0, "", QT_TRANSLATE_NOOP("QObject", "The empty share between the pieces")},
+            {"len", QT_TRANSLATE_NOOP("QObject", "Fang length"), 0, 3, 0.01, 3, "fangs zigzag", QT_TRANSLATE_NOOP("QObject", "How far the teeth hang below the band (the zigzag's height)")},
+            {"sharp", QT_TRANSLATE_NOOP("QObject", "Sharpness"), 0.3, 4, 0.01, 3, "fangs", QT_TRANSLATE_NOOP("QObject", "The teeth's points: blunt — needle-sharp")},
+            {"bend", QT_TRANSLATE_NOOP("QObject", "Bend"), -1, 1, 0.01, 3, "fangs zigzag", QT_TRANSLATE_NOOP("QObject", "The teeth curve aside toward their points")},
+            {"spikes", QT_TRANSLATE_NOOP("QObject", "Top spikes"), 0, 1, 0.01, 0, "fangs", QT_TRANSLATE_NOOP("QObject", "Short spikes up from the band's top")},
+            {"thick", QT_TRANSLATE_NOOP("QObject", "Thickness"), 0.05, 1, 0.01, 0, "zigzag", QT_TRANSLATE_NOOP("QObject", "How thick the zigzag's line is")},
+            {"jag", QT_TRANSLATE_NOOP("QObject", "Jagged"), 0, 1, 0.01, 0, "", QT_TRANSLATE_NOOP("QObject", "The pieces differ: some shorter, some a little higher or lower")},
+            {"wave", QT_TRANSLATE_NOOP("QObject", "Wave"), 0, 1, 0.01, 0, "", QT_TRANSLATE_NOOP("QObject", "The ring rises and falls round the head")},
+            {"turn", QT_TRANSLATE_NOOP("QObject", "Turn round the head"), -180, 180, 1, 1, "", QT_TRANSLATE_NOOP("QObject", "The pieces turned round the head: where the teeth stand")},
+            {"tilt", QT_TRANSLATE_NOOP("QObject", "Tilt"), -40, 40, 0.5, 1, "", QT_TRANSLATE_NOOP("QObject", "The ring leans: + higher over the face, lower at the back")},
+            {"arc", QT_TRANSLATE_NOOP("QObject", "Arc"), 5, 360, 1, 1, "", QT_TRANSLATE_NOOP("QObject", "How much of the round the ring covers — less than 360: only round the side it faces")},
+            {"facing", QT_TRANSLATE_NOOP("QObject", "Arc faces"), -180, 180, 1, 1, "", QT_TRANSLATE_NOOP("QObject", "The side the arc covers: 0 — the face, 180 — the back")},
+            {"ends", QT_TRANSLATE_NOOP("QObject", "Arc ends"), 0, 1, 0.01, 0, "", QT_TRANSLATE_NOOP("QObject", "How softly the arc fades out at its ends")},
+            {"soft", QT_TRANSLATE_NOOP("QObject", "Softness"), 0.01, 1, 0.01, 0, "", QT_TRANSLATE_NOOP("QObject", "The ring's edge: crisp — soft")},
+            {"amount", QT_TRANSLATE_NOOP("QObject", "Intensity"), 0, 1, 0.01, 0, "", QT_TRANSLATE_NOOP("QObject", "How strong the ring is")}};
+          for (const RP& p : rps) { if (*p.shapes && !QString(p.shapes).split(' ').contains(shape)) continue;
+            const double v0 = P0.value(p.key).toDouble(D.value(p.key).toDouble());
+            auto* sr = new SliderRow(QObject::tr(p.name), p.lo, p.hi, p.st, v0, p.fmt == 0 ? std::function<QString(double)>(pct) : p.fmt == 1 ? std::function<QString(double)>(deg) : p.fmt == 2 ? std::function<QString(double)>(whole) : std::function<QString(double)>(num));
+            sr->setTip(QObject::tr(p.tip)); sr->setReset(D.value(p.key).toDouble()); pv->addWidget(sr);
+            const char* key = p.key; const bool w = p.fmt == 2;
+            QObject::connect(sr, &SliderRow::changed, s, [setP, key, w](double x) { setP(key, w ? QJsonValue(int(std::lround(x))) : QJsonValue(x)); }); }
+          auto* ou = check(pv, QObject::tr("Outer side only"), P0.value("outer").toBool(true), QObject::tr("No ring on the locks' inner side, the one toward the head"));
+          QObject::connect(ou, &QCheckBox::toggled, s, [setP](bool on) { setP("outer", on); }); }
         else if (l->gradLive) {                                   // (a live gradient: its stops; its ends — a drag with Fill (gradient) over the model)
           auto* gb = new GradientBar; gb->stops = l->grad.empty() ? std::vector<std::pair<float, QColor>>{{0.f, l->fill}, {1.f, QColor(0, 0, 0)}} : l->grad; pv->addWidget(gb);
           gb->setToolTip(QObject::tr("The live gradient: the left end's colour where the drag began on the model, the right end's where it ended. Click the bar — a new stop; drag a stop; double-click — its colour; right-click — remove it"));
@@ -535,7 +916,7 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
           gbtn(QObject::tr("Stop ← brush colour"), QObject::tr("The selected stop takes the brush's colour: pick a colour off the model with V, then press this"), [s, gb, push] { if (gb->sel >= 0 && gb->sel < int(gb->stops.size())) { gb->stops[size_t(gb->sel)].second = QColor(s->color.red(), s->color.green(), s->color.blue()); gb->update(); push(); } });
           gbtn(QObject::tr("Brush ← stop"), QObject::tr("The brush takes the selected stop's colour"), [s, gb] { if (gb->sel >= 0 && gb->sel < int(gb->stops.size())) { s->color = gb->stops[size_t(gb->sel)].second; emit s->brushChanged(); } });
           gbtn(QObject::tr("Reverse"), QObject::tr("The gradient turned round: the colours change ends"), [gb, push] { for (auto& st : gb->stops) st.first = 1 - st.first; gb->update(); push(); });
-          row->addStretch(1); pv->addLayout(row);
+          gradExtras(s, row, gb); row->addStretch(1); pv->addLayout(row);
           // (its two points as 3D-Coat's Point1 / Point2: picked on the model, typed, swapped — the colours run from the start to the end)
           if (l->liveKind != QLatin1String("curve")) {
           for (int k = 1; k <= 2; k++) {
@@ -557,6 +938,18 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
             row2->addWidget(sw); row2->addWidget(up); row2->addStretch(1); pv->addLayout(row2); }
           } else gb->setToolTip(QObject::tr("The strand gradient: the left end's colour at the curve's start (the root), the right end's at its end. Click the bar — a new stop; drag a stop; double-click — its colour; right-click — remove. A new curve: Fill → Along a curve, draw over the model with this layer active"));
           gb->setToolTip(gb->toolTip() + QObject::tr("\nOn the model (Fill in hand): the start — a double ring, the end — a single one; drag a ring to move that point, drag elsewhere to set both")); }
+        else if (l->base && s->modeChannel() != l->channel && s->mapGround && s->mapGround(s->modeChannel(), s->doc.activeSet()).isValid()) {   // (the Shade colour's base: the material's Tint)
+          const Channel mc = s->modeChannel(); const QString set = s->doc.activeSet();
+          auto* cb = new QPushButton(QObject::tr("%1 — base: the material's Tint").arg(QObject::tr(mapInfo(mc).name))); cb->setFocusPolicy(Qt::NoFocus); paintBtn(cb, s->mapGround(mc, set)); pv->addWidget(cb);
+          cb->setToolTip(QObject::tr("The shadows' tint where nothing is painted on this map — the Tint of the material this UV set wears (Material Library → Shade colour). Colours painted on the map tint the shadow locally over it; on export they are merged into one map"));
+          QObject::connect(cb, &QPushButton::clicked, s, [s, cb, mc, set] { if (!s->mapGround || !s->setMapGround) return; const QColor c = QColorDialog::getColor(s->mapGround(mc, set), cb);
+            if (c.isValid()) { s->setMapGround(mc, set, c); paintBtn(cb, c); } }); }
+        else if (l->base && s->modeChannel() != l->channel && paint::Document::baseFills(s->modeChannel())) {   // (the base fill — its colour of the map shown)
+          const Channel mc = s->modeChannel(); auto* cb = new QPushButton(QObject::tr("%1 — base colour").arg(QObject::tr(mapInfo(mc).name))); cb->setFocusPolicy(Qt::NoFocus);
+          paintBtn(cb, l->fills.count(mc) ? l->fills.at(mc) : paint::Document::baseFillOf(mc)); pv->addWidget(cb);
+          cb->setToolTip(QObject::tr("What this map is where nothing is painted over it"));
+          QObject::connect(cb, &QPushButton::clicked, s, [s, cb, mc] { Layer* y = s->active(); if (!y) return; const QColor c0 = y->fills.count(mc) ? y->fills.at(mc) : paint::Document::baseFillOf(mc);
+            const QColor c = QColorDialog::getColor(c0, cb); if (c.isValid()) { y->fills[mc] = c; paintBtn(cb, c); emit s->pixelsChanged({}); emit s->layersChanged(); } }); }
         else { auto* cb = new QPushButton(l->channel == Channel::Flow ? QObject::tr("Direction (r, g)") : QObject::tr("Colour")); cb->setFocusPolicy(Qt::NoFocus); paintBtn(cb, l->fill); pv->addWidget(cb);
           QObject::connect(cb, &QPushButton::clicked, s, [s, cb] { Layer* y = s->active(); if (!y) return; const QColor c = QColorDialog::getColor(y->fill, cb); if (c.isValid()) { y->fill = c; paintBtn(cb, c); emit s->pixelsChanged({}); } }); }
       }
@@ -571,22 +964,22 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
           QObject::connect(sr, &SliderRow::changed, s, [setV, key](double x) { setV(key, x); }); };
         auto colour = [&](const char* label, const char* key, const char* def) { colourBtn(pv, QObject::tr(label), QColor(l->fx.value(key).toString(def)), [setV, key](const QColor& c) { setV(key, c.name()); }); };
         if (type == "stroke") {
-          slide("Width", "size", 0.5, 64, 0.5, 6);
-          auto* where = new QComboBox; where->setFocusPolicy(Qt::NoFocus); for (const char* n : {"Inside", "Outside", "Centre"}) where->addItem(QObject::tr(n));
+          slide(QT_TRANSLATE_NOOP("QObject", "Width"), "size", 0.5, 64, 0.5, 6);
+          auto* where = new QComboBox; where->setFocusPolicy(Qt::NoFocus); for (const char* n : {QT_TRANSLATE_NOOP("QObject", "Inside"), QT_TRANSLATE_NOOP("QObject", "Outside"), QT_TRANSLATE_NOOP("QObject", "Centre")}) where->addItem(QObject::tr(n));
           const QString ps = l->fx.value("pos").toString("inside"); where->setCurrentIndex(ps == "outside" ? 1 : ps == "center" ? 2 : 0); pv->addWidget(where);
           QObject::connect(where, &QComboBox::currentIndexChanged, s, [setV](int i) { setV("pos", i == 1 ? "outside" : i == 2 ? "center" : "inside"); });
-          colour("Colour (the side toward the light)", "c1", "#74674c");
+          colour(QT_TRANSLATE_NOOP("QObject", "Colour (the side toward the light)"), "c1", "#74674c");
           auto* g = check(pv, QObject::tr("Gradient on the stroke: away from the light — the second colour"), l->fx.value("grad").toBool()); QObject::connect(g, &QCheckBox::toggled, s, [setV](bool on) { setV("grad", on); });
-          colour("Second colour (away from the light)", "c2", "#2e261c");
+          colour(QT_TRANSLATE_NOOP("QObject", "Second colour (away from the light)"), "c2", "#2e261c");
         } else if (type == "inner") {
-          slide("Distance", "dist", 0, 32, 0.5, 4); slide("Size", "size", 0.5, 64, 0.5, 8); colour("Shadow colour", "c1", "#4a2e22");
+          slide(QT_TRANSLATE_NOOP("QObject", "Distance"), "dist", 0, 32, 0.5, 4); slide(QT_TRANSLATE_NOOP("QObject", "Size"), "size", 0.5, 64, 0.5, 8); colour(QT_TRANSLATE_NOOP("QObject", "Shadow colour"), "c1", "#4a2e22");
         } else if (type == "shadow") {
           auto deg = [](double x) { return QString::number(x, 'f', 1) + QString::fromUtf8("\u00b0"); };
           { auto* sr = new SliderRow(QObject::tr("Softness"), 0, 20, 0.5, l->fx.value("soft").toDouble(3), deg); sr->setTip(QObject::tr("How wide the light is: the shadow's edge softens the farther it falls from its caster")); pv->addWidget(sr);
             QObject::connect(sr, &SliderRow::changed, s, [setV](double x) { setV("soft", x); }); }
           { auto* sr = new SliderRow(QObject::tr("Quality"), 4, 64, 1, l->fx.value("rays").toDouble(16), [](double x) { return QString::number(int(x)) + QObject::tr(" rays"); }); sr->setTip(QObject::tr("Rays per point: more — a smoother soft edge, slower")); pv->addWidget(sr);
             QObject::connect(sr, &SliderRow::changed, s, [setV](double x) { setV("rays", int(x)); }); }
-          colour("Shadow colour", "c1", "#6a5a7a");
+          colour(QT_TRANSLATE_NOOP("QObject", "Shadow colour"), "c1", "#6a5a7a");
           auto* take = new QToolButton; take->setText(QObject::tr("Casters ← selected")); take->setFocusPolicy(Qt::NoFocus);
           take->setToolTip(QObject::tr("The objects selected in the outliner cast this shadow from now on"));
           QObject::connect(take, &QToolButton::clicked, s, [s, vp, after] { if (!vp) return; QStringList n; const Scene* sc = vp->scene();
@@ -596,14 +989,14 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
           pv->addWidget(take);
         } else if (type == "shine") {
           auto frac = [](double x) { return QString::number(x, 'f', 2); };
-          for (auto [label, key, lo, hi, def] : {std::tuple<const char*, const char*, double, double, double>{"Roughness", "rough", 0.02, 1, 0.3}, {"Metal", "metal", 0, 1, 0.8}, {"Strength", "power", 0, 3, 1}}) {
+          for (auto [label, key, lo, hi, def] : {std::tuple<const char*, const char*, double, double, double>{QT_TRANSLATE_NOOP("QObject", "Roughness"), "rough", 0.02, 1, 0.3}, {QT_TRANSLATE_NOOP("QObject", "Metal"), "metal", 0, 1, 0.8}, {QT_TRANSLATE_NOOP("QObject", "Strength"), "power", 0, 3, 1}}) {
             auto* sr = new SliderRow(QObject::tr(label), lo, hi, 0.01, l->fx.value(key).toDouble(def), frac); pv->addWidget(sr); QObject::connect(sr, &SliderRow::changed, s, [setV, key](double x) { setV(key, x); }); }
-          colour("Metal's colour", "c1", "#ffd98a");
+          colour(QT_TRANSLATE_NOOP("QObject", "Metal's colour"), "c1", "#ffd98a");
           auto* fromView = new QToolButton; fromView->setText(QObject::tr("From this view")); fromView->setFocusPolicy(Qt::NoFocus);
           fromView->setToolTip(QObject::tr("The highlight as the model is seen now: the camera's direction kept in the effect (turn the model, press again — the highlight moves)"));
           QObject::connect(fromView, &QToolButton::clicked, s, [vp, setV] { if (!vp) return; const Vec3 d = vp->camera().dir(); setV("vd", QJsonArray{-d.x, -d.y, -d.z}); });
           pv->addWidget(fromView);
-        } else { slide("Size", "size", 0.5, 64, 0.5, 8); colour("Lit side", "c1", "#ffffff"); colour("Dark side", "c2", "#000000"); }
+        } else { slide(QT_TRANSLATE_NOOP("QObject", "Size"), "size", 0.5, 64, 0.5, 8); colour(QT_TRANSLATE_NOOP("QObject", "Lit side"), "c1", "#ffffff"); colour(QT_TRANSLATE_NOOP("QObject", "Dark side"), "c2", "#000000"); }
         { auto* az = new SliderRow(QObject::tr("Light: round"), -180, 180, 1, l->fx.value("az").toDouble(30), [](double x) { return QString::number(int(x)) + QString::fromUtf8("\u00b0"); }); pv->addWidget(az);
           QObject::connect(az, &SliderRow::changed, s, [setV](double x) { setV("az", x); });
           auto* el = new SliderRow(QObject::tr("Light: height"), 0, 90, 1, l->fx.value("el").toDouble(55), [](double x) { return QString::number(int(x)) + QString::fromUtf8("\u00b0"); }); pv->addWidget(el);
@@ -617,17 +1010,17 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
         struct P { const char* n; double lo, hi, st; float Layer::*m; };
         std::vector<P> ps;
         switch (l->adjust) {
-          case AdjustKind::BrightContrast: ps = {{"Brightness", -1, 1, 0.01, &Layer::p1}, {"Contrast", -1, 1, 0.01, &Layer::p2}}; break;
-          case AdjustKind::HueSat: ps = {{"Hue", -180, 180, 1, &Layer::p1}, {"Saturation", -1, 1, 0.01, &Layer::p2}, {"Lightness", -1, 1, 0.01, &Layer::p3}}; break;
-          case AdjustKind::Levels: ps = {{"Black", 0, 1, 0.01, &Layer::p1}, {"White", 0, 1, 0.01, &Layer::p2}, {"Gamma", 0.1, 4, 0.01, &Layer::p3}}; break;
-          case AdjustKind::Threshold: ps = {{"Level", 0, 1, 0.01, &Layer::p1}}; break;
-          case AdjustKind::Posterize: ps = {{"Steps", 2, 32, 1, &Layer::p1}}; break;
+          case AdjustKind::BrightContrast: ps = {{QT_TRANSLATE_NOOP("QObject", "Brightness"), -1, 1, 0.01, &Layer::p1}, {QT_TRANSLATE_NOOP("QObject", "Contrast"), -1, 1, 0.01, &Layer::p2}}; break;
+          case AdjustKind::HueSat: ps = {{QT_TRANSLATE_NOOP("QObject", "Hue"), -180, 180, 1, &Layer::p1}, {QT_TRANSLATE_NOOP("QObject", "Saturation"), -1, 1, 0.01, &Layer::p2}, {QT_TRANSLATE_NOOP("QObject", "Lightness"), -1, 1, 0.01, &Layer::p3}}; break;
+          case AdjustKind::Levels: ps = {{QT_TRANSLATE_NOOP("QObject", "Black"), 0, 1, 0.01, &Layer::p1}, {QT_TRANSLATE_NOOP("QObject", "White"), 0, 1, 0.01, &Layer::p2}, {QT_TRANSLATE_NOOP("QObject", "Gamma"), 0.1, 4, 0.01, &Layer::p3}}; break;
+          case AdjustKind::Threshold: ps = {{QT_TRANSLATE_NOOP("QObject", "Level"), 0, 1, 0.01, &Layer::p1}}; break;
+          case AdjustKind::Posterize: ps = {{QT_TRANSLATE_NOOP("QObject", "Steps"), 2, 32, 1, &Layer::p1}}; break;
           default: break;
         }
         for (const P& p : ps) { auto* sr = new SliderRow(QObject::tr(p.n), p.lo, p.hi, p.st, l->*p.m, num); pv->addWidget(sr);
           QObject::connect(sr, &SliderRow::changed, s, [s, m = p.m](double x) { if (Layer* y = s->active()) { y->*m = float(x); emit s->pixelsChanged({}); } }); }
         if (l->adjust == AdjustKind::Curves) {                   // (Curves: the channel picked — RGB, R, G, B — and its curve, as Photoshop's)
-          auto* chs = new QComboBox; chs->setFocusPolicy(Qt::NoFocus); for (const char* n : {"RGB", "Red", "Green", "Blue"}) chs->addItem(QObject::tr(n));
+          auto* chs = new QComboBox; chs->setFocusPolicy(Qt::NoFocus); for (const char* n : {QT_TRANSLATE_NOOP("QObject", "RGB"), QT_TRANSLATE_NOOP("QObject", "Red"), QT_TRANSLATE_NOOP("QObject", "Green"), QT_TRANSLATE_NOOP("QObject", "Blue")}) chs->addItem(QObject::tr(n));
           auto* ce = new CurveEdit; ce->setFixedSize(220, 180);
           ce->setToolTip(QObject::tr("Across — the tone under the layer, up — what it becomes. Drag a point; a double click adds one; right click takes it off"));
           auto chan = std::make_shared<int>(0);
@@ -646,22 +1039,28 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
           gbtn(QObject::tr("Stop ← brush colour"), QObject::tr("The selected stop takes the brush's colour: pick a colour off the model with V, then press this"), [s, gb, push] { if (gb->sel >= 0 && gb->sel < int(gb->stops.size())) { gb->stops[size_t(gb->sel)].second = QColor(s->color.red(), s->color.green(), s->color.blue()); gb->update(); push(); } });
           gbtn(QObject::tr("Brush ← stop"), QObject::tr("The brush takes the selected stop's colour"), [s, gb] { if (gb->sel >= 0 && gb->sel < int(gb->stops.size())) { s->color = gb->stops[size_t(gb->sel)].second; emit s->brushChanged(); } });
           gbtn(QObject::tr("Reverse"), QObject::tr("The gradient turned round: dark takes the light end's colours"), [gb, push] { for (auto& st : gb->stops) st.first = 1 - st.first; gb->update(); push(); });
-          row->addStretch(1); pv->addLayout(row); }
+          gradExtras(s, row, gb); row->addStretch(1); pv->addLayout(row); }
       }
     }
     *building = false;
   };
 
   auto refill = [s, list, building, buildProps, topBl, topOp] {
+    // (30.11 rec, the author: "the layers' scrolling — I can't pick the layer I need": built anew on every change, the list jumped to the
+    //  active one under the pen; it stays where it was scrolled now)
+    const int keepScroll = list->verticalScrollBar()->value();
     *building = true; list->clear();
     // (the base of a clipping mask: the nearest layer above it in the same place — of this map — is clipped)
     auto clipBase = [&](int id) { const auto& L = s->doc.layers(); const int i0 = s->doc.indexOf(id); if (i0 < 0) return false; const int par = L[size_t(i0)].parent;
       for (int j = i0 + 1; j < int(L.size()); j++) { const Layer& u = L[size_t(j)]; if (u.parent != par) continue; if (u.kind != LayerKind::Group && u.channel != L[size_t(i0)].channel) continue; return u.clip; } return false; };
+    const bool flowOnly = s->soloMap() == Channel::Flow;          // (the flow combed: its own layers alone — 30.11)
     std::function<void(int, int)> add = [&](int parent, int depth) {
       const auto& L = s->doc.layers();
       for (int i = int(L.size()) - 1; i >= 0; i--) {
-        const Layer& l = L[size_t(i)]; if (l.parent != parent) continue;
-        if (l.kind != LayerKind::Group && !s->view.startsWith("bake:") && l.channel != s->modeChannel()) continue;   // (the mode's own layers; the groups hold every map's)
+        const Layer& l = L[size_t(i)]; if (l.parent != parent) continue; QString mapsTip;
+        if (flowOnly) { if (l.kind == LayerKind::Group) { add(l.id, depth); continue; } if (l.channel != Channel::Flow) continue; }
+        if (!flowOnly && l.channel == Channel::FaceSdf && l.sdfAngle >= 0) continue;   // (the SDF's base and steps: in its own panel)
+        // (29.11: every layer, whatever map it was made in — the marks say which maps it holds)
         const bool empty = l.kind == LayerKind::Paint && l.image.isNull();                                             // (not painted in this UV set)
         const bool blank = !empty && s->doc.isBlank(l);                                                                // (it has a picture here — with nothing on it)
         auto* it = new QListWidgetItem(l.name);
@@ -670,17 +1069,20 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
         it->setData(RClip, l.clip); it->setData(RBase, !l.clip && clipBase(l.id));
         it->setData(RId, l.id); it->setData(RDepth, depth); it->setData(RVisible, l.visible); it->setData(RBadge, badge.join(" ")); it->setData(RDim, empty || blank);
         it->setData(RTag, l.kind == LayerKind::Group ? QString::fromUtf8("▸") : l.kind == LayerKind::Adjust ? QString::fromUtf8("◐") : QString());
+        { QVariantList mk; QStringList names; for (Channel c : s->doc.mapsOf(l)) { if (c == Channel::Color) continue; mk << int(c); names << QObject::tr(mapInfo(c).name); } it->setData(RMaps, mk);
+          if (!names.isEmpty()) it->setData(RBadge, (badge.isEmpty() ? QString() : badge.join(" "))); mapsTip = names.join(", "); }
         const QPixmap pm = layerThumb(l); if (!pm.isNull()) it->setData(RThumb, pm);
         if (!l.mask.isNull()) { it->setData(RMask, maskThumb(l)); it->setData(RMaskEdit, l.id == s->layer && s->editMask); }
         it->setFlags(it->flags() | Qt::ItemIsEditable);
-        it->setToolTip(l.name + "\n" + (blank ? QObject::tr("∅ — an empty layer: nothing is painted on it\n") : empty ? QObject::tr("· — nothing painted in this UV set (the layer may hold paint in another set)\n") : QString())
+        it->setToolTip(l.name + (mapsTip.isEmpty() ? QString() : "\n" + QObject::tr("Holds: %1").arg(mapsTip)) + "\n" + (blank ? QObject::tr("∅ — an empty layer: nothing is painted on it\n") : empty ? QObject::tr("· — nothing painted in this UV set (the layer may hold paint in another set)\n") : QString())
                        + QObject::tr("The eye — shown / hidden · double click on the name — rename · the mask's picture: a click — paint the mask, a double click (Alt + click) — see it · Alt + click on the line between two layers — a clipping mask · RMB — more"));
         list->addItem(it);
         if (l.id == s->layer) list->setCurrentItem(it);
         if (l.kind == LayerKind::Group) add(l.id, depth + 1);
       } };
     add(-1, 0);
-    if (!list->count()) { auto* it = new QListWidgetItem(QObject::tr("No layers in this map yet — ＋ Paint")); it->setFlags(Qt::NoItemFlags); list->addItem(it); }
+    if (!list->count()) { auto* it = new QListWidgetItem(QObject::tr("No layers yet — ＋ Paint")); it->setFlags(Qt::NoItemFlags); list->addItem(it); }
+    list->verticalScrollBar()->setValue(keepScroll);
     { const Layer* a = s->active(); QSignalBlocker b1(topBl); topBl->setEnabled(a && a->kind != LayerKind::Adjust); topOp->setEnabled(a != nullptr);
       if (a) { topBl->setCurrentIndex(topBl->findData(int(a->blend))); QSignalBlocker b2(topOp); topOp->setValue(int(std::lround(a->opacity * 100))); }
 }
@@ -693,6 +1095,11 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
     QListWidgetItem* it = list->itemAt(at); if (!it || !it->data(Qt::UserRole).isValid()) return; const int id = it->data(Qt::UserRole).toInt(); s->setLayer(id);
     const Layer* l = s->doc.layer(id); if (!l) return;
     QMenu m; m.setToolTipsVisible(true);
+    if (l->kind == LayerKind::Paint) {                            // (29.11: one of its maps emptied — in every UV set; one Ctrl+Z step)
+      QMenu* cm = m.addMenu(QObject::tr("Clear map")); const auto ms = s->doc.mapsOf(*l);
+      for (Channel c : ms) { QAction* a = cm->addAction(QIcon(paintMapIcon(c, 16)), QObject::tr(mapInfo(c).name));
+        QObject::connect(a, &QAction::triggered, s, [s, id, c, after] { s->layersEdit([s, id, c] { return s->doc.clearMap(id, c); }); emit s->pixelsChanged({}); after(); }); }
+      cm->setEnabled(!ms.empty()); }
     { QAction* mc = m.addAction(QObject::tr("Match colour to the layers below")); mc->setEnabled(l->kind == LayerKind::Paint && mapInfo(l->channel).storage == Storage::Colour);
       QObject::connect(mc, &QAction::triggered, s, [s, id, after] { QApplication::setOverrideCursor(Qt::WaitCursor); const QString r = s->matchColourBelow(id); QApplication::restoreOverrideCursor(); ui::toast(r); after(); }); }
     { QMenu* fxm = m.addMenu(QObject::tr("Effects"));   // (live, made from this layer / group: a layer of their own over it)
@@ -721,20 +1128,242 @@ QWidget* makePaintLayersPanel(PaintSession* s, Viewport* vp) {
   QObject::connect(s, &PaintSession::viewChanged, w, [syncMode, fillSets] { syncMode(); fillSets(); });
   w->onShow = [syncMode, fillSets] { syncMode(); fillSets(); };
   syncMode(); fillSets();
-  QObject::connect(s, &PaintSession::layersChanged, w, refill);
-  QObject::connect(s, &PaintSession::activeChanged, w, refill);
+  // (30.11 rec, the author: "I click the layer Paint, it is not picked; I click Metal — it is not Metal": a click on a row made it active,
+  //  and that built the list anew inside the very click — Qt finished the click on the new list's rows and took another. The list is built
+  //  a moment later, once, and not while a button is held over it)
+  { auto* rt = new QTimer(w); rt->setSingleShot(true); rt->setInterval(0);
+    QObject::connect(rt, &QTimer::timeout, w, [rt, list, refill] { if (QGuiApplication::mouseButtons() != Qt::NoButton && list->underMouse()) { rt->start(30); return; } refill(); });
+    auto later = [rt] { if (!rt->isActive()) rt->start(0); };
+    QObject::connect(s, &PaintSession::layersChanged, w, later);
+    QObject::connect(s, &PaintSession::activeChanged, w, later); }
   QObject::connect(list, &QListWidget::currentItemChanged, w, [s, building](QListWidgetItem* it, QListWidgetItem*) { if (*building || !it || !it->data(Qt::UserRole).isValid()) return; s->setLayer(it->data(Qt::UserRole).toInt()); });
   // (the rows' pictures after painting: made again a moment after the strokes stop — not at every dab)
   { auto pend = std::make_shared<bool>(false);
     QObject::connect(s, &PaintSession::pixelsChanged, list, [s, list, pend](const QRect&) { if (*pend) return; *pend = true;
       QTimer::singleShot(450, list, [s, list, pend] { *pend = false; for (int r = 0; r < list->count(); r++) { QListWidgetItem* it = list->item(r); if (!it->data(RId).isValid()) continue;
-          if (const Layer* l = s->doc.layer(it->data(RId).toInt())) { const QPixmap pm = layerThumb(*l); it->setData(RThumb, pm.isNull() ? QVariant() : QVariant(pm)); } } }); }); }
+          if (const Layer* l = s->doc.layer(it->data(RId).toInt())) { const QPixmap pm = layerThumb(*l); it->setData(RThumb, pm.isNull() ? QVariant() : QVariant(pm));
+            QVariantList mk; for (Channel c : s->doc.mapsOf(*l)) if (c != Channel::Color) mk << int(c); it->setData(RMaps, mk); } } }); }); }
 
   // every map that has layers, written as the engines take them: <name>_<UV set>_<Map>.png
-  addHelp(w, QObject::tr("• The eye — show / hide the layer; Alt + click on the eye — only this layer shown (again — all back)\n• Ctrl + click on a layer's picture — where it has paint: it alone shown while the button is held\n• Ctrl + Shift + click on the model or the texture — the layer painted there becomes the active one\n• Right click → Match colour to the layers below — the layer's tones fitted to what lies under it (an AI pass over an old painting, say)\n• Double click on the name — rename it in its row\n• The mask is the second picture in the row (the mask button below adds it):\n    a click on the mask — the brush paints the mask: black hides the layer, white shows it\n    a click on the layer's picture — back to painting the layer\n    a double click (or Alt + click) on the mask — the mask itself shown in place of the map; again — back\n• Clipping mask, as Photoshop: hold Alt over the line between two layers and click — the upper one is seen only where the one under it has paint (it moves right, with an arrow; the base's name is underlined). Alt + click on the same line again — released. Also: right click → Create / Release Clipping Mask, Ctrl+Alt+G\n• Right click on a layer — make it an ordinary paint layer, duplicate, delete\n• Right click → Layers from another project / an autosave — tick its layers: they come over the active one with their names, blends, clipping, masks and pixels\n• Curves (an adjustment): RGB or one channel; drag a point, double click — a new one, right click — off\n• Right click → Effects: Stroke (inside / outside / centre, a gradient on it by the light), Inner shadow, Bevel, Shine (the highlight the light gives that part with its roughness and metal, as seen from the view — From this view moves it) — on a layer or a group (one stroke round everything in it); a layer of its own over the source with its own blend, made again a moment after the source changes; the light is set in 3D (round / height) and lies on every UV island as on the model; no stroke along UV seams. Bake — an ordinary layer\n• Right click → Split into shape and colour — the layer becomes its shape (…Mask), a copy clipped over it holds the colour: repaint it with any brush, it stays inside\n• Object shadow (the fill / adjustment button) — the shadow the objects selected in the outliner (else the ones named hair) cast onto this UV set: its own light, softness, quality and colour; hidden objects cast too; Bake — an ordinary layer"));
+  addHelp(w, QObject::tr("• The eye — show / hide the layer; Alt + click on the eye — only this layer shown (again — all back)\n• Ctrl + click on a layer's picture — where it has paint: it alone shown while the button is held\n• Ctrl + Shift + click on the model or the texture — the layer painted there becomes the active one\n• Right click → Match colour to the layers below — the layer's tones fitted to what lies under it (an AI pass over an old painting, say)\n• Double click on the name — rename it in its row\n• The mask is the second picture in the row (the mask button below adds it):\n    a click on the mask — the brush paints the mask: black hides the layer, white shows it\n    a click on the layer's picture — back to painting the layer\n    a double click (or Alt + click) on the mask — the mask itself shown in place of the map; again — back\n• Clipping mask, as Photoshop: hold Alt over the line between two layers and click — the upper one is seen only where the one under it has paint (it moves right, with an arrow; the base's name is underlined). Alt + click on the same line again — released. Also: right click → Create / Release Clipping Mask, Ctrl+Alt+G\n• Right click on a layer — make it an ordinary paint layer, duplicate, delete\n• Right click → Layers from another project / an autosave — tick its layers: they come over the active one with their names, blends, clipping, masks and pixels\n• Curves (an adjustment): RGB or one channel; drag a point, double click — a new one, right click — off\n• Right click → Effects: Stroke (inside / outside / centre, a gradient on it by the light), Inner shadow, Bevel, Shine (the highlight the light gives that part with its roughness and metal, as seen from the view — From this view moves it) — on a layer or a group (one stroke round everything in it); a layer of its own over the source with its own blend, made again a moment after the source changes; the light is set in 3D (round / height) and lies on every UV island as on the model; no stroke along UV seams. Bake — an ordinary layer\n• Right click → Split into shape and colour — the layer becomes its shape (…Mask), a copy clipped over it holds the colour: repaint it with any brush, it stays inside\n• Object shadow (the fill / adjustment button) — the shadow the objects selected in the outliner (else the ones named hair) cast onto this UV set: its own light, softness, quality and colour; hidden objects cast too; Bake — an ordinary layer\n• Bake light (the fill / adjustment button) — the colour of this UV set as it looks lit, one ordinary layer over the whole model at once, every side, no seams: its own light (round, height), shade, softness, highlight, metal, cast shadows; seen on the model while the window is open\n• A short right click on the model (no drag) — Copy to all the same: the active layer's paint on that piece of the mesh goes onto every piece of the same make (the links of a chain, rivets), however each is turned in the UV\n• Stay in (the brush bar) with facet / piece / island / object — a stroke paints only the detail it began on: a gem's flat facet (a soft gradient inside, crisp edges, nothing to freeze), a highlight on a narrow rim that never runs onto the next face"));
+
+  addHelp(w, QObject::tr("• Maps painted alone — Face SDF, Material ID, the Normal's bake mask, the flow: turning one on turns the others off; any map can still be shown to see its work. The layers' list gives way to the map's own panel\n• Face SDF: Base — the face lit: fill or paint the face white. Shadow — its slider turns the light (0° — from the front, 90° — from the side, 180° — from behind): paint the shadow black at an angle — that angle becomes a step (its button under the slider; the bin takes it away), the eraser gives the light back. Between the steps the SDF turns the shadow smoothly; it is made in the background a moment after painting and worn by the UV set's material at once (the head locator put on the head). The face icon by the slider — the SDF shown on the model\n• Material ID: a click on a zone — the brush's colour, ＋ — another; the edges are always crisp, whatever the brush\n• Bake mask: one mask — white: the high-poly's normals taken there; All / None / Invert\n• The flow: only the flow layers in the list"));
+  // ---- the panel of a map painted alone (30.11) ----
+  { std::vector<QWidget*> normal{topBl, topOp, list, props}; for (int i = 0; i < tb->count(); i++) if (QWidget* x = tb->itemAt(i)->widget()) normal.push_back(x);
+    auto stateKey = std::make_shared<QString>(); auto slider = std::make_shared<QPointer<QSlider>>(); auto angLab = std::make_shared<QPointer<QLabel>>();
+    auto prevView = std::make_shared<QString>(QStringLiteral("color"));
+    auto rowBtn = [](const QPixmap& pm, const QString& text, bool on) { auto* b = new QToolButton; b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); b->setCheckable(true); b->setChecked(on);
+      b->setIcon(pm.isNull() ? QIcon() : QIcon(pm)); b->setIconSize(QSize(30, 30)); b->setText(text); b->setFocusPolicy(Qt::NoFocus); b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+      b->setStyleSheet("QToolButton{text-align:left;padding:3px 6px;border:1px solid #3a3a3a;border-radius:4px;background:#232325;color:#d8d9de}QToolButton:checked{background:#2b3a55;border-color:#4a6aa0;color:#fff}"); return b; };
+    auto clearBox = [soloV] { while (QLayoutItem* it = soloV->takeAt(0)) { if (it->widget()) { it->widget()->hide(); it->widget()->deleteLater(); } else if (it->layout()) { while (QLayoutItem* j = it->layout()->takeAt(0)) { if (j->widget()) { j->widget()->hide(); j->widget()->deleteLater(); } delete j; } } delete it; } };
+    std::shared_ptr<std::function<void()>> sync = std::make_shared<std::function<void()>>();
+    *sync = [s, soloBox, soloV, normal, stateKey, slider, angLab, prevView, rowBtn, clearBox, sync] {
+      const Channel c = s->soloMap(); const bool own = c == Channel::FaceSdf || c == Channel::MatId || c == Channel::BakeMask;
+      for (QWidget* x : normal) x->setVisible(!own); soloBox->setVisible(own);
+      if (!own) { if (!stateKey->isEmpty()) { clearBox(); stateKey->clear(); } return; }
+      // (built anew only when what it shows changed — not under the slider being dragged)
+      QString key = QString::number(int(c)) + "|" + s->doc.activeSet() + "|" + QString::number(s->layer);
+      if (c == Channel::FaceSdf) { key += QString("|%1|%2").arg(s->sdfTop).arg(s->view == "sdf"); for (const Layer& l : s->doc.layers()) if (l.channel == Channel::FaceSdf && l.sdfAngle >= 0) key += QString(" %1:%2:%3").arg(l.id).arg(l.sdfAngle).arg(l.image.cacheKey()); }
+      if (c == Channel::MatId) { key += "|" + s->color.name(); const int id = s->soloLayer(false); if (const Layer* l = s->doc.layer(id)) key += QString::number(l->image.cacheKey()); }
+      if (c == Channel::BakeMask) { const int id = s->soloLayer(false); if (const Layer* l = s->doc.layer(id)) key += QString::number(l->image.cacheKey()) + QString::number(l->visible); }
+      if (key == *stateKey) { if (*slider) { QSignalBlocker b(slider->data()); (*slider)->setValue(int(std::lround(s->doc.sdfView))); } if (*angLab) (*angLab)->setText(QString::number(int(std::lround(s->doc.sdfView))) + QString::fromUtf8("°")); return; }
+      *stateKey = key; clearBox(); *slider = nullptr; *angLab = nullptr;
+      auto again = [sync] { QTimer::singleShot(0, [sync] { (*sync)(); }); };
+      if (c == Channel::FaceSdf) {
+        const int base = s->doc.sdfBase(); const Layer* bl = s->doc.layer(base); const int at = s->doc.sdfLayerAt(s->doc.sdfView); const Layer* sl = s->doc.layer(at);
+        // (the top row: the shadow — its slider turns the light; a step painted at an angle is kept there, between the steps the SDF turns it)
+        auto* head = new QHBoxLayout; head->setSpacing(4);
+        auto* top = rowBtn(sl ? layerThumb(*sl) : QPixmap(), QObject::tr("Shadow"), s->sdfTop); head->addWidget(top, 1);
+        auto* lab = new QLabel(QString::number(int(std::lround(s->doc.sdfView))) + QString::fromUtf8("°")); lab->setMinimumWidth(34); lab->setAlignment(Qt::AlignRight | Qt::AlignVCenter); head->addWidget(lab); *angLab = lab;
+        auto* eye = new QToolButton; eye->setCheckable(true); eye->setChecked(s->view == "sdf"); eye->setIcon(QIcon(paintMapIcon(Channel::FaceSdf, 18))); eye->setIconSize(QSize(18, 18)); eye->setFocusPolicy(Qt::NoFocus);
+        eye->setToolTip(QObject::tr("See the SDF's shadow on the model / back to the map shown before")); head->addWidget(eye); soloV->addLayout(head);
+        QObject::connect(eye, &QToolButton::toggled, s, [s, prevView](bool on) { if (on) { if (s->view != "sdf") *prevView = s->view; s->setView("sdf"); } else s->setView(*prevView == "sdf" ? QStringLiteral("color") : *prevView); });
+        auto* sld = new QSlider(Qt::Horizontal); sld->setRange(0, 180); sld->setValue(int(std::lround(s->doc.sdfView))); sld->setFocusPolicy(Qt::NoFocus);
+        sld->setToolTip(QObject::tr("The light's turn: 0° — from the front, 90° — from the side, 180° — from behind")); soloV->addWidget(sld); *slider = sld;
+        QObject::connect(sld, &QSlider::valueChanged, s, [s, lab](int a) { lab->setText(QString::number(a) + QString::fromUtf8("°")); s->sdfSetView(float(a)); });
+        QObject::connect(sld, &QSlider::sliderReleased, s, [again] { again(); });
+        // (the steps painted: a button each — to its angle; ◀ ▶ — the one before / after; the bin — this angle's step taken away)
+        auto* keys = new QHBoxLayout; keys->setSpacing(2);
+        std::vector<float> angs; for (const Layer& l : s->doc.layers()) if (l.channel == Channel::FaceSdf && l.sdfAngle > 0) angs.push_back(l.sdfAngle); std::sort(angs.begin(), angs.end());
+        auto kb = [&](const QString& t, const QString& tip, std::function<void()> f) { auto* b = new QToolButton; b->setText(t); b->setToolTip(tip); b->setFocusPolicy(Qt::NoFocus); b->setAutoRaise(true); keys->addWidget(b); QObject::connect(b, &QToolButton::clicked, s, f); return b; };
+        kb(QString::fromUtf8("◀"), QObject::tr("The step before"), [s, angs, sld] { float best = -1; for (float x : angs) if (x < s->doc.sdfView - 0.5f) best = x; if (best >= 0) sld->setValue(int(std::lround(best))); });
+        for (float x : angs) { auto* b = kb(QString::number(int(std::lround(x))) + QString::fromUtf8("°"), QObject::tr("A step painted at %1°").arg(int(std::lround(x))), [sld, x] { sld->setValue(int(std::lround(x))); });
+          if (std::abs(x - s->doc.sdfView) < 0.5f) b->setStyleSheet("QToolButton{color:#fff;font-weight:bold}"); }
+        kb(QString::fromUtf8("▶"), QObject::tr("The step after"), [s, angs, sld] { for (float x : angs) if (x > s->doc.sdfView + 0.5f) { sld->setValue(int(std::lround(x))); return; } });
+        keys->addStretch(1);
+        auto* del = kb(QString(), QObject::tr("Take this angle's step away — the SDF turns the shadow from the steps left"), [s, again] { const int id = s->doc.sdfLayerAt(s->doc.sdfView); if (id < 0) return;
+          s->layersEdit([s, id] { s->doc.remove(id); return true; }); s->layer = s->doc.sdfBase(); emit s->layersChanged(); emit s->pixelsChanged({}); again(); });
+        del->setIcon(ui::icon("rc_delete")); del->setEnabled(at >= 0); soloV->addLayout(keys);
+        auto* bot = rowBtn(bl ? layerThumb(*bl) : QPixmap(), QObject::tr("Base — the face lit"), !s->sdfTop); soloV->addWidget(bot);
+        QObject::connect(top, &QToolButton::clicked, s, [s, again] { s->sdfTop = true; s->enterSolo(); emit s->brushChanged(); again(); });
+        QObject::connect(bot, &QToolButton::clicked, s, [s, again] { s->sdfTop = false; s->enterSolo(); emit s->brushChanged(); again(); });
+        auto* st = new QLabel; st->setStyleSheet("color:#8a8f99;font-size:11px");
+        st->setText(base < 0 || (bl && s->doc.isBlank(*bl)) ? QObject::tr("Base: empty") : angs.empty() ? QObject::tr("No shadow step yet") : s->doc.sdfOf() ? QObject::tr("%1 steps · SDF made").arg(angs.size()) : QObject::tr("%1 steps · the SDF is being made").arg(angs.size()));
+        soloV->addWidget(st); soloV->addStretch(1); }
+      else if (c == Channel::MatId) {
+        // (the IDs: the zones and the colours painted — a click: the brush's colour; ＋ — another)
+        auto* lw = new QListWidget; lw->setFocusPolicy(Qt::NoFocus); lw->setStyleSheet("QListWidget{background:#232325;border:1px solid #3a3a3a}"); lw->setIconSize(QSize(18, 18));
+        std::vector<std::pair<QString, QColor>> cols{{QObject::tr("Red zone"), QColor(255, 0, 0)}, {QObject::tr("Green zone"), QColor(0, 255, 0)}, {QObject::tr("Blue zone"), QColor(0, 0, 255)}, {QObject::tr("None (black)"), QColor(0, 0, 0)}};
+        if (const Layer* l = s->doc.layer(s->soloLayer(false)); l && !l->image.isNull()) { const QImage& im = l->image; const int stp = std::max(1, std::max(im.width(), im.height()) / 512);
+          for (int y = 0; y < im.height() && cols.size() < 24; y += stp) { const QRgb* r = reinterpret_cast<const QRgb*>(im.constScanLine(y)); for (int x = 0; x < im.width(); x += stp) { if (qAlpha(r[x]) < 128) continue;
+              const QColor q = QColor(qRed(r[x]), qGreen(r[x]), qBlue(r[x])); bool have = false; for (const auto& [n, k] : cols) have |= k == q; if (!have) cols.push_back({q.name(), q}); if (cols.size() >= 24) break; } } }
+        const QColor cur(s->color.red(), s->color.green(), s->color.blue()); bool curIn = false; for (const auto& [n, k] : cols) curIn |= k == cur; if (!curIn) cols.push_back({cur.name(), cur});
+        for (const auto& [n, k] : cols) { QPixmap px(18, 18); px.fill(k); auto* it = new QListWidgetItem(QIcon(px), n); it->setData(Qt::UserRole, k); lw->addItem(it); if (k == cur) lw->setCurrentItem(it); }
+        lw->setMinimumHeight(150); soloV->addWidget(lw, 1);
+        QObject::connect(lw, &QListWidget::itemClicked, s, [s](QListWidgetItem* it) { s->color = it->data(Qt::UserRole).value<QColor>(); emit s->brushChanged(); });
+        auto* row = new QHBoxLayout; auto* add = new QToolButton; add->setText(QString::fromUtf8("＋")); add->setToolTip(QObject::tr("Another ID colour")); add->setFocusPolicy(Qt::NoFocus); row->addWidget(add); row->addStretch(1); soloV->addLayout(row);
+        QObject::connect(add, &QToolButton::clicked, s, [s, add] { const QColor q = QColorDialog::getColor(s->color, add, QObject::tr("Material ID")); if (q.isValid()) { s->color = q; emit s->brushChanged(); } }); }
+      else if (c == Channel::BakeMask) {
+        // (one mask: white — the high-poly's normals taken there, black — not; none — the whole bake)
+        const int id = s->soloLayer(false); const Layer* l = s->doc.layer(id);
+        auto* r = rowBtn(l ? layerThumb(*l) : QPixmap(), l ? QObject::tr("Bake mask") : QObject::tr("Bake mask — none: the whole bake"), true); r->setCheckable(false); soloV->addWidget(r);
+        auto* row = new QHBoxLayout; row->setSpacing(3);
+        auto op = [s, again](int how) { const int lid = s->soloLayer(true); Layer* y = s->doc.layer(lid); if (!y) return; s->doc.ensurePixels(lid); if (y->image.isNull()) return;
+          PaintSession::Undo u; u.layer = lid; u.img = y->image; s->pushUndo(std::move(u));
+          if (how == 0) y->image.fill(QColor(255, 255, 255)); else if (how == 1) y->image.fill(QColor(0, 0, 0)); else { y->image.invertPixels(QImage::InvertRgb); }
+          s->edits++; emit s->pixelsChanged({}); again(); };
+        auto bb = [&](const QString& t, const QString& tip, int how) { auto* b = new QToolButton; b->setText(t); b->setToolTip(tip); b->setFocusPolicy(Qt::NoFocus); row->addWidget(b); QObject::connect(b, &QToolButton::clicked, s, [op, how] { op(how); }); };
+        bb(QObject::tr("All"), QObject::tr("White over the whole set: the whole bake used"), 0); bb(QObject::tr("None"), QObject::tr("Black: no bake — the bump alone"), 1); bb(QObject::tr("Invert"), QObject::tr("White and black swapped"), 2);
+        row->addStretch(1); soloV->addLayout(row); soloV->addStretch(1); } };
+    auto later = std::make_shared<bool>(false);
+    auto queue = [sync, later] { if (*later) return; *later = true; QTimer::singleShot(0, [sync, later] { *later = false; (*sync)(); }); };
+    QObject::connect(s, &PaintSession::brushChanged, w, queue); QObject::connect(s, &PaintSession::viewChanged, w, queue);
+    QObject::connect(s, &PaintSession::layersChanged, w, queue); QObject::connect(s, &PaintSession::activeChanged, w, queue);
+    { auto pend = std::make_shared<bool>(false);   // (after painting: the rows' pictures and the SDF's state — a moment after the strokes stop)
+      QObject::connect(s, &PaintSession::pixelsChanged, w, [sync, pend](const QRect&) { if (*pend) return; *pend = true; QTimer::singleShot(450, [sync, pend] { *pend = false; (*sync)(); }); }); }
+    (*sync)(); }
 
   refill();
   return w;
+}
+
+// ---------- Face SDF (recording SDF, 26.11: 12 light steps painted in 3D-Coat, saved one by one from Photoshop, an outside generator) ----------
+// the light steps out of the layers ticked, bottom → top: step k is what is seen with the layers 0…k alone (over black, as 3D-Coat
+// writes them; transparent — dark): the lowest one — the face lit, each above — the shadow of the light turned further
+std::vector<QImage> faceSdfSteps(PaintSession* s, const std::vector<int>& ids) {
+  std::vector<QImage> out; const int W = s->doc.width(), H = s->doc.height(); if (W <= 0 || H <= 0) return out;
+  std::vector<float> g(size_t(W) * H, 0.f);
+  for (const paint::Layer& l : s->doc.layers()) {            // (the list's own order, bottom → top — whatever order the ids came in)
+    if (std::find(ids.begin(), ids.end(), l.id) == ids.end()) continue;
+    if (!l.image.isNull() && l.image.size() == QSize(W, H)) {
+      const QImage im = l.image.convertToFormat(QImage::Format_ARGB32); const bool mk = !l.mask.isNull() && l.maskOn && l.mask.size() == QSize(W, H);
+      for (int y = 0; y < H; y++) { const QRgb* r = reinterpret_cast<const QRgb*>(im.constScanLine(y)); const uchar* mr = mk ? l.mask.constScanLine(y) : nullptr;
+        for (int x = 0; x < W; x++) { const QRgb c = r[x]; float a = qAlpha(c) / 255.f * l.opacity; if (mr) a *= mr[x] / 255.f; if (a <= 0) continue;
+          const float lum = (qRed(c) * 0.299f + qGreen(c) * 0.587f + qBlue(c) * 0.114f) / 255.f; float& v = g[size_t(y) * W + x]; v = v * (1 - a) + lum * a; } } }
+    QImage m(W, H, QImage::Format_Grayscale8);
+    for (int y = 0; y < H; y++) { uchar* r = m.scanLine(y); for (int x = 0; x < W; x++) r[x] = g[size_t(y) * W + x] > 0.5f ? 255 : 0; }
+    out.push_back(m);
+  }
+  return out;
+}
+QString faceSdfMake(PaintSession* s, const std::vector<QImage>& steps, double a0, double a1, const QString& path, bool wear) {
+  QElapsedTimer tm; tm.start();
+  const paint::FaceSdfResult R = paint::faceSdf(steps, {}, a0, a1);
+  if (!R.err.isEmpty()) return "!" + QObject::tr(R.err.toUtf8().constData());
+  if (!R.sdf.save(path)) return "!" + QObject::tr("Could not write %1").arg(path);
+  const QFileInfo fi(path); const QImage flip = R.sdf.mirrored(true, false); flip.save(fi.absolutePath() + "/" + fi.completeBaseName() + "_flipped.png");   // (for Unreal's two-sided face materials, as the outside generator writes)
+  // (_Packed: red — the SDF, green — flipped, blue — the face, as the outside generator's Packed_SDF for the MeshBites material: the author, 27.11)
+  { const int W = R.sdf.width(), H = R.sdf.height(); QImage pk(W, H, QImage::Format_RGBA8888);
+    for (int y = 0; y < H; y++) { const quint16* a = reinterpret_cast<const quint16*>(R.sdf.constScanLine(y)); const quint16* b = reinterpret_cast<const quint16*>(flip.constScanLine(y)); const uchar* m = R.mask.constScanLine(y); uchar* o = pk.scanLine(y);
+      for (int x = 0; x < W; x++) { o[x * 4] = uchar(a[x] >> 8); o[x * 4 + 1] = uchar(b[x] >> 8); o[x * 4 + 2] = m[x]; o[x * 4 + 3] = 255; } }
+    pk.save(fi.absolutePath() + "/" + fi.completeBaseName() + "_Packed.png"); }
+  QString msg = QObject::tr("Face SDF: %1 steps, %2 s → %3 (+ _flipped, _Packed)").arg(R.steps).arg(tm.elapsed() / 1000.0, 0, 'f', 1).arg(fi.fileName());
+  if (R.relit) msg += QObject::tr("\n%1 texels lit again after their shadow came (the steps differ at the edges) — dark from their last lit step on").arg(R.relit);
+  if (R.jumpAt > 0) msg += QObject::tr("\nThe biggest jump: step %1 darkens %2% of the face at once — a step between %3 and %1 would make it smoother").arg(R.jumpAt + 1).arg(int(std::lround(R.jumpShare * 100))).arg(R.jumpAt);
+  if (wear) { auto* hub = ToonHub::get(); if (hub->useFaceSdf) msg += "\n" + QObject::tr("Shader: %1").arg(hub->useFaceSdf(s->doc.activeSet(), fi.absoluteFilePath())); }
+  return msg;
+}
+
+void faceSdfDialog(PaintSession* s, Viewport* vp) {
+  s->ensureDoc(); const QString set = s->doc.activeSet(); if (s->doc.width() <= 0) { ui::toast(QObject::tr("No texture shown")); return; }
+  QDialog d; d.setWindowTitle(QObject::tr("Face SDF — %1").arg(set.isEmpty() ? QObject::tr("the single texture") : set)); auto* v = new QVBoxLayout(&d);
+  auto* list = new QListWidget; list->setSelectionMode(QAbstractItemView::ExtendedSelection); list->setMinimumHeight(260);
+  list->setToolTip(QObject::tr("The light steps — tick them. The lowest ticked: the face lit (white), the light in front. Each above: black where the shadow "
+                               "has come with the light turned further (painted over the ones below, as in 3D-Coat). Top of the list — the last step"));
+  const paint::Layer* act = s->active(); const int grp = act ? (act->kind == paint::LayerKind::Group ? act->id : act->parent) : -1;
+  const auto& Ls = s->doc.layers();
+  for (auto it = Ls.rbegin(); it != Ls.rend(); ++it) { if (it->kind != paint::LayerKind::Paint || it->channel != paint::Channel::Color) continue;
+    auto* row = new QListWidgetItem(it->name); row->setData(Qt::UserRole, it->id); row->setFlags(row->flags() | Qt::ItemIsUserCheckable);
+    row->setCheckState(grp >= 0 && it->parent == grp ? Qt::Checked : Qt::Unchecked); list->addItem(row); }
+  v->addWidget(list, 1);
+  auto* tick = new QPushButton(QObject::tr("✓ Tick the selected rows")); tick->setToolTip(QObject::tr("Select the steps' rows (Shift + click: a run of them), then tick them all at once"));
+  QObject::connect(tick, &QPushButton::clicked, list, [list] { for (int i = 0; i < list->count(); i++) list->item(i)->setCheckState(list->item(i)->isSelected() ? Qt::Checked : Qt::Unchecked); });
+  auto* pics = new QPushButton(QObject::tr("Pictures…")); pics->setToolTip(QObject::tr("The steps saved as pictures already (white — lit): any order, sorted by how much is lit"));
+  auto* hb = new QHBoxLayout; hb->addWidget(tick); hb->addWidget(pics); hb->addStretch(1); v->addLayout(hb);
+  // (the steps flipped through on the model — the layers ticked above the step hidden while the window is open; the author, 27.11:
+  //  "листать ступени на модели ползунком угла")
+  auto* sr = new QHBoxLayout; auto* sl = new QLabel(QObject::tr("Step")); auto* step = new QSlider(Qt::Horizontal); auto* sv = new QLabel(QObject::tr("all"));
+  step->setToolTip(QObject::tr("See a step on the model: the ticked layers above it are hidden while this window is open")); sl->setToolTip(step->toolTip());
+  sr->addWidget(sl); sr->addWidget(step, 1); sr->addWidget(sv); v->addLayout(sr);
+  std::map<int, bool> vis0; for (const paint::Layer& l : Ls) vis0[l.id] = l.visible;
+  auto ticked = [list, s] { std::vector<int> o; std::set<int> t; for (int i = 0; i < list->count(); i++) if (list->item(i)->checkState() == Qt::Checked) t.insert(list->item(i)->data(Qt::UserRole).toInt());
+    for (const paint::Layer& l : s->doc.layers()) if (t.count(l.id)) o.push_back(l.id); return o; };
+  auto showStep = [s, step, sv, ticked, &vis0](bool all) {
+    const auto ids = ticked(); step->blockSignals(true); step->setRange(0, std::max(0, int(ids.size()) - 1)); if (all) step->setValue(step->maximum()); step->blockSignals(false);
+    const int k = step->value(); sv->setText(all || k >= int(ids.size()) - 1 ? QObject::tr("all") : QString("%1 / %2").arg(k + 1).arg(ids.size()));
+    bool changed = false; std::vector<int> all_; for (const paint::Layer& l : s->doc.layers()) all_.push_back(l.id);
+    for (int id : all_) { paint::Layer* l = s->doc.layer(id); if (!l) continue; bool want = vis0.count(id) ? vis0[id] : l->visible;
+      if (!all) { auto at = std::find(ids.begin(), ids.end(), id); if (at != ids.end()) want = (at - ids.begin()) <= k; }
+      if (l->visible != want) { l->visible = want; changed = true; } }
+    if (changed) emit s->layersChanged(); };
+  QObject::connect(step, &QSlider::valueChanged, &d, [showStep] { showStep(false); });
+  QObject::connect(list, &QListWidget::itemChanged, &d, [showStep] { showStep(true); });
+  showStep(true);
+  auto* ab = new QHBoxLayout; QSettings st;
+  auto spin = [&](const QString& lab, int val, const QString& tip) { auto* l = new QLabel(lab); auto* sp = new QSpinBox; sp->setRange(0, 180); sp->setSuffix(QString::fromUtf8("°")); sp->setValue(val); sp->setToolTip(tip); l->setToolTip(tip); ab->addWidget(l); ab->addWidget(sp); return sp; };
+  auto* f0 = spin(QObject::tr("First step"), st.value("paint/sdf/a0", 0).toInt(), QObject::tr("Where the light stands in the first (lowest) step: 0° — straight in front"));
+  auto* f1 = spin(QObject::tr("Last step"), st.value("paint/sdf/a1", 180).toInt(), QObject::tr("Where it stands in the last step: 90° — from the side, 180° — from behind"));
+  ab->addStretch(1); v->addLayout(ab);
+  auto* wear = new QCheckBox(QObject::tr("Worn in the shader by this UV set")); wear->setChecked(true); wear->setToolTip(QObject::tr("The picture goes to the Face shadow (SDF) of this UV set's own instance in Materials & Shader — the other sets keep theirs"));
+  v->addWidget(wear);
+  auto* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel); v->addWidget(bb);
+  QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept); QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+  QStringList files; QObject::connect(pics, &QPushButton::clicked, &d, [&] { files = QFileDialog::getOpenFileNames(&d, QObject::tr("The light steps' pictures"), st.value("paint/sdf/picDir").toString(), QObject::tr("Pictures (*.png *.tga *.jpg *.tif *.tiff *.bmp)")); if (!files.isEmpty()) d.accept(); });
+  const int res = d.exec(); showStep(true);   // (the layers' eyes as they were)
+  if (res != QDialog::Accepted) return;
+  st.setValue("paint/sdf/a0", f0->value()); st.setValue("paint/sdf/a1", f1->value());
+  std::vector<int> ids; for (int i = 0; i < list->count(); i++) if (list->item(i)->checkState() == Qt::Checked) ids.push_back(list->item(i)->data(Qt::UserRole).toInt());
+  if (files.isEmpty() && ids.size() < 2) { ui::toast(QObject::tr("Tick two light steps at least (the face lit and one shadow)")); return; }
+  if (!files.isEmpty()) st.setValue("paint/sdf/picDir", QFileInfo(files.first()).absolutePath());
+  const Scene* sc = vp ? vp->scene() : nullptr; QString dir = !files.isEmpty() ? QFileInfo(files.first()).absolutePath() : sc && !sc->path.isEmpty() ? QFileInfo(sc->path).absolutePath() : QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+  const QString path = QFileDialog::getSaveFileName(nullptr, QObject::tr("Save the face SDF"), dir + "/" + (set.isEmpty() ? QString("Face") : set) + "_FaceSDF.png", QObject::tr("PNG (*.png)"));
+  if (path.isEmpty()) return;
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  std::vector<QImage> steps;
+  if (!files.isEmpty()) { for (const QString& f : files) steps.push_back(QImage(f)); steps = paint::sortStepsByLight(steps); }
+  else steps = faceSdfSteps(s, ids);
+  const QString r = faceSdfMake(s, steps, f0->value() / 180.0, f1->value() / 180.0, path, wear->isChecked());
+  QApplication::restoreOverrideCursor();
+  if (r.startsWith('!')) QMessageBox::warning(nullptr, QObject::tr("Face SDF"), r.mid(1)); else ui::toast(r);
+}
+
+// (the author's note 26.11 18:53: "the program didn't ask which UV set I import the texture into" — a 3D-Coat export is named after
+//  its set, Albedo_MoonEnchanter_Body_UVSet.psd: that set offered first, else the one shown; the set picked is shown, then filled)
+QString importSetGuess(const std::vector<QString>& names, const QString& file) {
+  auto squash = [](QString t) { t.remove(QRegularExpression("[^A-Za-z0-9]")); return t.toLower(); };
+  const QString b = squash(QFileInfo(file).completeBaseName());
+  QString guess; int best = 0;
+  for (const QString& n : names) {            // (the longest set name in the file's name; "Body_UVSet" is found in "…_Body_UVSet", and "Body" alone too)
+    QString core = n; core.remove(QRegularExpression("[_ -]?uv[_ -]?set$", QRegularExpression::CaseInsensitiveOption));
+    for (const QString& c : {n, core}) { const QString q = squash(c); if (q.size() > best && b.contains(q)) { guess = n; best = q.size(); } }
+  }
+  return guess;
+}
+bool importSetAsk(PaintSession* s, Viewport* vp, const QString& file) {
+  if (!s || !vp) return true;
+  const auto names = vp->uvSetNamesAll(); if (names.empty()) return true;
+  const QString cur = s->doc.activeSet(), guess = importSetGuess(names, file);
+  QStringList items; QStringList keys;
+  if (cur.isEmpty()) { items << QObject::tr("Single texture"); keys << QString(); }
+  for (const QString& n : names) { const auto t = vp->uvSetProps(n);
+    items << QString("%1 · %2×%3%4").arg(n).arg(t.w).arg(t.h).arg(n == guess ? QObject::tr("   ← the file's name") : n == cur ? QObject::tr("   (shown)") : QString()); keys << n; }
+  int at = keys.indexOf(guess.isEmpty() ? cur : guess); if (at < 0) at = 0;
+  bool ok = false; const QString got = QInputDialog::getItem(nullptr, QObject::tr("Layers from %1").arg(QFileInfo(file).fileName()), QObject::tr("Into the UV set:"), items, at, false, &ok);
+  if (!ok) return false;
+  const QString key = keys.value(items.indexOf(got));
+  if (key != cur) { if (key.isEmpty()) { int w0 = s->bakeS.size, h0 = s->bakeS.size; for (const auto& x : s->doc.sets()) if (x.key.isEmpty()) { w0 = x.w; h0 = x.h; } s->setSet(QString(), w0, h0); }
+    else { const auto t = vp->uvSetProps(key); s->setSet(key, t.w, t.h); } }
+  return true;
 }
 
 std::function<int(int, int)> layerSizeAsk(PaintSession* s, Viewport* vp) {
@@ -749,24 +1378,215 @@ std::function<int(int, int)> layerSizeAsk(PaintSession* s, Viewport* vp) {
     return q.clickedButton() == down ? 0 : -1; };
 }
 
-void exportPaintMaps(PaintSession* s, QWidget* parent) {
-    if (s->doc.width() == 0) { ui::toast(QObject::tr("Nothing to export")); return; }
-    const QString d = QFileDialog::getExistingDirectory(parent, QObject::tr("Export the maps into")); if (d.isEmpty()) return;
-    // (every UV set that has pixels — each shown in turn, then the one that was shown put back)
-    const QString cur = s->doc.activeSet(); const int cw = s->doc.width(), chh = s->doc.height(); int n = 0;
-    std::vector<Document::SetInfo> sets = s->doc.sets(); if (sets.empty()) sets.push_back({cur, cw, chh});
-    for (const auto& x : sets) {
-      s->doc.setActiveSet(x.key, x.w, x.h);
-      QString set = x.key; set.replace(QRegularExpression("[^A-Za-z0-9_-]"), "_"); const QString pre = d + "/" + (set.isEmpty() ? QString("Texture") : set) + "_";
-      for (const MapInfo& m : maps()) {
-        if (m.ch == Channel::Height || m.ch == Channel::BakeMask || !s->doc.hasLayers(m.ch)) continue;
-        bool pixels = false; for (const Layer& l : s->doc.layers()) if (l.channel == m.ch && l.visible && l.kind == LayerKind::Paint && !l.image.isNull()) pixels = true;
-        if (!pixels && sets.size() > 1) continue;                  // (only fills in this set: nothing of its own to write)
-        const QImage im = s->doc.flatten(m.ch, m.ch == Channel::Color); if (!im.isNull() && im.save(pre + m.suffix + ".png")) n++; }
-      if (const QImage nm = s->normalResult(); !nm.isNull() && s->doc.hasLayers(Channel::Height) && nm.save(pre + "Normal.png")) n++;
-    }
-    s->doc.setActiveSet(cur, cw, chh);
-    ui::toast(n ? QObject::tr("%1 maps written into %2").arg(n).arg(d) : QObject::tr("No map has layers yet")); 
+namespace {
+// ---- the export's own writers: the program carries no TGA / TIFF plugin of Qt's ----
+// (TGA: run-length packed, top-left origin; a gray picture as an 8-bit gray TGA, a colour one as 24 or 32 bits)
+bool writeTga(const QImage& src, const QString& path) {
+  const bool gray = src.format() == QImage::Format_Grayscale8, alpha = !gray && src.hasAlphaChannel();
+  const QImage im = gray ? src : src.convertToFormat(alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+  const int W = im.width(), H = im.height(), bpp = gray ? 1 : alpha ? 4 : 3; if (W <= 0 || H <= 0 || W > 65535 || H > 65535) return false;
+  QByteArray out; out.reserve(18 + qsizetype(W) * H * bpp / 2);
+  const uchar hd[18] = {0, 0, uchar(gray ? 11 : 10), 0, 0, 0, 0, 0, 0, 0, 0, 0, uchar(W & 255), uchar(W >> 8), uchar(H & 255), uchar(H >> 8), uchar(bpp * 8), uchar((alpha ? 8 : 0) | 0x20)};
+  out.append(reinterpret_cast<const char*>(hd), 18);
+  for (int y = 0; y < H; y++) { const uchar* r = im.constScanLine(y); const int st = gray ? 1 : 4;   // (a colour pixel in memory: B, G, R, A — TGA's own order)
+    auto px = [&](int x) { return r + size_t(x) * size_t(st); }; auto same = [&](int a, int b) { return std::memcmp(px(a), px(b), size_t(bpp)) == 0; };
+    int x = 0;
+    while (x < W) { int n = 1; while (x + n < W && n < 128 && same(x, x + n)) n++;
+      if (n >= 2) { out.append(char(0x80 | (n - 1))); out.append(reinterpret_cast<const char*>(px(x)), bpp); x += n; continue; }
+      int m = 1; while (x + m < W && m < 128 && !(x + m + 1 < W && same(x + m, x + m + 1))) m++;
+      out.append(char(m - 1)); for (int k = 0; k < m; k++) out.append(reinterpret_cast<const char*>(px(x + k)), bpp); x += m; } }
+  QFile f(path); if (!f.open(QIODevice::WriteOnly)) return false; return f.write(out) == out.size();
+}
+// (TIFF: one strip, Deflate (zlib) packed; gray, RGB or RGBA with an unassociated alpha)
+bool writeTiff(const QImage& src, const QString& path) {
+  const bool gray = src.format() == QImage::Format_Grayscale8, alpha = !gray && src.hasAlphaChannel();
+  const QImage im = gray ? src : src.convertToFormat(alpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
+  const int W = im.width(), H = im.height(), spp = gray ? 1 : alpha ? 4 : 3; if (W <= 0 || H <= 0) return false;
+  QByteArray raw; raw.reserve(qsizetype(W) * H * spp); for (int y = 0; y < H; y++) raw.append(reinterpret_cast<const char*>(im.constScanLine(y)), qsizetype(W) * spp);
+  const QByteArray z = qCompress(raw, 6).mid(4); raw.clear();   // (Qt's: 4 bytes of length, then the zlib stream TIFF's Deflate is)
+  QByteArray out; auto u16 = [&](quint16 v) { out.append(char(v & 255)); out.append(char(v >> 8)); }; auto u32 = [&](quint32 v) { for (int k = 0; k < 4; k++) out.append(char((v >> (8 * k)) & 255)); };
+  out.append("II*", 3); out.append(char(0)); const qsizetype ifdAt = out.size(); u32(0);
+  const quint32 stripAt = quint32(out.size()); out.append(z); if (out.size() & 1) out.append(char(0));
+  quint32 bpsAt = 0; if (spp > 1) { bpsAt = quint32(out.size()); for (int k = 0; k < spp; k++) u16(8); }
+  const quint32 ifd = quint32(out.size()); for (int k = 0; k < 4; k++) out[ifdAt + k] = char((ifd >> (8 * k)) & 255);
+  struct E { quint16 tag, type; quint32 count, value; };
+  std::vector<E> es = {{256, 4, 1, quint32(W)}, {257, 4, 1, quint32(H)}, {258, 3, quint32(spp), spp > 1 ? bpsAt : 8u}, {259, 3, 1, 8}, {262, 3, 1, gray ? 1u : 2u},
+                       {273, 4, 1, stripAt}, {277, 3, 1, quint32(spp)}, {278, 4, 1, quint32(H)}, {279, 4, 1, quint32(z.size())}, {284, 3, 1, 1}};
+  if (alpha) es.push_back({338, 3, 1, 2});
+  u16(quint16(es.size())); for (const E& e : es) { u16(e.tag); u16(e.type); u32(e.count); if (e.type == 3 && e.count == 1) { u16(quint16(e.value)); u16(0); } else u32(e.value); } u32(0);
+  QFile f(path); if (!f.open(QIODevice::WriteOnly)) return false; return f.write(out) == out.size();
+}
+bool saveMapAs(const QImage& im, const QString& path, const QString& fmt) {
+  if (fmt == "tga") return writeTga(im, path);
+  if (fmt == "tif") return writeTiff(im, path);
+  if (fmt == "jpg") { QImageWriter w(path, "JPG"); w.setQuality(95); return w.write(im.format() == QImage::Format_Grayscale8 ? im : im.convertToFormat(QImage::Format_RGB888)); }
+  if (fmt == "bmp") return im.convertToFormat(im.format() == QImage::Format_Grayscale8 ? QImage::Format_Grayscale8 : im.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB888).save(path, "BMP");
+  return im.save(path, "PNG");
+}
+// ---- a texture packed of several maps, one in each channel ----
+struct PackCh { QString src; int sub = 0; bool inv = false; };   // (src: a map's key; "" — 0, "1" — 1; sub: 0 its gray, 1–4 its R G B A)
+struct Pack { QString name; PackCh c[4]; };
+QJsonArray packsToJson(const std::vector<Pack>& ps) { QJsonArray a; for (const Pack& p : ps) { QJsonObject o; o["name"] = p.name; QJsonArray cs; for (const PackCh& c : p.c) cs.append(QJsonObject{{"src", c.src}, {"sub", c.sub}, {"inv", c.inv}}); o["ch"] = cs; a.append(o); } return a; }
+std::vector<Pack> packsFromJson(const QJsonArray& a) { std::vector<Pack> ps; for (const QJsonValue& v : a) { const QJsonObject o = v.toObject(); Pack p; p.name = o.value("name").toString(); const QJsonArray cs = o.value("ch").toArray();
+    for (int k = 0; k < 4 && k < cs.size(); k++) { const QJsonObject c = cs[k].toObject(); p.c[k] = {c.value("src").toString(), c.value("sub").toInt(), c.value("inv").toBool()}; } ps.push_back(p); } return ps; }
+std::vector<std::pair<QString, Pack>> packPresets() {
+  auto P = [](const QString& n, PackCh r, PackCh g, PackCh b, PackCh a) { Pack p; p.name = n; p.c[0] = r; p.c[1] = g; p.c[2] = b; p.c[3] = a; return p; };
+  return {{QObject::tr("Empty"), P("Packed", {}, {}, {}, {})},
+          {QObject::tr("Toon masks — R highlight, G shadow mask, B rim, A outline width"), P("Masks", {"spec"}, {"shadow"}, {"rim"}, {"outline"})},
+          {QObject::tr("ORM (glTF) — R occlusion 1, G roughness, B metallic"), P("ORM", {"1"}, {"roughness"}, {"metallic"}, {})},
+          {QObject::tr("Unity mask map — R metallic, G occlusion 1, B 0, A smoothness (1 − roughness)"), P("MaskMap", {"metallic"}, {"1"}, {}, {"roughness", 0, true})},
+          {QObject::tr("Base colour with the opacity in the alpha"), P("BaseColorAlpha", {"color", 1}, {"color", 2}, {"color", 3}, {"opacity"})}};
+}
+}  // namespace
+
+void exportPaintMaps(PaintSession* s, QWidget* parent, const QString& autoDir, const QString& shot, const QString& autoOpts) {
+  // (02.12, the author: "exporting the textures there is no manager window — which textures will be exported"; "not every texture is
+  //  exported — a trial export gave only the base colour and the flow". Since 29.11 one layer holds several maps (its sheets: the shade,
+  //  the masks, the rim, the outline…), and the export looked only for layers whose own map it was — with several UV sets the rest were
+  //  left out. Now every map holding paint in a set is listed, ticked, with the file it goes to; a click exports what is ticked.
+  //  Then: "the file types, the texture's size changed, maps combined into one — which maps go into which channel")
+  if (s->doc.width() == 0) { ui::toast(QObject::tr("Nothing to export")); return; }
+  const QString cur = s->doc.activeSet(); const int cw = s->doc.width(), chh = s->doc.height();
+  std::vector<Document::SetInfo> sets = s->doc.sets(); if (sets.empty()) sets.push_back({cur, cw, chh});
+  auto fileStem = [](const QString& key) { QString t = key; t.replace(QRegularExpression("[^A-Za-z0-9_-]"), "_"); return (t.isEmpty() ? QString("Texture") : t) + "_"; };
+  struct Item { QString set; int w, h; int ch; QString suffix; };   // (ch: a map; −1 — the normal map made of the relief)
+  QSettings st;
+  QDialog dlg(parent); dlg.setWindowTitle(QObject::tr("Export texture maps")); dlg.resize(1060, 780);
+  auto* v = new QVBoxLayout(&dlg);
+  auto* dirRow = new QHBoxLayout; auto* dirEd = new QLineEdit(st.value("paint/exportDir", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).toString());
+  auto* dirBtn = new QPushButton(QString::fromUtf8("…")); dirBtn->setFixedWidth(30); dirBtn->setToolTip(QObject::tr("Choose the folder"));
+  dirRow->addWidget(new QLabel(QObject::tr("Folder"))); dirRow->addWidget(dirEd, 1); dirRow->addWidget(dirBtn); v->addLayout(dirRow);
+  QObject::connect(dirBtn, &QPushButton::clicked, &dlg, [&dlg, dirEd] { const QString d = QFileDialog::getExistingDirectory(&dlg, QObject::tr("Export the maps into"), dirEd->text()); if (!d.isEmpty()) dirEd->setText(d); });
+  // (the file type and the size)
+  auto* optRow = new QHBoxLayout; auto* fmtBox = new QComboBox; auto* sizeBox = new QComboBox;
+  for (const auto& [k, t] : std::vector<std::pair<QString, QString>>{{"png", "PNG"}, {"tga", "TGA"}, {"tif", "TIFF"}, {"jpg", QObject::tr("JPG (no alpha)")}, {"bmp", "BMP"}}) fmtBox->addItem(t, k);
+  fmtBox->setCurrentIndex(std::max(0, fmtBox->findData(st.value("paint/exportFmt", "png").toString())));
+  sizeBox->addItem(QObject::tr("As painted"), 0); for (int z : {8192, 4096, 2048, 1024, 512, 256}) sizeBox->addItem(QString("%1 px").arg(z), z);
+  sizeBox->setToolTip(QObject::tr("The longest side of every file written — scaled smoothly from the UV set's size (the other side follows)"));
+  sizeBox->setCurrentIndex(std::max(0, sizeBox->findData(st.value("paint/exportSize", 0).toInt())));
+  optRow->addWidget(new QLabel(QObject::tr("File type"))); optRow->addWidget(fmtBox); optRow->addSpacing(16); optRow->addWidget(new QLabel(QObject::tr("Size"))); optRow->addWidget(sizeBox); optRow->addStretch(1); v->addLayout(optRow);
+  auto* tree = new QTreeWidget; tree->setHeaderLabels({QObject::tr("Map"), QObject::tr("File")}); tree->setRootIsDecorated(true); tree->setUniformRowHeights(true); v->addWidget(tree, 1);
+  std::vector<Item> items; int listed = 0; std::vector<QTreeWidgetItem*> tops;
+  for (const auto& x : sets) {
+    auto* top = new QTreeWidgetItem(tree, {x.key.isEmpty() ? QObject::tr("Single texture") : x.key, QString("%1×%2").arg(x.w).arg(x.h)}); tops.push_back(top);
+    top->setFlags(top->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsAutoTristate); top->setCheckState(0, Qt::Checked); top->setExpanded(true);
+    auto add = [&](int ch, const QString& name, const QString& suffix) { auto* it = new QTreeWidgetItem(top, {name, fileStem(x.key) + suffix});
+      it->setFlags(it->flags() | Qt::ItemIsUserCheckable); it->setCheckState(0, Qt::Checked); it->setData(0, Qt::UserRole, int(items.size())); items.push_back({x.key, x.w, x.h, ch, suffix}); listed++; };
+    for (const MapInfo& m : maps()) {
+      if (m.ch == Channel::Height || m.ch == Channel::BakeMask) continue;
+      if (!s->doc.holdsPaint(x.key, m.ch)) continue;
+      add(int(m.ch), QObject::tr(m.name), m.suffix); }
+    if (s->doc.holdsPaint(x.key, Channel::Height)) add(-1, QObject::tr("Normal (from the relief)"), "Normal");
+    if (top->childCount() == 0) { auto* none = new QTreeWidgetItem(top, {QObject::tr("nothing painted"), QString()}); none->setFlags(Qt::NoItemFlags); top->setCheckState(0, Qt::Unchecked); top->setFlags(top->flags() & ~Qt::ItemIsUserCheckable); }
+  }
+  // (the packed textures: each a name and, per channel, the map that goes there — written for every set ticked that has one of them painted)
+  std::vector<Pack> packs = packsFromJson(QJsonDocument::fromJson(st.value("paint/exportPacks").toByteArray()).array());
+  auto* packHead = new QHBoxLayout; auto* packLbl = new QLabel(QObject::tr("Packed textures — several maps in one file, one per channel")); packLbl->setStyleSheet("font-weight:600");
+  auto* packAdd = new QPushButton(QObject::tr("+ Packed texture ▾")); packAdd->setToolTip(QObject::tr("A new packed texture — empty, or one of the usual layouts"));
+  packHead->addWidget(packLbl); packHead->addStretch(1); packHead->addWidget(packAdd); v->addLayout(packHead);
+  auto* packBox = new QWidget; auto* pv = new QVBoxLayout(packBox); pv->setContentsMargins(0, 0, 0, 0); pv->setSpacing(4); v->addWidget(packBox);
+  auto* info = new QLabel; info->setProperty("mut", true);
+  std::function<void()> count; std::function<void()> rebuildPacks;
+  auto srcItems = [](QComboBox* cb) { cb->addItem(QObject::tr("0 (black)"), QString("|0")); cb->addItem(QObject::tr("1 (white)"), QString("1|0"));
+    for (const MapInfo& m : maps()) { if (m.ch == Channel::Height || m.ch == Channel::BakeMask) continue;
+      if (m.gray) cb->addItem(QObject::tr(m.name), QString("%1|0").arg(m.key));
+      else { cb->addItem(QObject::tr(m.name) + QObject::tr(" · gray"), QString("%1|0").arg(m.key)); for (int k = 1; k <= 4; k++) cb->addItem(QObject::tr(m.name) + " · " + QString("RGBA").mid(k - 1, 1), QString("%1|%2").arg(m.key).arg(k)); } } };
+  rebuildPacks = [&] {
+    while (QLayoutItem* li = pv->takeAt(0)) { if (li->widget()) li->widget()->deleteLater(); delete li; }
+    for (size_t pi = 0; pi < packs.size(); pi++) {
+      auto* row = new QWidget; auto* h = new QHBoxLayout(row); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(4);
+      auto* nm = new QLineEdit(packs[pi].name); nm->setFixedWidth(110); nm->setToolTip(QObject::tr("The file's name after the UV set's: <set>_<name>")); h->addWidget(nm);
+      QObject::connect(nm, &QLineEdit::textChanged, &dlg, [&packs, pi, &count](const QString& t) { packs[pi].name = t; count(); });
+      for (int k = 0; k < 4; k++) {
+        auto* l = new QLabel(QString("RGBA").mid(k, 1)); l->setStyleSheet(QString("font-weight:700;color:%1").arg(k == 0 ? "#e06060" : k == 1 ? "#60c060" : k == 2 ? "#6090e0" : "#c0c0c0")); h->addWidget(l);
+        auto* cb = new QComboBox; srcItems(cb); cb->setMinimumWidth(170); cb->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); if (k == 3) cb->setItemText(0, QObject::tr("— (no alpha)"));
+        cb->setCurrentIndex(std::max(0, cb->findData(packs[pi].c[k].src + "|" + QString::number(packs[pi].c[k].sub))));
+        cb->setToolTip(k == 3 ? QObject::tr("The alpha channel: a map — the file gets an alpha; the first line — no alpha at all") : QObject::tr("What goes into this channel"));
+        QObject::connect(cb, &QComboBox::currentIndexChanged, &dlg, [&packs, pi, k, cb, &count] { const QStringList d = cb->currentData().toString().split('|'); packs[pi].c[k].src = d.value(0); packs[pi].c[k].sub = d.value(1).toInt(); cb->setToolTip(cb->currentText()); count(); }); cb->setToolTip(cb->currentText());
+        auto* inv = new QCheckBox(QObject::tr("inv")); inv->setToolTip(QObject::tr("Inverted: 1 − the value (roughness → smoothness)")); inv->setChecked(packs[pi].c[k].inv);
+        QObject::connect(inv, &QCheckBox::toggled, &dlg, [&packs, pi, k](bool on) { packs[pi].c[k].inv = on; }); h->addWidget(cb, 1); h->addWidget(inv); }
+      auto* del = new QToolButton; del->setText(QString::fromUtf8("✕")); del->setToolTip(QObject::tr("Remove this packed texture"));
+      QObject::connect(del, &QToolButton::clicked, &dlg, [&packs, pi, &rebuildPacks, &count] { packs.erase(packs.begin() + qsizetype(pi)); QTimer::singleShot(0, [&rebuildPacks, &count] { rebuildPacks(); count(); }); });
+      h->addWidget(del); pv->addWidget(row); }
+    if (packs.empty()) { auto* none = new QLabel(QObject::tr("None — every map goes into a file of its own")); none->setProperty("mut", true); pv->addWidget(none); } };
+  { auto* m = new QMenu(packAdd); for (const auto& [label, p] : packPresets()) QObject::connect(m->addAction(label), &QAction::triggered, &dlg, [&packs, p = p, &rebuildPacks, &count] { packs.push_back(p); rebuildPacks(); count(); });
+    QObject::connect(packAdd, &QPushButton::clicked, &dlg, [packAdd, m] { m->popup(packAdd->mapToGlobal(QPoint(0, packAdd->height()))); }); }
+  tree->resizeColumnToContents(0);
+  v->addWidget(info);
+  auto ext = [fmtBox] { return "." + fmtBox->currentData().toString(); };
+  auto setTicked = [&](size_t si) { return tops[si]->checkState(0) != Qt::Unchecked; };
+  auto packHas = [&](const Pack& p, const QString& set) { for (const PackCh& c : p.c) if (!c.src.isEmpty() && c.src != "1") { bool ok = false; const Channel ch = channelFromKey(c.src, &ok); if (ok && s->doc.holdsPaint(set, ch)) return true; } return false; };
+  count = [&] { int n = 0; for (QTreeWidgetItem* t : tops) for (int k = 0; k < t->childCount(); k++) { auto* c = t->child(k); if (!(c->flags() & Qt::ItemIsUserCheckable)) continue;
+        const Item& it = items[size_t(c->data(0, Qt::UserRole).toInt())]; QSignalBlocker b(tree); c->setText(1, fileStem(it.set) + it.suffix + ext()); if (c->checkState(0) == Qt::Checked) n++; }
+    int np = 0; for (size_t si = 0; si < sets.size(); si++) if (setTicked(si)) for (const Pack& p : packs) if (packHas(p, sets[si].key)) np++;
+    info->setText(QObject::tr("%1 files of single maps and %2 packed will be written").arg(n).arg(np)); };
+  QObject::connect(tree, &QTreeWidget::itemChanged, &dlg, [&count] { count(); }); QObject::connect(fmtBox, &QComboBox::currentIndexChanged, &dlg, [&count] { count(); });
+  rebuildPacks(); count();
+  auto* bb = new QDialogButtonBox(QDialogButtonBox::Cancel); auto* go = bb->addButton(QObject::tr("Export"), QDialogButtonBox::AcceptRole); go->setDefault(true); v->addWidget(bb);
+  QObject::connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject); QObject::connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+  if (!listed) { ui::toast(QObject::tr("No map has paint yet")); return; }
+  if (!autoDir.isEmpty()) {   // (checks: "fmt size preset,preset…" — the options set, the window saved, exported unasked)
+    const QStringList o = autoOpts.split(' ', Qt::SkipEmptyParts);
+    if (o.size() > 0) fmtBox->setCurrentIndex(std::max(0, fmtBox->findData(o[0])));
+    if (o.size() > 1) sizeBox->setCurrentIndex(std::max(0, sizeBox->findData(o[1].toInt())));
+    if (o.size() > 2) { packs.clear(); const auto prs = packPresets(); for (const QString& t : o[2].split(',', Qt::SkipEmptyParts)) { const int k = t.toInt(); if (k >= 0 && k < int(prs.size())) packs.push_back(prs[size_t(k)].second); } rebuildPacks(); count(); }
+    dirEd->setText(autoDir); dlg.show(); QApplication::processEvents(); QApplication::processEvents(); if (!shot.isEmpty()) dlg.grab().save(shot); dlg.hide(); }
+  else if (dlg.exec() != QDialog::Accepted) return;
+  const QString d = dirEd->text().trimmed(); if (d.isEmpty() || !QDir().mkpath(d)) { ui::toast(QObject::tr("Choose a folder to export into")); return; }
+  const QString fmt = fmtBox->currentData().toString(); const int target = sizeBox->currentData().toInt();
+  st.setValue("paint/exportDir", d); st.setValue("paint/exportFmt", fmt); st.setValue("paint/exportSize", target); st.setValue("paint/exportPacks", QJsonDocument(packsToJson(packs)).toJson(QJsonDocument::Compact));
+  // (a packed texture's alpha is a map of its own, not a cover: scaled apart from the colour — Qt scales a picture with an alpha through
+  //  its premultiplied colour, and where that map is near 0 the other three came out wrong)
+  auto sized = [target](const QImage& im, bool dataAlpha = false) { if (target <= 0 || im.isNull() || std::max(im.width(), im.height()) == target) return im;
+    const double k = double(target) / std::max(im.width(), im.height()); const int nw = std::max(1, int(std::lround(im.width() * k))), nh = std::max(1, int(std::lround(im.height() * k)));
+    if (!dataAlpha || !im.hasAlphaChannel()) return im.scaled(nw, nh, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    const QImage rgb = im.convertToFormat(QImage::Format_RGB32).scaled(nw, nh, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QImage a(im.size(), QImage::Format_Grayscale8); for (int y = 0; y < im.height(); y++) { const QRgb* q = reinterpret_cast<const QRgb*>(im.constScanLine(y)); uchar* o = a.scanLine(y); for (int x = 0; x < im.width(); x++) o[x] = uchar(qAlpha(q[x])); }
+    a = a.scaled(nw, nh, Qt::IgnoreAspectRatio, Qt::SmoothTransformation); QImage out(nw, nh, QImage::Format_ARGB32);
+    for (int y = 0; y < nh; y++) { const QRgb* c = reinterpret_cast<const QRgb*>(rgb.constScanLine(y)); const uchar* al = a.constScanLine(y); QRgb* o = reinterpret_cast<QRgb*>(out.scanLine(y)); for (int x = 0; x < nw; x++) o[x] = (c[x] & 0x00FFFFFFu) | (quint32(al[x]) << 24); }
+    return out; };
+  // (the jobs: the single maps ticked, then the packed textures of each set ticked)
+  std::vector<int> chosen; for (QTreeWidgetItem* t : tops) for (int k = 0; k < t->childCount(); k++) { auto* c = t->child(k); if ((c->flags() & Qt::ItemIsUserCheckable) && c->checkState(0) == Qt::Checked) chosen.push_back(c->data(0, Qt::UserRole).toInt()); }
+  std::vector<std::pair<size_t, size_t>> packJobs; for (size_t si = 0; si < sets.size(); si++) if (setTicked(si)) for (size_t pi = 0; pi < packs.size(); pi++) if (packHas(packs[pi], sets[si].key)) packJobs.push_back({si, pi});
+  const int total = int(chosen.size() + packJobs.size());
+  // (02.12, the author: "we have the Inspector's window with the loading and the Mara who reacts" — in place of Qt's plain progress box)
+  auto* pr = new MaraProgress(parent, QObject::tr("Exporting the texture maps…"), total);
+  int n = 0, i = 0; bool switched = false; QStringList failed;
+  auto toSet = [&](const QString& set, int w, int h) { if (set != s->doc.activeSet()) { s->doc.ensureLoaded(set); s->doc.setActiveSet(set, w, h); switched = true; } };
+  auto step = [&](const QString& file) { const bool go = pr->step(i++, QObject::tr("Writing %1").arg(file)); if (!autoDir.isEmpty() && !shot.isEmpty() && i == 3) pr->grab().save(QString(shot).replace(".png", "_work.png")); return go; };
+  for (int idx : chosen) { const Item& it = items[size_t(idx)]; const QString file = fileStem(it.set) + it.suffix + ext(); if (!step(file)) break;
+    toSet(it.set, it.w, it.h); QImage im;
+    if (it.ch == -1) im = s->normalResult();
+    else if (Channel(it.ch) == Channel::FaceSdf) { im = s->doc.sdfPicture(); if (!im.isNull()) im = im.convertToFormat(QImage::Format_Grayscale8); }
+    else im = s->doc.flatten(Channel(it.ch), Channel(it.ch) == Channel::Color);
+    if (!im.isNull() && saveMapAs(sized(im), d + "/" + file, fmt)) n++; else failed << file; }
+  if (!pr->stopped()) {
+    std::map<QString, QImage> got; QString gotSet; bool gotAny = false;   // (the maps read for the set packed now)
+    for (const auto& [si, pi] : packJobs) { const auto& x = sets[si]; const Pack& p = packs[pi]; const QString file = fileStem(x.key) + (p.name.isEmpty() ? QString("Packed") : p.name) + ext(); if (!step(file)) break;
+      toSet(x.key, x.w, x.h); if (!gotAny || gotSet != x.key) { got.clear(); gotSet = x.key; gotAny = true; }
+      const int W = s->doc.width(), H = s->doc.height(); const bool alpha = !p.c[3].src.isEmpty() && fmt != "jpg";
+      QImage out(W, H, alpha ? QImage::Format_ARGB32 : QImage::Format_RGB32); out.fill(qRgba(0, 0, 0, 255));
+      for (int k = 0; k < 4; k++) { const PackCh& c = p.c[k]; if (k == 3 && !alpha) continue;
+        const int shift = k == 0 ? 16 : k == 1 ? 8 : k == 2 ? 0 : 24; const quint32 mask = ~(quint32(255) << shift);
+        if (c.src.isEmpty() || c.src == "1") { const quint32 val = quint32(((c.src == "1") != c.inv) ? 255 : 0) << shift;
+          for (int y = 0; y < H; y++) { QRgb* o = reinterpret_cast<QRgb*>(out.scanLine(y)); for (int xx = 0; xx < W; xx++) o[xx] = (o[xx] & mask) | val; } continue; }
+        bool ok = false; const Channel ch = channelFromKey(c.src, &ok); if (!ok) continue;
+        const QString key = c.src + (c.sub == 4 ? "#a" : "");
+        if (!got.count(key)) { QImage m = c.sub == 4 ? s->doc.flatten(ch, true) : s->doc.flatten(ch, false);
+          if (m.isNull()) { m = QImage(W, H, QImage::Format_ARGB32); m.fill(mapInfo(ch).ground); }
+          if (m.size() != QSize(W, H)) m = m.scaled(W, H, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+          got[key] = m.format() == QImage::Format_Grayscale8 ? m : m.convertToFormat(QImage::Format_ARGB32); }
+        const QImage& m = got[key]; const bool g8 = m.format() == QImage::Format_Grayscale8;
+        for (int y = 0; y < H; y++) { QRgb* o = reinterpret_cast<QRgb*>(out.scanLine(y)); const uchar* gl = g8 ? m.constScanLine(y) : nullptr; const QRgb* cl = g8 ? nullptr : reinterpret_cast<const QRgb*>(m.constScanLine(y));
+          for (int xx = 0; xx < W; xx++) { int val = g8 ? gl[xx] : c.sub == 1 ? qRed(cl[xx]) : c.sub == 2 ? qGreen(cl[xx]) : c.sub == 3 ? qBlue(cl[xx]) : c.sub == 4 ? qAlpha(cl[xx]) : qGray(cl[xx]);
+            if (c.inv) val = 255 - val; o[xx] = (o[xx] & mask) | (quint32(val) << shift); } } }
+      if (saveMapAs(sized(out, true), d + "/" + file, fmt)) n++; else failed << file; } }
+
+  if (switched) s->doc.setActiveSet(cur, cw, chh);
+  const QString res = QObject::tr("%1 files written into %2").arg(n).arg(QDir::toNativeSeparators(d)) + (failed.isEmpty() ? QString() : QObject::tr(" · not written: %1").arg(failed.join(", ")));
+  ui::toast(res);
+  pr->finish(pr->stopped() ? QObject::tr("Export stopped") : failed.isEmpty() ? QObject::tr("The maps are exported") : QObject::tr("Some maps were not written"), res, failed.isEmpty() && n > 0, d);
+  if (!autoDir.isEmpty()) { if (!shot.isEmpty()) pr->grab().save(QString(shot).replace(".png", "_done.png")); pr->close(); }   // (checks: the window at its end, saved)
 }
 
 // ================= Brush =================
@@ -858,11 +1678,11 @@ QWidget* makePaintBrushPanel(PaintSession* s, QWidget** listOut) {
   // (folding blocks — each remembers whether it is open)
   auto section = [&](const char* key, const QString& title, bool openDef) {
     const QString k = QString("paint/sec/") + key; const bool open = QSettings().value(k, openDef).toBool();
-    auto* hb = new QToolButton; hb->setText(title); hb->setCheckable(true); hb->setChecked(open); hb->setArrowType(open ? Qt::DownArrow : Qt::RightArrow); hb->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    auto* hb = new QToolButton; hb->setText(QString::fromUtf8(open ? "▾ " : "▸ ") + title); hb->setCheckable(true); hb->setChecked(open); hb->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); hb->setProperty("hhSection", true);
     hb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); hb->setFocusPolicy(Qt::NoFocus);
-    hb->setStyleSheet("QToolButton{border:none;border-bottom:1px solid #3a3a3a;background:#2b2b2e;color:#d8d8dc;font-weight:bold;padding:4px 4px;text-align:left} QToolButton:hover{background:#333337} QToolButton:checked{background:#2b2b2e}");
+
     v->addWidget(hb); auto* body = new QWidget; auto* bv = new QVBoxLayout(body); bv->setContentsMargins(2, 4, 0, 8); bv->setSpacing(5); body->setVisible(open); v->addWidget(body);
-    QObject::connect(hb, &QToolButton::toggled, body, [hb, body, k](bool on) { body->setVisible(on); hb->setArrowType(on ? Qt::DownArrow : Qt::RightArrow); QSettings().setValue(k, on); });
+    QObject::connect(hb, &QToolButton::toggled, body, [hb, body, k, title](bool on) { body->setVisible(on); hb->setText(QString::fromUtf8(on ? "▾ " : "▸ ") + title); QSettings().setValue(k, on); });
     return bv; };
 
   // ---- the brush
@@ -873,9 +1693,13 @@ QWidget* makePaintBrushPanel(PaintSession* s, QWidget** listOut) {
   QObject::connect(mode, &QComboBox::currentIndexChanged, w, [s, mode](int) { s->brush.mode = BrushMode(mode->currentData().toInt()); });
   // (Through — the same switch as the top bar's icon and Y: asked for among the brush's own settings, 2026-11-22 recording)
   { auto* thr = new QCheckBox(QObject::tr("Through (Y)")); thr->setIcon(ui::icon("pt_through")); thr->setIconSize(QSize(18, 18)); thr->setFocusPolicy(Qt::NoFocus);
-    thr->setToolTip(QObject::tr("Off — the brush paints only what the camera sees. On — the walls behind too, as far back as the brush's radius (both sides of a thin lock). Y taps it, held — only while the key is down; the top bar's icon is the same switch"));
+    thr->setToolTip(QObject::tr("Off — the brush paints only what the camera sees. On — the lock under the brush right through: its far wall too, whatever its thickness, and nothing behind it. Y taps it, held — only while the key is down; the top bar's icon is the same switch"));
     QObject::connect(thr, &QCheckBox::toggled, w, [s](bool on) { if (s->drawThrough != on) s->setThrough(on); });
     auto sync = [s, thr] { QSignalBlocker b(thr); thr->setChecked(s->drawThrough); }; QObject::connect(s, &PaintSession::throughChanged, thr, sync); sync(); vb->addWidget(thr); }
+  // (01.12, the author: "add a toggle" — the stroke kept to the surface joined to where it began, or free over everything under the brush; named "Connected only" — not every such part is a lock, and "lock" is the Manager's padlock too)
+  { auto* one = new QCheckBox(QObject::tr("Connected only")); one->setFocusPolicy(Qt::NoFocus); one->setChecked(s->oneLock);
+    one->setToolTip(QObject::tr("On — a stroke on the model paints only the surface joined to where it began: a lock, a strap, a fold — whatever crosses it or lies beside it under the brush stays clean, even in the same object. Off — everything the brush covers. With Through the stroke keeps to its own part either way. Polygons selected: the selection decides"));
+    QObject::connect(one, &QCheckBox::toggled, w, [s](bool on) { s->oneLock = on; s->saveDrawPrefs(); }); vb->addWidget(one); }
   auto* size = slider(vb, QObject::tr("Size"), 1, 512, 1, s->brush.size, [](double x) { return QString::number(int(x)) + " px"; }, QObject::tr("[ ] · RMB drag (any direction left or right — nothing else changes)"));
   auto* opac = slider(vb, QObject::tr("Opacity"), 0, 1, 0.01, s->brush.opacity, pct, QObject::tr("The most a stroke can lay down · the digit keys 1…0 over the texture"));
   auto* flow = slider(vb, QObject::tr("Flow"), 0.01, 1, 0.01, s->brush.flow, pct, QObject::tr("What one dab adds: low flow builds up"));
@@ -978,7 +1802,7 @@ QWidget* makePaintBrushPanel(PaintSession* s, QWidget** listOut) {
                    s->pickFrom == "normal" ? 1 : s->pickFrom == "layer" ? 2 : s->pickFrom == "screen" ? 3 : 0);
   pf->setToolTip(QObject::tr("All layers — the colour as the texture holds it, without the lighting. All but the blend layers — the same without the layers in a blend other than Normal and the adjustments. The active layer alone — what that layer itself holds. The screen — the colour as it is seen"));
   QObject::connect(pf, &QComboBox::currentIndexChanged, w, [s](int i) { s->pickFrom = i == 1 ? "normal" : i == 2 ? "layer" : i == 3 ? "screen" : "all"; QSettings().setValue("paint/pickFrom", s->pickFrom); });
-  addHelp(w, QObject::tr("Flow direction writes the stroke's own direction (UV space, v up) into a Flow layer: the toon shader's anisotropic highlight runs across it."));
+  addHelp(w, QObject::tr("Flow direction writes the stroke's own direction (UV space) into a Flow layer: the toon shader's anisotropic highlight runs across it. A stroke back over painted flow keeps its line — the direction turns to agree with what is there. The shader reads the flow smoothed within each UV island, so the dabs' steps and the triangles do not show; for satin take the material preset Toon satin."));
   addHelp(w, QObject::tr("Alpha: a click on a tile — that alpha stands in for the brush's own (the first tile brings it back); + adds your own pictures, RMB on one of them deletes it. The circle under the tiles turns the alpha: drag round it, the wheel, a double click — upright."));
   addHelp(w, QObject::tr("Pen: each setting can follow the pen's pressure or its tilt; its check box switches that off without touching the strength; ⌒ — its curve."));
   v->addStretch(1);
@@ -986,7 +1810,11 @@ QWidget* makePaintBrushPanel(PaintSession* s, QWidget** listOut) {
   auto sync = [=] {
     const QSignalBlocker b0(smooth), b1(mode), b2(size), b3(spacing), b4(hard), b5(opac), b6(flow), b7(str), b9(sj), b10(aj), b11(sc), b13(tsoft), b14(tflat), b15(tcore), b16(orient),
       b17(pS.on), b18(pS.src), b19(pS.str), b20(pO.on), b21(pO.src), b22(pO.str), b23(pF.on), b24(pF.src), b25(pF.str), b26(sblur), b27(hj), b28(stj), b29(bj), b30(perStroke), b31(wet), b32(load), b33(salong);
-    smooth->setValue(s->brush.smoothing); mode->setCurrentIndex(mode->findData(int(s->brush.mode))); size->setValue(s->brush.size); spacing->setValue(s->brush.spacing); hard->setValue(s->brush.hardness); opac->setValue(s->brush.opacity); flow->setValue(s->brush.flow);
+    smooth->setValue(s->brush.smoothing); mode->setCurrentIndex(mode->findData(int(s->brush.mode)));
+    // (30.11, the author: "the tools fit the mode — not to confuse the user": a map painted alone writes its own thing whatever the brush
+    //  was set to — the flow its direction, the SDF / the ID / the bake mask their paint; shown so and locked)
+    { const Channel so = s->soloMap(); mode->setEnabled(so == Channel::Count);
+      if (so != Channel::Count) mode->setCurrentIndex(mode->findData(int(s->tool == "eraser" ? BrushMode::Erase : so == Channel::Flow ? BrushMode::Flow : BrushMode::Paint))); } size->setValue(s->brush.size); spacing->setValue(s->brush.spacing); hard->setValue(s->brush.hardness); opac->setValue(s->brush.opacity); flow->setValue(s->brush.flow);
     str->setValue(s->brush.strength); sj->setValue(s->brush.sizeJitter); aj->setValue(s->brush.angleJitter); sc->setValue(s->brush.scatter);
     tsoft->setValue(s->brush.tipSoft); tflat->setValue(s->brush.tipFlat); tcore->setValue(s->brush.tipCore); orient->setCurrentIndex(s->brush.orient);
     const TipKind k = s->brush.tipKind; tsoft->setVisible(k == TipKind::Cylinder || k == TipKind::Square); tflat->setVisible(k == TipKind::Cylinder); tcore->setVisible(k == TipKind::Cylinder);
@@ -1036,7 +1864,7 @@ QWidget* makePaintBakePanel(PaintSession* s, Viewport* vp, Scene* sc) {
   QObject::connect(back, &SliderRow::changed, w, [s](double x) { s->bakeS.back = float(x); });
   auto* rays = slider(v, QObject::tr("AO rays"), 4, 64, 4, s->bakeS.aoRays, [](double x) { return QString::number(int(x)); }); QObject::connect(rays, &SliderRow::changed, w, [s](double x) { s->bakeS.aoRays = int(x); });
   auto* aod = slider(v, QObject::tr("AO distance"), 0.005, 0.5, 0.005, s->bakeS.aoDist, [](double x) { return QString::number(x * 100, 'f', 1) + "%"; }); QObject::connect(aod, &SliderRow::changed, w, [s](double x) { s->bakeS.aoDist = float(x); });
-  struct M { const char* n; bool BakeSettings::*m; }; for (M m : {M{"Normal (tangent space)", &BakeSettings::normal}, M{"Ambient occlusion", &BakeSettings::ao}, M{"Height", &BakeSettings::height}, M{"Position", &BakeSettings::position}, M{"Curvature", &BakeSettings::curvature}, M{"ID colours (polypaint)", &BakeSettings::colour}, M{"Flip green (DirectX)", &BakeSettings::flipGreen}}) {
+  struct M { const char* n; bool BakeSettings::*m; }; for (M m : {M{QT_TRANSLATE_NOOP("QObject", "Normal (tangent space)"), &BakeSettings::normal}, M{QT_TRANSLATE_NOOP("QObject", "Ambient occlusion"), &BakeSettings::ao}, M{QT_TRANSLATE_NOOP("QObject", "Height"), &BakeSettings::height}, M{QT_TRANSLATE_NOOP("QObject", "Position"), &BakeSettings::position}, M{QT_TRANSLATE_NOOP("QObject", "Curvature"), &BakeSettings::curvature}, M{QT_TRANSLATE_NOOP("QObject", "ID colours (polypaint)"), &BakeSettings::colour}, M{QT_TRANSLATE_NOOP("QObject", "Flip green (DirectX)"), &BakeSettings::flipGreen}}) {
     auto* c = check(v, QObject::tr(m.n), s->bakeS.*m.m); auto mm = m.m; QObject::connect(c, &QCheckBox::toggled, w, [s, mm](bool on) { s->bakeS.*mm = on; }); }
   auto* go = button(QObject::tr("Bake"), QObject::tr("Cast the rays: the maps come to the canvas's picker and can be saved or put into layers")); go->setProperty("primary", true); v->addWidget(go);
   auto* bar = new QProgressBar; bar->setRange(0, 100); bar->setTextVisible(false); bar->setFixedHeight(6); bar->hide(); v->addWidget(bar);

@@ -6,6 +6,8 @@
 #pragma once
 #include "scene/Scene.h"
 #include <QByteArray>
+#include <QJsonObject>
+#include <array>
 #include <QString>
 #include <functional>
 #include <map>
@@ -20,6 +22,21 @@ Affine xformMatrix(const QJsonObject& p, const Vec3& center);        // T(c + t)
 Affine meshMatrix(const Scene& sc, const Item& m);                   // its (switched on) Transform's, else identity
 Affine vsymFrame(const Scene& sc, const Item& group);                // a symmetry group's frame: its object's gizmo (under one), else its own point / axes
 std::vector<Affine> vsymWorld(const Scene& sc, const Item& group);   // its copies' transforms, world (about that frame)
+// ---- the Array (a group's raw "array"): copy k's transform about the group's frame (k = 0 — the modelled one); the first
+// copy's number; the settings with the step in cm (Step × the segment's height when relative); that height; the mesh the
+// caps go into (its first mesh); the caps (other meshes) with their world placement — before the first copy, after the last
+Affine tileCopy(const QJsonObject& spec, int k);
+int tileFirst(const QJsonObject& spec);
+std::array<double, 3> tileRot(const QJsonObject& spec);
+QJsonObject arraySpec(const Scene& sc, const Item& group);
+double arrayUnitHeight(const Scene& sc, const Item& group);
+int arrayHost(const Scene& sc, const Item& group);
+std::vector<std::pair<int, Affine>> arrayCaps(const Scene& sc, const Item& group);
+// nested modifier groups: the ones above an item, the nearest first, up to (not with) `stop`; their copies mixed (world;
+// the modelled one left out); all the copies a mesh is shown with
+std::vector<const Item*> modChain(const Scene& sc, const Item& item, int stop = -1);
+std::vector<Affine> chainWorld(const Scene& sc, const std::vector<const Item*>& chain);
+std::vector<Affine> meshCopies(const Scene& sc, const Item& mesh);
 // Mirror by sides ("axes": "x+", "y-"… — the kept side of each; "weld", "weldDist"): the axes with their sides; a point
 // (in the group's frame) on a kept side; one at the seam (within the distance) put onto it
 std::vector<std::pair<int, int>> vsymSides(const QJsonObject& vs);

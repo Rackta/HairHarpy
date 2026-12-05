@@ -173,7 +173,8 @@ public:
     QJsonObject st = sc.fileRaw.value("settings").toObject();
     devDefault = st.value("dev").toDouble(0.3);
     shellModsOff = sc.fileRaw.value("shellModsOff").toBool();
-    for (const Item* c : curves) for (int a : c->anchors) if (!c->junc && !c->hasPath() && c->ring < 0) at[a].push_back(c);
+    svc_ = edit::cocoonServiceCurves(sc);                              // (connectors, a braid's core, crown curves: no lock's — never in its strands)
+    for (const Item* c : curves) for (int a : c->anchors) if (!c->junc && !c->hasPath() && c->ring < 0 && !svc_.count(c->id)) at[a].push_back(c);
     for (auto& [id, it] : sc.items) if (it.type == ItemType::Cocoon) kOrder.push_back(&it);
     std::sort(kOrder.begin(), kOrder.end(), [](auto* a, auto* b) { return a->order < b->order; });
     for (const Item* k : kOrder) {
@@ -270,6 +271,9 @@ private:
     CocoonGeo g;
     std::vector<CocoonRing> rings;
     std::vector<double> foldS;           // (k._foldS: the loops Convert forces in where the lock folds)
+    // (03.12: lockWallsOwn kept until the scene changes or the strands are found anew — every cocoon's lockWalls read all the others'
+    // own walls, each a pass over every wall and curve: a project of 110 cocoons took 8.7 s to build, Convert 84 s)
+    std::vector<const Item*> ownWalls; int ownRev = std::numeric_limits<int>::min();
   };
 
 public:
@@ -288,7 +292,7 @@ public:
       for (auto& e : k.ends) if (e.size() < 2 || e[1] != t) all = false;
       if (all) for (const Item* c : curves) if (std::find(c->anchors.begin(), c->anchors.end(), t) != c->anchors.end()) { out.tipP.push_back(apos(t)); break; }
       // (a cut lock: every strand ending at one cap — the tip closed by one polygon)
-      if (!all) { const auto caps = edit::capTips(sc); auto f0 = caps.find(t); bool cap = f0 != caps.end();
+      if (!all) { const auto& caps = capTipsNow(); auto f0 = caps.find(t); bool cap = f0 != caps.end();
         for (auto& e : k.ends) { if (!cap) break; auto f = e.size() >= 2 ? caps.find(e[1]) : caps.end(); if (f == caps.end() || f->second != f0->second) cap = false; }
         out.capped = cap; }
     }
@@ -351,6 +355,12 @@ private:
   const std::map<int, WallMesh>& wallOf;
   std::map<int, K> ks;
   std::unordered_map<int, std::vector<const Item*>> at;          // anchor → the hair curves holding it
+  mutable std::set<int> svc_;                                     // (edit::cocoonServiceCurves)
+  mutable std::unordered_map<int, std::vector<const Item*>> netEnds_; mutable int netEndsRev_ = std::numeric_limits<int>::min();   // (curvePaths)
+  // (the caps' and braid connectors' tips: once until the scene changes — each was a pass over every item and anchor per lock)
+  mutable std::map<int, int> tipGroups_, capTips_; mutable int tipGroupsRev_ = std::numeric_limits<int>::min(), capTipsRev_ = std::numeric_limits<int>::min();
+  const std::map<int, int>& tipGroupsNow() const { if (tipGroupsRev_ != sc.revision) { tipGroups_ = edit::tipGroups(sc); tipGroupsRev_ = sc.revision; } return tipGroups_; }
+  const std::map<int, int>& capTipsNow() const { if (capTipsRev_ != sc.revision) { capTips_ = edit::capTips(sc); capTipsRev_ = sc.revision; } return capTips_; }
   double headH = 1, levelH = 1, devDefault = 0.3;
   bool shellModsOff = false;
 
@@ -424,10 +434,20 @@ private:
     return d.lengthSq() > 1e-14 ? d.normalized() : d;
   }
   static int other(const Item& c, int a) { return c.anchors.front() == a ? c.anchors.back() : c.anchors.front(); }
-  std::vector<Path> curvePaths(const std::vector<const Item*>& sel) const {   // (all: hidden curves too)
-    std::vector<const Item*> net; for (const Item* c : curves) if (segNet(*c) && c->anchors.size() >= 2) net.push_back(c);
-    std::unordered_map<int, std::vector<const Item*>> ends;
-    for (const Item* c : net) for (int a : {c->anchors.front(), c->anchors.back()}) { auto& l = ends[a]; if (std::find(l.begin(), l.end(), c) == l.end()) l.push_back(c); }
+  // (the network's ends: built once until the scene changes — before, once per call, a pass over every curve for each strand;
+  // the service curves left out — edit::cocoonServiceCurves)
+  void netNow() const {
+    if (netEndsRev_ == sc.revision) return;
+    netEnds_.clear(); svc_ = edit::cocoonServiceCurves(sc);
+    for (const Item* c : curves) if (segNet(*c) && c->anchors.size() >= 2 && !svc_.count(c->id))
+      for (int a : {c->anchors.front(), c->anchors.back()}) { auto& l = netEnds_[a]; if (std::find(l.begin(), l.end(), c) == l.end()) l.push_back(c); }
+    netEndsRev_ = sc.revision;
+  }
+  std::vector<Path> curvePaths(const std::vector<const Item*>& sel, const std::set<const Item*>* only = nullptr) const {   // (all: hidden curves too; only: through these curves alone)
+    netNow();
+    std::unordered_map<int, std::vector<const Item*>> ownEnds;
+    if (only) for (auto& [a, l] : netEnds_) for (const Item* c : l) if (only->count(c)) ownEnds[a].push_back(c);
+    const auto& ends = only ? ownEnds : netEnds_;
     using Walk = std::vector<std::pair<const Item*, int>>;
     std::function<std::vector<Walk>(const Item*, int, std::set<const Item*>&, int)> walk = [&](const Item* c, int a, std::set<const Item*>& used, int depth) {
       Vec3 din = -leaveDir(*c, a);
@@ -485,7 +505,9 @@ private:
   }
   // lockEnds: the strands of the lock [root, tip, …between]; a lock splitting into branches — the main branch's (all: every strand)
   struct Ends { std::vector<std::vector<int>> main, all; };
-  Ends lockEnds(const std::vector<const Item*>& cs) const {
+  Ends lockEnds(const std::vector<const Item*>& cs0) const {
+    netNow();                                                       // (svc_ as the scene is now)
+    std::vector<const Item*> cs; for (const Item* c : cs0) if (!svc_.count(c->id)) cs.push_back(c);   // (a lock saved with service curves in it)
     std::set<const Item*> set(cs.begin(), cs.end());
     std::vector<const Item*> net; for (const Item* c : cs) if (segNet(*c)) net.push_back(c);
     std::vector<std::vector<int>> out; std::set<std::string> seen;
@@ -496,12 +518,15 @@ private:
     if (!net.empty()) {
       auto all = pathsFor(net); std::vector<Path> P;
       for (auto& p : all) { bool ok = true; for (auto& s : p) if (!set.count(s.c)) ok = false; if (ok) P.push_back(p); }
+      // (a lock curve with no whole path of the lock's own: its strands over the lock's curves alone — as edit::lockEnds, GitHub #4)
+      std::set<const Item*> on; for (auto& p : P) for (auto& s : p) on.insert(s.c);
+      for (const Item* c : net) if (!on.count(c)) for (auto& p : curvePaths({c}, &set)) P.push_back(p);
       if (P.empty()) P = all;
       for (auto& p : P) push(pathAnchorIds(p));
     }
     for (const Item* c : cs) if (!segNet(*c)) { auto ids = c->anchors; if (!(apos(ids.front()).y >= apos(ids.back()).y)) std::reverse(ids.begin(), ids.end()); push(ids); }
     // (the ends of a cap: one tip — a cut lock's strands end apart, at its cap)
-    const auto caps = edit::capTips(sc); auto tipOf = [&](int t) { auto f = caps.find(t); return f == caps.end() ? t : f->second; };
+    const auto& caps = tipGroupsNow(); auto tipOf = [&](int t) { auto f = caps.find(t); return f == caps.end() ? t : f->second; };
     std::vector<int> tipOrder; std::map<int, std::vector<std::vector<int>>> byTip;
     for (auto& e : out) { const int t = tipOf(e[1]); if (!byTip.count(t)) tipOrder.push_back(t); byTip[t].push_back(e); }
     if (byTip.size() > 1) {
@@ -733,7 +758,7 @@ private:
 
   bool liveCocoonShape(K& k) {
     Polys P = livePolys(k.ends, k.lock, k.hasLock);
-    k.cids = P.cids; k.cidsSet = true;
+    k.cids = P.cids; k.cidsSet = true; k.ownRev = std::numeric_limits<int>::min();
     if (P.polys.size() < 2) return false;
     auto U = cocoonShape(P.polys); if (!U) return false;
     k.shape = *U; k.geoOk = false; k.ringsOk = false;
@@ -748,6 +773,13 @@ private:
 
   // ---------- the lock's walls ----------
   std::vector<const Item*> lockWallsOwn(K& k) {
+    const bool keep = k.it && (!k.live || k.cidsSet);              // (strands not found yet: read from the curves as they are — not kept)
+    if (keep && k.ownRev == sc.revision) return k.ownWalls;
+    auto r = lockWallsOwnBuild(k);
+    if (keep) { k.ownWalls = r; k.ownRev = sc.revision; }
+    return r;
+  }
+  std::vector<const Item*> lockWallsOwnBuild(K& k) {
     std::vector<int> Cv; std::set<int> C;
     auto addC = [&](int id) { if (sc.item(id) && C.insert(id).second) Cv.push_back(id); };
     bool haveC = false;

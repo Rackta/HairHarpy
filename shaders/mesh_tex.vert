@@ -4,6 +4,7 @@
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
+layout(location = 3) in vec4 inTan;   // (the U direction, its V side in w; 0 — none)
 
 layout(push_constant) uniform PC {
   mat4 viewProj;
@@ -16,10 +17,12 @@ layout(push_constant) uniform PC {
 layout(location = 0) out vec3 vNormal;
 layout(location = 1) out vec2 vUV;
 layout(location = 2) out vec3 vPos;
+layout(location = 3) out vec4 vTan;
 
 void main() {
   vNormal = inNormal;
   vUV = inUV;
+  vTan = inTan;
   vPos = inPos;
   vec3 p = inPos;
   bool ortho = mod(floor(pc.params.w / 16.0), 2.0) > 0.5;

@@ -1,5 +1,6 @@
 #include "io/Export.h"
 #include "scene/Topo.h"
+#include "paint/HairFlow.h"
 #include "view/SceneGeometry.h"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -36,6 +37,55 @@ QString exportLabel(const QString& fmt) {
   return fmt == "obj" ? QStringLiteral("OBJ — quads") : fmt == "gltf" ? QStringLiteral("glTF — triangles") : fmt == "ply" ? QStringLiteral("PLY — quads") : fmt == "fbx" ? QStringLiteral("FBX — quads, normals, smoothing, creases") : QStringLiteral("STL — triangles");
 }
 
+std::vector<int> pvPolyToBaseOf(const Item& it);   // (ViewportPaint.cpp: the shown polygons → the mesh's own)
+// the hair flows of an object, solved, per corner of the mesh as shown (its polygons mapped to the mesh's own where modifiers stand
+// between; a polygon whose corners differ in number from its own — subdivided — has none)
+void exportFlowOf(const Item& it, ExportMesh& em) {
+  if (!it.poly || !it.raw.contains("flow")) return; const flow::FlowSet fs = flow::readFlows(it); if (fs.flows.empty()) return;
+  const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); const PolyMesh& S = *it.poly;
+  const flow::Field F = flow::solve(*B, fs, 0);
+  const std::vector<int> map = it.base ? pvPolyToBaseOf(it) : std::vector<int>();
+  em.flow.assign(S.faceVerts.size(), {-1.f, -1.f}); bool any = false;
+  for (int f = 0; f < S.faceCount(); f++) {
+    const int b = map.empty() ? f : (size_t(f) < map.size() ? map[size_t(f)] : -1);   // (no map: the polygons are the mesh's own, one to one) if (b < 0 || b >= B->faceCount()) continue;
+    const int fl = size_t(b) < F.faceFlow.size() ? F.faceFlow[size_t(b)] : -1; if (fl < 0) continue;
+    const int s0 = S.faceStart[size_t(f)], n = S.faceStart[size_t(f) + 1] - s0, b0 = B->faceStart[size_t(b)];
+    if (n != B->faceStart[size_t(b) + 1] - b0) continue;
+    const float ph = float(fs.flows[size_t(fl)].phase);
+    for (int k = 0; k < n; k++) { const size_t kb = size_t(b0 + k); em.flow[size_t(s0 + k)] = {F.uv[kb][0], F.along[kb] - ph}; any = true; }
+  }
+  if (!any) em.flow.clear();
+}
+namespace {
+int liveSetOf(const PolyMesh& m, int f) {
+  if (m.uvSetNames.empty() || m.faceSets.size() != size_t(m.faceCount()) || f < 0 || f >= m.faceCount()) return -1;
+  int s = size_t(f) < m.faceLive.size() ? m.faceLive[size_t(f)] : -1;
+  if (s < 0 || size_t(s) >= m.uvSetNames.size() || !(m.faceSets[size_t(f)] >> s & 1u)) { s = -1; for (size_t k = 0; k < m.uvSetNames.size(); k++) if (m.faceSets[size_t(f)] >> k & 1u) { s = int(k); break; } }
+  return s;
+}
+QString libKeyOfFace(const Scene& sc, const Item& it, int f) {
+  const PolyMesh* B = it.base ? it.base.get() : it.poly.get(); if (!B || !it.poly) return {};
+  const int k = size_t(f) < it.poly->faceMat.size() ? it.poly->faceMat[size_t(f)] : -1; if (k < 0 || size_t(k) >= B->matNames.size()) return {};
+  const QString key = it.raw.value("libSlots").toObject().value(B->matNames[size_t(k)]).toString();
+  return !key.isEmpty() && sc.toonView.lib.hasKey(key) ? key : QString();
+}
+}  // namespace
+
+std::map<QString, QString> exportSetOwners(const Scene& sc) {
+  std::map<QString, std::map<QString, int>> cnt;
+  for (const auto& [id, it] : sc.items) { if (!it.poly || it.headTag || (it.type != ItemType::IMesh && it.type != ItemType::Mesh)) continue; const PolyMesh& P = *it.poly;
+    for (int f = 0; f < P.faceCount(); f++) { const int s = liveSetOf(P, f); if (s < 0) continue; const QString key = libKeyOfFace(sc, it, f); if (!key.isEmpty()) cnt[P.uvSetNames[size_t(s)]][key]++; } }
+  std::map<QString, QString> own; for (const auto& [set, m] : cnt) { int best = -1; for (const auto& [k, n] : m) if (n > best) { best = n; own[set] = k; } }
+  return own;
+}
+QString exportSlotOf(const Scene& sc, const Item& it, int f, const std::map<QString, QString>& owners) {
+  if (!it.poly) return {}; const PolyMesh& P = *it.poly; const int s = liveSetOf(P, f); if (s < 0) return {};
+  const QString set = P.uvSetNames[size_t(s)]; const QString key = libKeyOfFace(sc, it, f); const auto o = owners.find(set);
+  if (key.isEmpty() || o == owners.end() || o->second == key) return set;
+  QString in = sc.toonView.lib.nameOfKey(key); if (in.startsWith("MI_")) in = in.mid(3); in.replace(QRegularExpression("[^A-Za-z0-9_-]"), "_");
+  return set + "_" + (in.isEmpty() ? QString("2") : in);
+}
+
 std::vector<ExportMesh> exportMeshes(const Scene& sc, const std::vector<int>& sel, const QString& what) {
   std::vector<const Item*> out; std::set<int> seen;
   const bool topo = sc.room == "topo";
@@ -49,7 +99,20 @@ std::vector<ExportMesh> exportMeshes(const Scene& sc, const std::vector<int>& se
     std::function<void(int)> add = [&](int id) { const Item* it = sc.item(id); if (!it) return; take(it); if (it->type == ItemType::Group) for (int c : it->children) add(c); };
     for (int id : sel) add(id);
   }
-  std::vector<ExportMesh> r; for (auto* it : out) r.push_back({it->name, it->poly.get()});
+  std::vector<ExportMesh> r; for (auto* it : out) { r.push_back({it->name, it->poly.get()}); exportFlowOf(*it, r.back()); }
+  // (the slots parted where a UV set's polygons wear another instance: a copy whose such polygons are in a set of their own name —
+  //  the same UVs — so every writer that names its materials by the UV sets names them so)
+  const auto owners = exportSetOwners(sc);
+  for (size_t i = 0; i < r.size(); i++) { const Item& it = *out[i]; const PolyMesh& P = *it.poly; if (P.uvSetNames.empty()) continue;
+    std::shared_ptr<PolyMesh> cp;
+    for (int f = 0; f < P.faceCount(); f++) { const int s = liveSetOf(P, f); if (s < 0) continue; const QString sn = exportSlotOf(sc, it, f, owners);
+      if (sn.isEmpty() || sn == P.uvSetNames[size_t(s)]) continue;
+      if (!cp) cp = std::make_shared<PolyMesh>(P);
+      int k = -1; for (size_t q = 0; q < cp->uvSetNames.size(); q++) if (cp->uvSetNames[q] == sn) k = int(q);
+      if (k < 0) { if (cp->uvSetNames.size() >= 32) continue; k = int(cp->uvSetNames.size()); cp->uvSetNames.push_back(sn);
+        cp->setUV.push_back(size_t(s) < cp->setUV.size() ? cp->setUV[size_t(s)] : cp->cornerUV); }
+      cp->faceSets[size_t(f)] = 1u << k; if (cp->faceLive.size() == size_t(P.faceCount())) cp->faceLive[size_t(f)] = int8_t(k); }
+    if (cp) { r[i].keep = cp; r[i].mesh = cp.get(); } }
   return r;
 }
 

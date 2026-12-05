@@ -2,6 +2,7 @@
 // selected objects: a group's curves and converted meshes, a wall's two curves, …), its axes (World / Local — the
 // object's own rotation, it.q, as in Cinema 4D), the drag applied to them, the commit.
 #include "scene/Edit.h"
+#include "core/Plural.h"
 #include "scene/MeshMods.h"
 #include "scene/TopoEdit.h"
 #include "ui/Pie.h"
@@ -18,6 +19,7 @@ Quat quatOf(const QJsonValue& v) { QJsonArray a = v.toArray(); return a.size() =
 std::shared_ptr<PolyMesh> baseSp(const Item& m) { return m.base ? m.base : m.poly; }
 }  // namespace
 
+std::vector<int> Viewport::gizmoObjectsForCheck() const { const auto t = gizmoTargets(); return t ? t->imeshes : std::vector<int>{}; }
 std::optional<Viewport::GzTargets> Viewport::gizmoTargets() const {
   // a reference plane active in the 🖼 menu: the gizmo at its pivot (only in its home window)
   if (int id = activeRefPlane(); id >= 0) {
@@ -27,7 +29,10 @@ std::optional<Viewport::GzTargets> Viewport::gizmoTargets() const {
     GzTargets t; t.pivot = refs::pivotWorld(rp); t.refPlane = id; return t;
   }
   // the Topology room, a component mode: the selected elements of the active mesh (their centre)
-  if (room() == "topo" && topoMode != "object") {
+  // (a group alone picked — a modifier group too: Array, Symmetry, Subdivision — in any mode: moved / turned as a group,
+  // about its own point, what is in it going along; the author, 29.11: "modifiers must behave as groups, with a pivot")
+  const bool groupAlone = sel_.items.size() == 1 && scene_->item(sel_.items[0]) && scene_->item(sel_.items[0])->type == ItemType::Group;
+  if (room() == "topo" && topoMode != "object" && !groupAlone) {
     int m = topoMesh(); if (m < 0) return std::nullopt;
     auto vs = tSelVerts(m);
     const auto& W = scene_->item(m)->poly->pos; Vec3 c; for (int v : vs) c += W[size_t(v)];
@@ -47,7 +52,14 @@ std::optional<Viewport::GzTargets> Viewport::gizmoTargets() const {
   std::function<void(int)> add = [&](int id) {
     const Item* it = scene_->item(id); if (!it) return;
     switch (it->type) {
-      case ItemType::Group: groups.insert(id); for (int c : it->children) add(c); break;
+      case ItemType::Group: groups.insert(id);
+        for (int c : it->children) { const Item* ci = scene_->item(c);
+          // (30.11 rec: a Transform modifier left in the group when its object was put into another one does not take that object along —
+          //  "why does it go with the staff's group when it is not in it")
+          if (ci && ci->type == ItemType::XMod) { const int tgt = ci->raw.contains("tube") && !ci->raw.value("tube").isNull() ? ci->raw.value("tube").toInt() : ci->raw.value("mesh").toInt(-1);
+            if (tgt >= 0 && scene_->item(tgt) && !scene_->isDescendant(tgt, id)) continue; }
+          add(c); }
+        break;
       case ItemType::Curve: addC(id); break;
       case ItemType::Surface: addC(it->a); addC(it->b); break;
       case ItemType::Tube: addC(it->raw.value("src").toInt(-1)); break;
@@ -403,6 +415,23 @@ void Viewport::gizmoMove(const QPointF& m, Qt::KeyboardModifiers mods) {
     overlayRev_++;
   } else if (tgz_.on && esnapHit_) { esnapHit_.reset(); overlayRev_++; }
   if (tgz_.on) { topoGizmoApply(M); gd_.moved = true; requestUpdate(); return; }
+  // (the Topology room's objects moved whole, Snap on / V / X held: the gizmo's pivot goes onto the vertex / edge / polygon /
+  // grid node of another mesh under the pointer — kept on the handle's axis or plane; the meshes go by as much. 24.11: the
+  // author could not put a copy's pivot onto the other copy's vertex — the snap worked for picked vertices only)
+  if (room() == "topo" && gz_.mode == Gizmo::Mode::Move && esnapOn() && gz_.active.valid() && (!gd_.imeshes.empty() || !gd_.meshes.empty())) {
+    const Vec3 p0 = gz_.pivot - M.t;
+    esnapSkip_.clear(); for (int id : gd_.imeshes) esnapSkip_.insert(id); for (int id : gd_.meshes) esnapSkip_.insert(id);
+    const auto hit = elemSnap(m, -1, {}, p0); esnapSkip_.clear();
+    if (hit) {
+      Vec3 d = *hit - p0; QString ax = gz_.active.axis; if (ax.startsWith('D')) ax = ax.mid(1);
+      const bool has[3] = {ax.contains('X'), ax.contains('Y'), ax.contains('Z')}; const int n = int(has[0]) + int(has[1]) + int(has[2]);
+      if (n == 1 || n == 2) { const Vec3 e[3] = {gz_.quat.rotate({1, 0, 0}), gz_.quat.rotate({0, 1, 0}), gz_.quat.rotate({0, 0, 1})};
+        if (n == 1) { for (int k = 0; k < 3; k++) if (has[k]) { d = e[k] * d.dot(e[k]); break; } }
+        else for (int k = 0; k < 3; k++) if (!has[k]) d = d - e[k] * d.dot(e[k]); }
+      M = Affine(); M.t = d; gz_.pivot = p0 + d; esnapHit_ = p0 + d;
+    } else esnapHit_.reset();
+    overlayRev_++;
+  } else if (room() == "topo" && esnapHit_ && !gdCustom_) { esnapHit_.reset(); overlayRev_++; }
   for (size_t i = 0; i < gd_.list.size(); i++) scene_->anchor(gd_.list[i])->pos = M.apply(gd_.starts[i]);
   if (!hsym_.start.empty()) hairSymApply(hsym_);
   // frozen handles turn / stretch with the anchors
@@ -498,7 +527,7 @@ bool Viewport::tExtrudeSel(int m) {
     std::map<int, int> nv; for (int f : S) for (int& v : E.f[size_t(f)].v) { auto q = nv.find(v); if (q == nv.end()) q = nv.emplace(v, E.addVert(E.pos[size_t(v)])).first; v = q->second; }
     for (auto [a, b] : rim) { const int g = E.f[size_t(*S.begin())].g, mt = E.f[size_t(*S.begin())].mat; E.addFace({nv[b], nv[a], a, b}, g, mt); }
     ttDone(m, E, B, {}, 'f', {S.begin(), S.end()}, {}, false);
-    ui::hud(gz_.mode == Gizmo::Mode::Scale ? tr("Inset: %1 polygon%2 — scale it").arg(S.size()).arg(S.size() == 1 ? "" : "s") : tr("Extruded: %1 polygon%2 — move it").arg(S.size()).arg(S.size() == 1 ? "" : "s")); return true;
+    ui::hud(gz_.mode == Gizmo::Mode::Scale ? tr("Inset: %1 polygon%2 — scale it").arg(S.size()).arg(S.size() == 1 ? "" : hm::pl("s")) : tr("Extruded: %1 polygon%2 — move it").arg(S.size()).arg(S.size() == 1 ? "" : hm::pl("s"))); return true;
   }
   if (key == 'e' && !tsel_.e.empty()) {
     std::map<int, int> nv; std::vector<std::pair<int, int>> ne;
@@ -508,7 +537,7 @@ bool Viewport::tExtrudeSel(int m) {
       if (f0 >= 0) { const auto& V = E.f[size_t(f0)].v; for (size_t k = 0; k < V.size(); k++) if (V[k] == a && V[(k + 1) % V.size()] == b) ab = true; }
       E.addFace(ab ? std::vector<int>{b, a, na, nb} : std::vector<int>{a, b, nb, na}); ne.push_back({na, nb}); }
     ttDone(m, E, B, {}, 'e', {}, ne, false);
-    ui::hud(tr("Extruded: %1 edge%2 — move them").arg(ne.size()).arg(ne.size() == 1 ? "" : "s")); return true;
+    ui::hud(tr("Extruded: %1 edge%2 — move them").arg(ne.size()).arg(ne.size() == 1 ? "" : hm::pl("s"))); return true;
   }
   ui::toast(tr("Ctrl + drag extrudes polygons or edges — select some")); return false;
 }

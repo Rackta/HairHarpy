@@ -8,6 +8,7 @@
 #include "view/Viewport.h"
 #include "ui/Pie.h"
 #include <QSettings>
+#include <algorithm>
 #include <cmath>
 #include <map>
 
@@ -64,16 +65,21 @@ std::optional<Vec3> Viewport::elemSnap(const QPointF& mp, int m, const std::set<
   Projector P = projector(); const double px = tset.esnapPx;
   std::vector<int> ids = topoMeshes();
   for (auto& [id, it] : scene_->items) if (it.type == ItemType::IMesh && it.poly && it.raw.value("tref").toBool() && scene_->isVisible(it)) ids.push_back(id);
+  if (!esnapSkip_.empty()) ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int id) { return esnapSkip_.count(id) > 0; }), ids.end());   // (a mesh moved whole: not onto itself)
   std::optional<Vec3> best; double bd = px;
-  auto movingFace = [&](const PolyMesh& B, int f) { for (int k = B.faceStart[size_t(f)]; k < B.faceStart[size_t(f) + 1]; k++) if (moving.count(B.faceVerts[size_t(k)])) return true; return false; };
+  // (the mesh's Array / symmetry copies come after its own vertices in what is shown: a copy of a vertex being moved goes
+  // with it — not something to go onto)
+  size_t nb = 0; if (const Item* mi = scene_->item(m); mi && mi->poly && mi->base && !mi->base->pos.empty() && mi->poly->pos.size() > mi->base->pos.size() && mi->poly->pos.size() % mi->base->pos.size() == 0) nb = mi->base->pos.size();
+  auto mov = [&](int x) { return moving.count(nb && size_t(x) >= nb ? int(size_t(x) % nb) : x) > 0; };
+  auto movingFace = [&](const PolyMesh& B, int f) { for (int k = B.faceStart[size_t(f)]; k < B.faceStart[size_t(f) + 1]; k++) if (mov(B.faceVerts[size_t(k)])) return true; return false; };
   if (mode == "vert" || mode == "edge") {
     for (int id : ids) { const Item* it = scene_->item(id); if (!it || !it->poly || it->poly->faceCount() > 300000) continue;   // (a high-poly one: too many to look through)
       const PolyMesh& S = *it->poly; std::vector<ScreenPt> sp(S.pos.size()); for (size_t v = 0; v < S.pos.size(); v++) sp[v] = P.toScreen(S.pos[v]);
-      if (mode == "vert") { for (size_t v = 0; v < S.pos.size(); v++) { if (id == m && moving.count(int(v))) continue; const ScreenPt& s = sp[v]; if (s.z >= 1) continue;
+      if (mode == "vert") { for (size_t v = 0; v < S.pos.size(); v++) { if (id == m && mov(int(v))) continue; const ScreenPt& s = sp[v]; if (s.z >= 1) continue;
           const double d = std::hypot(s.x - mp.x(), s.y - mp.y()); if (d < bd) { bd = d; best = S.pos[v]; } } continue; }
       for (int f = 0; f < S.faceCount(); f++) { const int s0 = S.faceStart[size_t(f)], e0 = S.faceStart[size_t(f) + 1];
         for (int k = s0; k < e0; k++) { const int a = S.faceVerts[size_t(k)], b = S.faceVerts[size_t(k + 1 < e0 ? k + 1 : s0)];
-          if (id == m && (moving.count(a) || moving.count(b))) continue; const ScreenPt &sa = sp[size_t(a)], &sb = sp[size_t(b)]; if (sa.z >= 1 || sb.z >= 1) continue;
+          if (id == m && (mov(a) || mov(b))) continue; const ScreenPt &sa = sp[size_t(a)], &sb = sp[size_t(b)]; if (sa.z >= 1 || sb.z >= 1) continue;
           const double dx = sb.x - sa.x, dy = sb.y - sa.y, l2 = dx * dx + dy * dy, t = l2 > 0 ? std::clamp(((mp.x() - sa.x) * dx + (mp.y() - sa.y) * dy) / l2, 0.0, 1.0) : 0.0;
           const double d = std::hypot(sa.x + dx * t - mp.x(), sa.y + dy * t - mp.y()); if (d < bd) { bd = d; best = S.pos[size_t(a)] + (S.pos[size_t(b)] - S.pos[size_t(a)]) * t; } } } }
     return best;
@@ -107,12 +113,14 @@ void Viewport::esnapOverlay(std::vector<Overlay>& out) const {
   const bool gizDrag = drag_ == Drag::Gizmo && tgz_.on && gz_.mode == Gizmo::Mode::Move;   // (the gizmo moving picked vertices)
   if (((drag_ == Drag::Topo && (td_.type == 3 || penDrag)) || gizDrag) && (emode == "vert" || emode == "edge")) {
     const std::vector<int>& V = gizDrag ? tgz_.verts : penDrag ? tt_.verts : td_.verts; const int mm = gizDrag ? tgz_.m : penDrag ? tt_.m : td_.m; const std::set<int> mv(V.begin(), V.end()); const double R = 160; int shown = 0;
+    size_t nb = 0; if (const Item* mi = scene_->item(mm); mi && mi->poly && mi->base && !mi->base->pos.empty() && mi->poly->pos.size() > mi->base->pos.size() && mi->poly->pos.size() % mi->base->pos.size() == 0) nb = mi->base->pos.size();
+    auto mov = [&](int x) { return mv.count(nb && size_t(x) >= nb ? int(size_t(x) % nb) : x) > 0; };   // (a copy of a moving vertex: goes with it)
     std::vector<int> ids = topoMeshes(); for (auto& [id, it] : scene_->items) if (it.type == ItemType::IMesh && it.poly && it.raw.value("tref").toBool() && scene_->isVisible(it)) ids.push_back(id);
     for (int id : ids) { const Item* it = scene_->item(id); if (!it || !it->poly || it->poly->faceCount() > 300000) continue; const PolyMesh& S = *it->poly;
-      if (emode == "vert") { for (size_t v = 0; v < S.pos.size() && shown < 600; v++) { if (id == mm && mv.count(int(v))) continue; const ScreenPt s = P.toScreen(S.pos[v]);
+      if (emode == "vert") { for (size_t v = 0; v < S.pos.size() && shown < 600; v++) { if (id == mm && mov(int(v))) continue; const ScreenPt s = P.toScreen(S.pos[v]);
           if (s.z >= 1 || std::hypot(s.x - mouse_.x(), s.y - mouse_.y()) > R) continue; Overlay o; o.color = dim; o.closed = true; o.pts = {{s.x - 2, s.y - 2}, {s.x + 2, s.y - 2}, {s.x + 2, s.y + 2}, {s.x - 2, s.y + 2}}; out.push_back(o); shown++; } }
       else for (int f = 0; f < S.faceCount() && shown < 600; f++) { const int s0 = S.faceStart[size_t(f)], e0 = S.faceStart[size_t(f) + 1];
-          for (int k = s0; k < e0; k++) { const int a = S.faceVerts[size_t(k)], b = S.faceVerts[size_t(k + 1 < e0 ? k + 1 : s0)]; if (id == mm && (mv.count(a) || mv.count(b))) continue;
+          for (int k = s0; k < e0; k++) { const int a = S.faceVerts[size_t(k)], b = S.faceVerts[size_t(k + 1 < e0 ? k + 1 : s0)]; if (id == mm && (mov(a) || mov(b))) continue;
             const ScreenPt sa = P.toScreen(S.pos[size_t(a)]), sb = P.toScreen(S.pos[size_t(b)]); if (sa.z >= 1 || sb.z >= 1) continue;
             if (std::hypot((sa.x + sb.x) / 2 - mouse_.x(), (sa.y + sb.y) / 2 - mouse_.y()) > R) continue; Overlay o; o.color = dim; o.closed = false; o.pts = {{sa.x, sa.y}, {sb.x, sb.y}}; out.push_back(o); shown++; } } } }
   if (esnapHit_) { const ScreenPt s = P.toScreen(*esnapHit_); if (s.z < 1) { ring(s.x, s.y, 7, hot); ring(s.x, s.y, 2.5, hot); } }   // (where the one taken hold of goes)

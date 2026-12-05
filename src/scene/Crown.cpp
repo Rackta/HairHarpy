@@ -1,4 +1,6 @@
+#include "scene/Braid.h"
 #include "scene/Crown.h"
+#include "scene/Collision.h"
 #include "scene/Tubes.h"
 #include "scene/Edit.h"
 #include <QJsonArray>
@@ -314,7 +316,7 @@ std::optional<CrownMesh> crownData(const Scene& sc, const CurveCache& cc, const 
 // widening below it); a head alone — all of it
 Box3 headRegion(const Scene& sc, double topY) {
   std::vector<Vec3> P; Box3 B;
-  for (auto& [id, it] : sc.items) if (it.headTag && it.poly) for (const Vec3& p : it.poly->pos) { P.push_back(p); B.expand(p); }
+  for (auto& [id, it] : sc.items) if (coll::isShape(it)) for (const Vec3& p : it.poly->pos) { P.push_back(p); B.expand(p); }
   const double H = topY - B.min.y; if (P.size() < 50 || !(H > 0)) return B;
   const int N = 160; const double dy = H * 0.6 / N;
   std::vector<double> lo(N, 1e300), hi(N, -1e300);
@@ -334,8 +336,8 @@ Box3 headRegion(const Scene& sc, double topY) {
 int createCrown(Scene& sc, const std::optional<Vec3>& target, const std::optional<Vec3>& normal, const HeadHit& hit, const Vec3& center, double scale, bool sym, Selection& sel, QString* msg, const std::vector<Vec3>* coll, bool bangs) {
   // fitting the reference to the head: its top (rays from above), its width at the lower connector's height (rays from
   // the sides) → scale; the back of the head there → where the back of the lower connector goes
-  bool head = false; for (auto& [id, it] : sc.items) if (it.headTag && it.poly) head = true;
-  Box3 B; for (auto& [id, it] : sc.items) if (it.headTag && it.poly) for (const Vec3& p : it.poly->pos) B.expand(p);   // (its vertices — where it is drawn)
+  bool head = false; for (auto& [id, it] : sc.items) if (coll::isShape(it)) head = true;
+  Box3 B; for (auto& [id, it] : sc.items) if (coll::isShape(it)) for (const Vec3& p : it.poly->pos) B.expand(p);   // (its vertices — where it is drawn)
   const Vec3 part0 = bangs ? Vec3((BPART[0][0] + BPART[1][0]) / 2, BPART[0][1], BPART[0][2]) : Vec3(TPART[0][0], TPART[0][1], TPART[0][2]);   // (a click: where the whorl / the bangs' parting goes)
   std::function<Vec3(const Vec3&)> place;
   double topAt = std::nan("");                                       // (where the crown's top goes: the collision's top)
@@ -344,7 +346,7 @@ int createCrown(Scene& sc, const std::optional<Vec3>& target, const std::optiona
     // model's, may lie well away from it: a tail, long hair, arms out. Rays from above along a line front to back through
     // it — the third highest they meet: an antenna or two at the front caught by a ray or two left out. Then the head
     // under it — a whole character marked: above its neck)
-    Vec3 bc; { int n = 0; const double y0 = B.max.y - 0.12 * B.size().y; for (auto& [id, it] : sc.items) if (it.headTag && it.poly) for (const Vec3& p : it.poly->pos) if (p.y >= y0) { bc += p; n++; } bc = n ? bc / double(n) : B.center(); }
+    Vec3 bc; { int n = 0; const double y0 = B.max.y - 0.12 * B.size().y; for (auto& [id, it] : sc.items) if (coll::isShape(it)) for (const Vec3& p : it.poly->pos) if (p.y >= y0) { bc += p; n++; } bc = n ? bc / double(n) : B.center(); }
     double big = scale * 2, R = B.size().y * 0.06; std::vector<Vec3> tops;
     for (int j = -8; j <= 8; j++) if (auto h = hit(Vec3(bc.x, B.max.y + big * 0.1, bc.z + j * R / 8), Vec3(0, -1, 0), false)) tops.push_back(*h);
     std::optional<Vec3> topP;
@@ -445,6 +447,38 @@ int createCrown(Scene& sc, const std::optional<Vec3>& target, const std::optiona
   if (msg && bangs) *msg = QObject::tr("Bangs created — move the parting line, the lower connector and the crown curves; attach lock roots to the lower connector");
   else if (msg) *msg = QObject::tr("Crown created — move the parting line, the lower connector and the crown curves; attach lock roots to the lower connector");
   return kid;
+}
+
+int crownFromLines(Scene& sc, int parent, const QString& name, const std::vector<Vec3>& part, const std::vector<std::vector<Vec3>>& rads, int* lowOut) {
+  if (part.size() < 2 || rads.size() < 2) return -1;
+  QJsonValue conv; for (auto& [id, g] : sc.items) if (g.type == ItemType::Group && g.raw.value("conv").isObject() && !g.raw.value("guidesGroup").toBool() && !g.raw.value("meshesGroup").toBool()) { conv = g.raw.value("conv"); break; }
+  edit::nextNumber(sc, ItemType::Group);
+  Item& g = sc.addItem(ItemType::Group, parent, name); g.expanded = false; const int gid = g.id;
+  QJsonObject cv = conv.toObject(); cv.insert("step", projectStep(sc));
+  g.raw = QJsonObject{{"sym", QJsonValue()}, {"guides", "auto"}, {"conv", cv}, {"guidesGroup", false}, {"meshesGroup", false}, {"importGroup", false},
+                      {"labels", QJsonValue()}, {"guidesOff", false}, {"logic", 2}, {"view", QJsonValue()}, {"side", QJsonValue()}, {"spos", QJsonValue()}};
+  auto mk = [&](const std::vector<Vec3>& pts, const QString& nm) {
+    edit::nextNumber(sc, ItemType::Curve);
+    Item& c = sc.addItem(ItemType::Curve, gid, nm); const int id = c.id;
+    std::vector<int> an; for (const Vec3& p : pts) an.push_back(sc.addAnchor(p).id);
+    sc.item(id)->anchors = an; return id;
+  };
+  const int pid = mk(part, "Parting line"), low = mk({}, "Lower connector");
+  sc.item(pid)->conn = "part"; sc.item(pid)->raw.insert("conn", "part"); sc.item(low)->conn = "low"; sc.item(low)->raw.insert("conn", "low");
+  const int knum = edit::nextNumber(sc, ItemType::Crown);
+  Item& k = sc.addItem(ItemType::Crown, gid, QString("Crown %1").arg(knum)); const int kid = k.id;
+  k.raw = QJsonObject{{"part", pid}, {"low", low}, {"p", QJsonObject{{"rings", 0}, {"visV", 1}}}};
+  { auto& ch = sc.item(gid)->children; ch.erase(std::remove(ch.begin(), ch.end(), kid), ch.end()); ch.insert(ch.begin(), kid); }
+  std::vector<int> ids; int i = 1; for (auto& r : rads) ids.push_back(mk(r, QString("Crown curve %1").arg(i++)));
+  { std::vector<int> la; for (int c : ids) la.push_back(sc.item(c)->anchors.front()); sc.item(low)->anchors = la;
+    sc.item(low)->sharp = {la.front(), la.back()}; }                // (its ends: the area's lower corners)
+  sc.reindex();
+  CurveCache cc; for (const Item* c : sc.curves()) if (c->parent == gid) cc[c->id] = sampleCurveFull(sc, *c);
+  for (int c : ids) { const int a = sc.item(c)->anchors.back(); sc.anchor(a)->raw.insert("at", QJsonObject{{"c", pid}, {"t", nearestT(cc[pid], sc.anchor(a)->pos)}}); }
+  contPivots(sc);
+  sc.reindex();
+  if (lowOut) *lowOut = low;
+  return gid;
 }
 
 int lowConnAt(const Scene& sc, int a) {
@@ -710,6 +744,15 @@ std::vector<int> updateAttachments(Scene& sc, const CurveCache& cc, std::map<int
 
 void insertIntoConnector(Scene& sc, const CurveCache& cc, int connId, int a) {
   Item* conn = sc.item(connId); Anchor* A = sc.anchor(a); if (!conn || !A) return;
+  // (a braid of segments' connector: its points are the braid's future vertices — the end takes the nearest of them,
+  // never a place between them)
+  if (conn->raw.value("slots").toBool() && !conn->anchors.empty()) {
+    int best = -1; double bd = 1e300; for (int x : conn->anchors) if (const Anchor* X = sc.anchor(x)) { const double d = X->pos.distanceTo(A->pos); if (d < bd) { bd = d; best = x; } }
+    if (best < 0 || best == a) return;
+    for (auto& [id, it] : sc.items) { if (id == connId || it.type != ItemType::Curve) continue; auto& L = it.anchors; if (std::find(L.begin(), L.end(), a) == L.end()) continue;
+      if (std::find(L.begin(), L.end(), best) != L.end()) L.erase(std::remove(L.begin(), L.end(), a), L.end()); else std::replace(L.begin(), L.end(), a, best); }
+    sc.anchors.erase(a); sc.reindex(); return;
+  }
   CurveSampling S = smp(cc, connId) ? *smp(cc, connId) : sampleCurveFull(sc, *conn);
   if (S.p.size() < 2) { conn->anchors.push_back(a); return; }
   double t = nearestT(S, A->pos); auto p = pointOnCurve(&S, t); const auto& L = S.arc; double d = t * L.back();
@@ -740,8 +783,8 @@ QString detachFromConnector(Scene& sc, int a, Selection& sel) {
   bool onConn = false; for (int c : curvesWith(sc, a)) if (!sc.item(c)->conn.isEmpty()) onConn = true;
   if (!onConn) return QObject::tr("!A crown curve stays on its connector");
   CurveCache none; std::set<int> crownC; for (int k : crowns(sc)) for (auto& r : crownCurvesCC(sc, none, *sc.item(k))) crownC.insert(r.c);
-  std::vector<int> users; for (int c : curvesWith(sc, a)) { const Item* x = sc.item(c); if (x->conn.isEmpty() && x->ring < 0 && !crownC.count(c)) users.push_back(c); }
-  if (users.empty()) return QObject::tr("!A crown curve stays on its connector");
+  std::vector<int> users; bool crownHere = false; for (int c : curvesWith(sc, a)) { const Item* x = sc.item(c); if (crownC.count(c)) crownHere = true; if (x->conn.isEmpty() && x->ring < 0 && !crownC.count(c)) users.push_back(c); }
+  if (users.empty()) return crownHere ? QObject::tr("!A crown curve stays on its connector") : QObject::tr("!Only the connector runs through this point — nothing to detach");
   Vec3 p = A->pos; double sm = A->smooth;
   Anchor& n = sc.addAnchor(p); n.smooth = sm; int nid = n.id;
   for (int cid : users) {
@@ -753,8 +796,30 @@ QString detachFromConnector(Scene& sc, int a, Selection& sel) {
   return QObject::tr("%1 detached from the connector").arg(users.size() == 1 ? sc.item(users[0])->name : QObject::tr("%1 curves").arg(users.size()));
 }
 
+QString joinOnConnector(Scene& sc, const CurveCache& cc, int a, int b) {
+  if (a == b || !sc.anchor(a) || !sc.anchor(b)) return "!";
+  std::set<int> crownC; for (int k : crowns(sc)) for (auto& r : crownCurves(sc, cc, *sc.item(k))) crownC.insert(r.c);
+  auto onCrownCurve = [&](int x) { for (int c : curvesWith(sc, x)) if (crownC.count(c)) return true; return false; };
+  if (onCrownCurve(a) && onCrownCurve(b)) return QObject::tr("!Two crown curves keep roots of their own");
+  QStringList names;
+  for (auto& [id, c] : sc.items) {
+    if (c.type != ItemType::Curve || std::find(c.anchors.begin(), c.anchors.end(), a) == c.anchors.end()) continue;
+    // (b on the curve already — the connector when the two were not next to each other: a only taken out, b stays where it is)
+    if (std::find(c.anchors.begin(), c.anchors.end(), b) != c.anchors.end()) c.anchors.erase(std::remove(c.anchors.begin(), c.anchors.end(), a), c.anchors.end());
+    else for (int& x : c.anchors) if (x == a) x = b;
+    std::vector<int> d; for (int x : c.anchors) if (d.empty() || d.back() != x) d.push_back(x); c.anchors = d;
+    // (what the curve kept at a — its handle, a flat lock's width / turn there — goes with it to b)
+    if (auto o = c.ovr.find(a); o != c.ovr.end()) { const HandleOverride h = o->second; c.ovr.erase(o); if (!c.ovr.count(b)) c.ovr[b] = h; }
+    if (c.raw.value("rib").isObject()) { QJsonObject rb = c.raw.value("rib").toObject(), k = rb.value("k").toObject(); const QString ka = QString::number(a), kb = QString::number(b);
+      if (k.contains(ka)) { if (!k.contains(kb)) k.insert(kb, k.value(ka)); k.remove(ka); rb.insert("k", k); c.raw.insert("rib", rb); } }
+    if (c.conn.isEmpty()) names << c.name;
+  }
+  sc.anchors.erase(a); sc.reindex();
+  return names.isEmpty() ? QObject::tr("Joined on the connector") : QObject::tr("One root now: %1 and the curves already there").arg(names.join(", "));
+}
+
 bool attachable(const Scene& sc, int a) {
-  const Anchor* A = sc.anchor(a); if (!A || A->raw.value("at").isObject() || edit::isRingAnchor(sc, a) || tube::profiledAt(sc, a)) return false;   // (a curve with a profile modifier: never onto a connector)
+  const Anchor* A = sc.anchor(a); if (!A || A->raw.value("at").isObject() || edit::isRingAnchor(sc, a) || tube::profiledAt(sc, a) || braid::onBraidCurve(sc, a)) return false;   // (a braid's own curve: never attached)   // (a curve with a profile modifier: never onto a connector)
   for (int c : curvesWith(sc, a)) { const Item* x = sc.item(c); if (x->conn.isEmpty() && (x->anchors.front() == a || x->anchors.back() == a)) return true; }
   return false;
 }

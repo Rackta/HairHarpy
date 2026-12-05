@@ -1,7 +1,13 @@
 #include "app/Outliner.h"
+#include "core/Plural.h"
 #include "app/Scheme.h"
+#include "app/BraidScheme.h"
 #include "app/TexWindow.h"
 #include "app/Extras.h"
+#include "app/MeshFiles.h"
+#include <QDesktopServices>
+#include <QDir>
+#include <QUrl>
 #include "scene/Cocoons.h"
 #include "scene/Looks.h"
 #include "scene/Edit.h"
@@ -231,6 +237,14 @@ void OutlinerView::paintEvent(QPaintEvent* e) {
         QRectF t(c.r.left() + 0.5, c.r.center().y() - 6.5, c.r.width() - 2, 13);
         p.setPen(c.tagBorder); p.setBrush(c.tagBg); p.drawRoundedRect(t, 3, 3);
         p.setFont(small); p.setPen(c.tagFg); p.drawText(t, Qt::AlignCenter, c.text); p.setFont(base);
+      } else if (c.text == QString::fromUtf8("⏻")) {
+        // (the on / off switch drawn, not typed: Windows 10 has no font with U+23FB — the cell was empty there, GitHub)
+        p.save(); p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(c.color.isValid() ? c.color : TXT, 1.6, Qt::SolidLine, Qt::RoundCap)); p.setBrush(Qt::NoBrush);
+        const QPointF o = QRectF(c.r).center() + QPointF(0, 0.5); const double R = 4.6;
+        p.drawArc(QRectF(o.x() - R, o.y() - R, 2 * R, 2 * R), (90 + 40) * 16, (360 - 80) * 16);   // (the ring, open at the top)
+        p.drawLine(QPointF(o.x(), o.y() - R - 1.2), QPointF(o.x(), o.y() - 0.8));                // (the stroke through the gap)
+        p.restore();
       } else if (!c.text.isEmpty()) {
         p.setPen(c.color.isValid() ? c.color : TXT); p.drawText(c.r, Qt::AlignCenter, c.text);
       }
@@ -586,9 +600,13 @@ void Outliner::itemRow(OutlinerView::Row& r, const Item& it, int depth) {
   if (it.type == ItemType::Mesh && rawB(it, "pending")) ico.text = "◇";
   if ((it.type == ItemType::Group && rawB(it, "braidGroup")) || it.type == ItemType::Braid) { static QPixmap bp = ui::image("tool_braid").scaled(16, 16, Qt::KeepAspectRatio, Qt::SmoothTransformation); ico.text.clear(); ico.pix = bp; ico.op = 1; }   // (a braid and its folder: the braid icon)
   // (a Topology modifier group: the modifier's own icon, not a plain group's)
-  if (it.type == ItemType::Group && (it.raw.value("subdiv").isObject() || it.raw.value("vsym").isObject())) {
+  if (it.type == ItemType::Group && it.raw.value("array").isObject()) { static QPixmap arp = ui::image("ol_array").scaled(16, 16, Qt::KeepAspectRatio, Qt::SmoothTransformation); ico.text.clear(); ico.pix = arp; ico.op = 1; }
+  else if (it.type == ItemType::Group && (it.raw.value("subdiv").isObject() || it.raw.value("vsym").isObject())) {
     static QPixmap sdp = ui::image("ol_subdiv").scaled(16, 16, Qt::KeepAspectRatio, Qt::SmoothTransformation), syp = ui::image("ol_vsym").scaled(16, 16, Qt::KeepAspectRatio, Qt::SmoothTransformation);   // (flat glyphs with no tile, as Cinema 4D draws its objects: the tool icons' dark tile vanished at 16 px)
     ico.text.clear(); ico.pix = it.raw.value("subdiv").isObject() ? sdp : syp; ico.op = 1; }
+  const QString modKey = it.type != ItemType::Group ? QString() : it.raw.value("array").isObject() ? "array" : it.raw.value("vsym").isObject() ? "vsym" : it.raw.value("subdiv").isObject() ? "subdiv" : QString();
+  const bool modOff = !modKey.isEmpty() && it.raw.value(modKey).toObject().value("off").toBool();
+  if (modOff) ico.op = 0.4;   // (its modifier off: the icon dimmed)
   r.name.text = it.name;
   if (rawB(it, "noPaint")) { Cell np; np.w = -1; np.op = 0.85; np.text = r.r.width() >= 300 ? "NoPainted" : QString::fromUtf8("⊘");   /* (a narrow outliner: the sign alone — the name keeps its room) */ np.color = QColor(0xd0, 0x8a, 0x5a); np.tip = tr("NoPainted: this object (a folder — everything in it) is left out of the Paint room — not shown there, not in its lists. RMB in the outliner — take the label off"); r.right.push_back(np); }
   r.name.tip = it.name + "\n" + (it.junc ? tr("Service curve — shown only while selected") : group ? tr("Double-click — select everything inside · F2 — rename") : tr("Double-click or F2 — rename"));
@@ -607,7 +625,7 @@ void Outliner::itemRow(OutlinerView::Row& r, const Item& it, int depth) {
     std::vector<int> out; std::function<void(const Item&)> walk = [&](const Item& g) { for (int c : g.children) if (const Item* x = sc_->item(c); x && x->ring < 0) { if (x->type == ItemType::Group) walk(*x); else out.push_back(c); } };
     const Item* g = sc_->item(id); if (!g) return; walk(*g);
     vp_->setSelectedItems({}); vp_->setSelectedItems(out);
-    ui::toast(tr("Selected %1 item%2 inside %3").arg(out.size()).arg(out.size() == 1 ? "" : "s").arg(g->name));
+    ui::toast(tr("Selected %1 item%2 inside %3").arg(out.size()).arg(out.size() == 1 ? "" : hm::pl("s")).arg(g->name));
   };
   r.left.push_back(ar); if (!it.junc) r.left.push_back(ico);
 
@@ -648,6 +666,13 @@ void Outliner::itemRow(OutlinerView::Row& r, const Item& it, int depth) {
         });
       };
       if (sc_->room == "hair") r.right.push_back(gm);   // (the Topology room: groups of meshes — no curves to show / hide)
+      // ❖ / ⌇ a braid's folder: a click on the braid in the viewport picks a segment, or its curve (the author, 28.11 — the curve by default)
+      if (sc_->room == "hair" && it.raw.value("braidGroup").toBool()) {
+        const bool sp = it.raw.value("segPick").toBool();
+        Cell pc; pc.text = sp ? QString::fromUtf8("❖") : QString::fromUtf8("⌇"); pc.op = sp ? 1 : 0.6;
+        pc.tip = (sp ? tr("Click picks: segments — a click on the braid in the viewport picks a segment") : tr("Click picks: the curve — a click on the braid in the viewport selects its curve")) + tr(" · click to switch");
+        pc.click = [this, id, sp](Qt::KeyboardModifiers) { edit([&](Scene& s) { if (Item* g = s.item(id)) g->raw.insert("segPick", !sp); }); };
+        r.right.push_back(pc); }
       Cell sw; sw.swatchCell = true; sw.op = 1; sw.swatchOn = !it.color.isEmpty(); if (sw.swatchOn) sw.swatch = QColor(it.color);
       sw.tip = tr("Group colour (double-click or RMB — reset). A parent group's colour covers its sub-groups");
       auto reset = [this, id] { const Item* g = sc_->item(id); if (g && !g->color.isEmpty()) edit([id](Scene& s) { s.item(id)->color.clear(); }); };
@@ -671,6 +696,16 @@ void Outliner::itemRow(OutlinerView::Row& r, const Item& it, int depth) {
       sy.click = [this, id](Qt::KeyboardModifiers) { edit([id](Scene& s) { Item* g = s.item(id); QJsonObject o = g->raw.value("sym").toObject(); if (!o.contains("axis")) o.insert("axis", "x"); o.insert("on", !o.value("on").toBool()); g->raw.insert("sym", o); }, true); };
       if (sc_->room == "hair") r.right.push_back(sy);   // (the Hair room's)
     }
+  }
+  // ⏻ a modifier group (Array / Symmetry / Subdivision): the modifier on / off — off, the group is a plain one (no copies,
+  // no smoothing; the settings stay)
+  if (!modKey.isEmpty()) {
+    Cell pw; pw.text = "⏻"; pw.color = modOff ? GOFF : GON; pw.op = modOff ? 0.55 * 0.7 : 0.7;
+    pw.tip = modOff ? tr("The modifier is OFF — the group works as a plain one · click — on") : tr("The modifier is ON · click — off: the group works as a plain one, the settings stay");
+    pw.click = [this, id, modKey](Qt::KeyboardModifiers) { bool nowOff = false;
+      edit([&](Scene& s) { Item* g = s.item(id); if (!g) return; QJsonObject o = g->raw.value(modKey).toObject(); if (o.value("off").toBool()) o.remove("off"); else { o.insert("off", true); nowOff = true; } g->raw.insert(modKey, o); }, true);
+      ui::toast(nowOff ? tr("Modifier off — a plain group") : tr("Modifier on")); };
+    r.right.insert(r.right.begin(), pw);
   }
   if (it.type == ItemType::Surface) {
     Cell pb; pb.text = "⚙"; pb.tip = tr("Properties: driver curves");
@@ -720,9 +755,48 @@ void Outliner::itemRow(OutlinerView::Row& r, const Item& it, int depth) {
   if (it.type == ItemType::IMesh && sc_->room != "hair" && rawB(it, "tref")) {   // (a reference: picked only here, in the outliner)
     Cell rf; rf.text = "REF"; rf.tagBox = true; rf.w = -1; rf.tagFg = QColor(0x9f, 0xc4, 0xff); rf.tagBorder = QColor(0x4a, 0x6a, 0x9a); rf.tagBg = QColor(0x22, 0x2c, 0x3a); rf.op = 1;
     rf.tip = tr("A reference: it can't be picked in the viewport (only here, in the outliner); its settings — Use as reference"); r.right.push_back(rf); }
+  // FILES / FILE: a group whose meshes are kept in a folder of their own, and each such mesh (app/MeshFiles.h) — teal; a mesh
+  // changed since its file was written — amber (Save asks), kept in the project on purpose — grey, its file missing — red
+  auto fileTag = [](Cell& c, int state) {
+    static const QColor fg[4] = {QColor(0x8f, 0xe0, 0xc8), QColor(0xf0, 0xd2, 0x8c), QColor(0xb8, 0xb8, 0xb8), QColor(0xff, 0x9a, 0x8a)};
+    static const QColor bd[4] = {QColor(0x3a, 0x7a, 0x68), QColor(0x8a, 0x70, 0x3a), QColor(0x5a, 0x5a, 0x5a), QColor(0x8a, 0x3a, 0x3a)};
+    static const QColor bg[4] = {QColor(0x1c, 0x33, 0x30), QColor(0x3a, 0x30, 0x1c), QColor(0x2a, 0x2a, 0x2a), QColor(0x3a, 0x1c, 0x1c)};
+    c.tagBox = true; c.w = -1; c.op = 1; c.tagFg = fg[state]; c.tagBorder = bd[state]; c.tagBg = bg[state]; };
+  if (group && !it.raw.value("meshDir").toString().isEmpty()) {
+    const QString dir = it.raw.value("meshDir").toString();
+    Cell fc; fc.text = "FILES"; fileTag(fc, 0);
+    fc.tip = tr("The group's meshes are kept in files of their own, in %1 — the project only links to them · click — open the folder").arg(QDir::toNativeSeparators(dir));
+    fc.click = [dir](Qt::KeyboardModifiers) { QDesktopServices::openUrl(QUrl::fromLocalFile(dir)); };
+    r.right.push_back(fc); }
+  if (it.type == ItemType::IMesh && meshfiles::linked(it)) {
+    const QString file = QDir::toNativeSeparators(it.raw.value("xfile").toString()); const QJsonObject src = it.raw.value("src").toObject();
+    const int st = !meshfiles::geometry(it) ? 3 : src.value("live").toBool() ? 1 : !src.value("ref").isObject() ? 2 : 0;   // (changed here: an edit makes its source "live")
+    Cell fc; fc.text = st == 3 ? "NO FILE" : "FILE"; fileTag(fc, st);
+    fc.tip = st == 3 ? tr("Its file is missing: %1 — shown empty; the project keeps the link (put the file back and open the project again)").arg(file)
+           : st == 1 ? tr("Kept in its own file, %1 — changed since it was written: Save asks whether to write the file").arg(file)
+           : st == 2 ? tr("Linked to %1, but the project keeps its own version (Keep in the project) — the file stays as it was").arg(file)
+                     : tr("Kept in its own file: %1 — the project only links to it").arg(file);
+    r.right.push_back(fc); }
   if (!it.junc) {
     Cell eye; eye.eye = true; eye.pix = ui::eyePix(it.visible); eye.tip = tr("Hide / show (H). Shift + drag over the eyes — the same for every row passed");
-    eye.click = [this, id](Qt::KeyboardModifiers) { bool cocoon = sc_->item(id) && sc_->item(id)->type == ItemType::Cocoon; edit([id](Scene& s) { if (Item* x = s.item(id)) x->visible = !x->visible; }, cocoon); };
+    eye.click = [this, id](Qt::KeyboardModifiers m) {
+      // (01.12 rec, the author: "Alt on the eye doesn't work" in the Topology room — as in the Paint room's Manager: Alt + click on an
+      //  eye shows only this mesh (a group: its meshes), every other mesh hidden; Alt + click again on the one shown alone — all shown)
+      if ((m & Qt::AltModifier) && sc_->room == "topo") {
+        const Item* x = sc_->item(id); if (!x) return;
+        std::set<int> mine; if (x->type == ItemType::IMesh) mine.insert(id);
+        std::vector<int> d; descendants(*sc_, *x, d); for (int c : d) if (const Item* ci = sc_->item(c); ci && ci->type == ItemType::IMesh) mine.insert(c);
+        if (mine.empty()) return;
+        bool alone = true;
+        for (const auto& [iid, it] : sc_->items) if (it.type == ItemType::IMesh) { const bool want = mine.count(iid) > 0; if (it.visible != want) { alone = false; break; } }
+        for (int a = x->parent; a >= 0 && alone; ) { const Item* p = sc_->item(a); if (!p) break; if (!p->visible) alone = false; a = p->parent; }
+        edit([mine, alone, id](Scene& s) {
+          for (auto& [iid, it] : s.items) if (it.type == ItemType::IMesh) it.visible = alone || mine.count(iid) > 0;
+          if (Item* x = s.item(id)) { x->visible = true; for (int a = x->parent; a >= 0; ) { Item* p = s.item(a); if (!p) break; p->visible = true; a = p->parent; } } }, false);
+        ui::toast(alone ? tr("Every mesh shown") : tr("Only %1 shown (Alt + click on its eye again — all)").arg(x->name));
+        return; }
+      bool cocoon = sc_->item(id) && sc_->item(id)->type == ItemType::Cocoon; edit([id](Scene& s) { if (Item* x = s.item(id)) x->visible = !x->visible; }, cocoon); };
+    eye.tip += sc_->room == "topo" ? tr(" · Alt + click — only this one shown (again — all)") : QString();
     r.right.push_back(eye);
   }
   r.click = [this, id](Qt::KeyboardModifiers m) { vp_->selectItem(id, m & (Qt::ShiftModifier | Qt::ControlModifier)); };
@@ -734,7 +808,7 @@ void Outliner::lookCells(std::vector<OutlinerView::Cell>& right, const std::vect
   QJsonObject L = looks::lookOf(*sc_->item(ms[0])); bool tex = L.value("tex").toBool(), flat = L.value("flat").toBool();
   int n = int(looks::setsOf(*sc_->item(ms[0])).size());
   OutlinerView::Cell tx; tx.text = "▦"; tx.color = tex ? GON : GOFF; tx.op = tex ? 0.7 : 0.55 * 0.7;
-  tx.tip = (tex ? tr("Textures ON") : tr("Textures OFF")) + (rowKey == -7 ? QString() : tr(" (%1 texture set%2)").arg(n).arg(n == 1 ? "" : "s")) + tr(" — click to switch; double-click or RMB — the texture sets: maps, on / off");
+  tx.tip = (tex ? tr("Textures ON") : tr("Textures OFF")) + (rowKey == -7 ? QString() : tr(" (%1 texture set%2)").arg(n).arg(n == 1 ? "" : hm::pl("s"))) + tr(" — click to switch; double-click or RMB — the texture sets: maps, on / off");
   tx.click = [this, ms, rowKey, tex](Qt::KeyboardModifiers) {
     if (texPending_ == rowKey) return; texPending_ = rowKey;
     QTimer::singleShot(250, this, [this, ms, rowKey, tex] { if (texPending_ != rowKey) return; texPending_ = -1; lookChanged(vp_, ms, [tex](QJsonObject& L) { L.insert("tex", !tex); }); });
@@ -808,8 +882,19 @@ void Outliner::walk(const std::vector<int>& ids, int depth, bool inGroup, Outlin
     if ((it->type == ItemType::Group || it->type == ItemType::IMesh) && it->expanded && !it->children.empty()) {
       v->next(1); int b = v->boxOpen(depth * 14 + 6); v->next(2);
       // a curve group open in the Curves column: its scheme (forks, merges, walls, service curves) above its sub-groups
-      bool scheme = false;
-      if (side == Side::Curves && SchemeView::hasScheme(*sc_, *it)) {
+      bool scheme = false, braidScheme = false;
+      const bool bs = side == Side::Curves && BraidSchemeView::hasScheme(*sc_, it->id);
+      if (bs && it->raw.value("view").toString() != "list") {   // (a braid of segments' folder: the curve, its connectors, its segments as leaves)
+        auto* bv = new BraidSchemeView(vp_, sc_, it->id, W);
+        bv->changed = [this] { QTimer::singleShot(0, this, [this] { rebuild(); }); };
+        v->addWidget(bv, 0, W); braidScheme = true;
+      } else if ((bs || (side == Side::Curves && SchemeView::hasScheme(*sc_, *it))) && it->raw.value("view").toString() == "list") {
+        auto* box = new QWidget; auto* h = new QHBoxLayout(box); h->setContentsMargins(10, 2, 6, 2);
+        auto* bt = new QPushButton(tr("⎇ Scheme")); bt->setToolTip(tr("Show this group as a scheme")); bt->setStyleSheet("QPushButton{padding:1px 8px;font-size:11px}"); bt->setFocusPolicy(Qt::NoFocus);
+        int gid = it->id; connect(bt, &QPushButton::clicked, this, [this, gid] { vp_->runEdit([gid](Scene& s, Selection&, const CurveCache&) { if (Item* g = s.item(gid)) g->raw.insert("view", QJsonValue()); return QString(); }, false); QTimer::singleShot(0, this, [this] { rebuild(); }); });
+        h->addWidget(bt); h->addStretch(1); box->setFixedHeight(26);
+        v->addWidget(box, depth * 14 + 6, W - 3);
+      } else if (side == Side::Curves && SchemeView::hasScheme(*sc_, *it)) {
         if (it->raw.value("view").toString() == "list") {
           auto* box = new QWidget; auto* h = new QHBoxLayout(box); h->setContentsMargins(10, 2, 6, 2);
           auto* bt = new QPushButton(tr("⎇ Scheme")); bt->setToolTip(tr("Show this group as a scheme")); bt->setStyleSheet("QPushButton{padding:1px 8px;font-size:11px}"); bt->setFocusPolicy(Qt::NoFocus);
@@ -823,7 +908,8 @@ void Outliner::walk(const std::vector<int>& ids, int depth, bool inGroup, Outlin
           v->addWidget(sv, 0, W); scheme = true;
         }
       }
-      if (scheme) { std::vector<int> gs; for (int c : it->children) if (const Item* x = sc_->item(c); x && x->type == ItemType::Group) gs.push_back(c); walk(gs, depth + 1, true, v, side, W); }
+      if (braidScheme) {}   // (the scheme shows the folder's curve, connectors and segments)
+      else if (scheme) { std::vector<int> gs; for (int c : it->children) if (const Item* x = sc_->item(c); x && x->type == ItemType::Group) gs.push_back(c); walk(gs, depth + 1, true, v, side, W); }
       else walk(it->children, depth + 1, true, v, side, W);
       v->next(2); v->boxClose(b); v->next(4);
     }
@@ -952,7 +1038,7 @@ void Outliner::cocoonRows(OutlinerView* v, int W) {
     r.name.tip = r.tip;
     r.dbl = [this, id](Qt::KeyboardModifiers) {
       std::vector<int> out{id}; for (const Item* c : ofType(*sc_, ItemType::Cocoon)) if (c->id != id && sc_->isDescendant(c->id, id)) out.push_back(c->id);
-      vp_->setSelectedItems({}); vp_->setSelectedItems(out); ui::toast(tr("%1 cocoon%2 selected").arg(out.size()).arg(out.size() == 1 ? "" : "s"));
+      vp_->setSelectedItems({}); vp_->setSelectedItems(out); ui::toast(tr("%1 cocoon%2 selected").arg(out.size()).arg(out.size() == 1 ? "" : hm::pl("s")));
     };
     bool lockMode = k.raw.value("ringMode").toString() == "lock", ringsOff = rawB(k, "ringsOff");
     Cell rg; rg.text = "◎"; rg.color = ringsOff ? QColor(0x66, 0x66, 0x66) : QColor(0x7f, 0xc8, 0xd0);
@@ -1129,16 +1215,7 @@ void Outliner::moveItems(std::vector<int> ids, int target, const QString& zone) 
       const bool from = sc_->isDescendant(id, cg);
       if (id == cg || (from && !to)) { ui::toast(tr("Head Collision's objects stay in it")); rebuild(); return; }
       if (to && !from) { const Item* it = sc_->item(id);
-        if (it && it->poly && (it->type == ItemType::IMesh || it->type == ItemType::Mesh)) meshes.push_back(id);
-        else { ui::toast(tr("Only meshes go into Head Collision — as collision objects made of them")); rebuild(); return; } }
-    }
-    if (!meshes.empty()) {
-      rebuild();                                                  // (the dragged rows back where they were, whatever is answered)
-      const QString what = meshes.size() == 1 ? tr("\"%1\"").arg(sc_->item(meshes[0])->name) : tr("these %1 meshes").arg(meshes.size());
-      const auto a = QMessageBox::question(this, tr("Head Collision"), tr("Create a collision object from %1?\n\nA copy goes into Head Collision; the mesh itself stays where it was.").arg(what),
-                                           QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
-      if (a == QMessageBox::Yes) { Viewport* vp = vp_; QTimer::singleShot(0, vp, [vp, meshes] { vp->collCreateFrom(meshes); }); }
-      return;
+        (void)it; ui::toast(tr("Head Collision holds only its own Sphere, Capsule and Head — add them with ＋ Add in its settings")); rebuild(); return; }
     }
   }
   // (into an object: the scene's things — objects, groups (a symmetry group then mirrors about the object's gizmo); they go
@@ -1154,6 +1231,10 @@ void Outliner::moveItems(std::vector<int> ids, int target, const QString& zone) 
         rebuild(); return; } }
   }
   { std::vector<int> fl; for (int f : followers(ids)) if (sc_->item(f)->parent != np) fl.push_back(f);   // (the service curves and walls of moved curves go along)
+    // (30.11 rec: an object's Transform modifiers beside it go with it — one left behind in the old group moved the object with that group)
+    for (int id : ids) { const Item* m = sc_->item(id); if (!m || (m->type != ItemType::IMesh && m->type != ItemType::Mesh)) continue;
+      for (const auto& [xid, x] : sc_->items) if (x.type == ItemType::XMod && x.raw.value("mesh").isDouble() && x.raw.value("mesh").toInt() == id && x.parent == m->parent && x.parent != np
+                                                  && std::find(ids.begin(), ids.end(), xid) == ids.end() && std::find(fl.begin(), fl.end(), xid) == fl.end()) fl.push_back(xid); }
     ids.insert(ids.end(), fl.begin(), fl.end()); }
   edit([&](Scene& s) {
     for (int id : ids) { Item* it = s.item(id); auto& old = kidsOf(s, it->parent); old.erase(std::remove(old.begin(), old.end(), id), old.end()); it->parent = np; }
@@ -1227,7 +1308,7 @@ void Outliner::groupSelection() {
   if (gid < 0) return;
   vp_->setSelectedItems({gid});
   const Item* g = sc_->item(gid);
-  ui::toast(tr("%1: %2 item%3 grouped%4").arg(g ? g->name : QString()).arg(ids.size()).arg(ids.size() == 1 ? "" : "s").arg(skipped ? tr(" (the rest are of the other column — left where they were)") : QString()));
+  ui::toast(tr("%1: %2 item%3 grouped%4").arg(g ? g->name : QString()).arg(ids.size()).arg(ids.size() == 1 ? "" : hm::pl("s")).arg(skipped ? tr(" (the rest are of the other column — left where they were)") : QString()));
 }
 
 // pid: the new parent cocoon (-1 — a trunk of its own); quiet — no commit / toast (P does a batch)
@@ -1291,7 +1372,7 @@ void Outliner::parentSelection() {
     std::vector<QString> done; int tid = target->id; QString tn = target->name;
     vp_->runEdit([&](Scene&, Selection&, const CurveCache&) { for (int id : ks) { QString n = sc_->item(id)->name; if (reparentCocoon(id, tid, true)) done.push_back(n); } return done.empty() ? QString("!") : QString(); }, true);
     vp_->sceneChanged(false);
-    if (!done.empty()) ui::toast(tr("%1 — branch%2 of %3").arg(done.size() > 1 ? tr("%1 cocoons").arg(done.size()) : done[0]).arg(done.size() > 1 ? "es" : "").arg(tn));
+    if (!done.empty()) ui::toast(tr("%1 — branch%2 of %3").arg(done.size() > 1 ? tr("%1 cocoons").arg(done.size()) : done[0]).arg(done.size() > 1 ? hm::pl("es") : "").arg(tn));
     if (ks.size() < rest.size()) ui::toast(tr("Only cocoons can be branches of a cocoon — the rest stayed where they were"));
     return;
   }
@@ -1312,7 +1393,7 @@ void Outliner::unparentSelection() {
     vp_->sceneChanged(false);
   }
   for (int id : top) { const Item* x = sc_->item(id); if (x->parent >= 0 && std::find(branches.begin(), branches.end(), id) == branches.end()) ids.push_back(id); }
-  if (!done.empty()) ui::toast(tr("%1 — a trunk%2 of %3 own").arg(done.size() > 1 ? tr("%1 cocoons").arg(done.size()) : done[0]).arg(done.size() > 1 ? "s" : "").arg(done.size() > 1 ? tr("their") : tr("its")));
+  if (!done.empty()) ui::toast(tr("%1 — a trunk%2 of %3 own").arg(done.size() > 1 ? tr("%1 cocoons").arg(done.size()) : done[0]).arg(done.size() > 1 ? hm::pl("s") : "").arg(done.size() > 1 ? tr("their") : tr("its")));
   if (!ids.empty()) moveItems(ids, -1, "root");
   else if (done.empty()) ui::toast(tr("Nothing to take out of a group"));
 }

@@ -1,4 +1,5 @@
 ﻿#include "app/ImportMesh.h"
+#include "core/Plural.h"
 #include "io/MeshImport.h"
 #include "scene/Convert.h"
 #include "scene/MeshCurves.h"
@@ -272,7 +273,7 @@ void importFilesImpl(const QStringList& files, bool asHead, Viewport* vp, Scene*
     auto B = importMesh(ext, bytes, &err, opt && !opt->groups);
     if (!B || B->pos.empty()) {                              // (no geometry: a file of curves — they become this program's curves)
       int n = 0; vp->runEdit([&](Scene& s, Selection&, const CurveCache&) -> QString { n = importFileCurves(s, ext, bytes, QFileInfo(f).completeBaseName());
-                  return n ? QObject::tr("%1 curve%2 from %3").arg(n).arg(n == 1 ? "" : "s").arg(QFileInfo(f).completeBaseName()) : QString(); });
+                  return n ? QObject::tr("%1 curve%2 from %3").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(QFileInfo(f).completeBaseName()) : QString(); });
       if (n) { curvesMade += n; continue; }
       ui::toast(QObject::tr("Could not load the file: %1").arg(err.isEmpty() ? QObject::tr("no meshes or curves in it") : err)); continue; }
     applySourceOptions(*B, src);
@@ -319,7 +320,7 @@ void importFilesImpl(const QStringList& files, bool asHead, Viewport* vp, Scene*
     }
     read.push_back(std::move(F));
   }
-  if (read.empty()) { if (curvesMade) ui::toast(QObject::tr("%1 curve%2 from the file — made this program's curves").arg(curvesMade).arg(curvesMade == 1 ? "" : "s")); return; }
+  if (read.empty()) { if (curvesMade) ui::toast(QObject::tr("%1 curve%2 from the file — made this program's curves").arg(curvesMade).arg(curvesMade == 1 ? "" : hm::pl("s"))); return; }
   const bool noGroups = split && !read[0].split;
   Box3 box; int made = 0; std::vector<int> ids; bool fitHead = false, empty = true;
   const Box3 before = sceneContentBox(*sc);                    // (what the scene had: the model of another scale is asked about)
@@ -344,7 +345,7 @@ void importFilesImpl(const QStringList& files, bool asHead, Viewport* vp, Scene*
     if (asHead) {
       const Part& p = read[0].parts[0]; int n = int(texSets(*p.poly).size());
       bool tex = p.look.value("tex").toBool();
-      return n > 1 || tex ? QObject::tr("Head: %1 texture set%2 — double-click ▦ in the outliner to set the maps").arg(n).arg(n == 1 ? "" : "s") : QString();
+      return n > 1 || tex ? QObject::tr("Head: %1 texture set%2 — double-click ▦ in the outliner to set the maps").arg(n).arg(n == 1 ? "" : hm::pl("s")) : QString();
     }
     const Part& p0 = read[0].parts[0];
     return read[0].split ? QObject::tr("Imported %1: %2 polygroups as separate meshes").arg(read[0].base).arg(read[0].parts.size())
@@ -361,7 +362,7 @@ void importFilesImpl(const QStringList& files, bool asHead, Viewport* vp, Scene*
     // an empty scene: the loop step from the head's height, as in the Wolfcut example (15.52 of 539.6 = 2.876 %)
     if (asHead && empty) { double h = (hb.empty() ? box : hb).size().y; if (h > 0) vp->setConv("step", h * 0.02876, true); }
   }
-  if (curvesMade) ui::toast(QObject::tr("%1 curve%2 from the file — made this program's curves").arg(curvesMade).arg(curvesMade == 1 ? "" : "s"));
+  if (curvesMade) ui::toast(QObject::tr("%1 curve%2 from the file — made this program's curves").arg(curvesMade).arg(curvesMade == 1 ? "" : hm::pl("s")));
 }
 }  // namespace
 
@@ -475,7 +476,7 @@ void topoImportFiles(const QStringList& files, const TopoImport& o, Viewport* vp
       if (!B || B->pos.empty()) {
         if (!importCurves(ext, bytes).empty()) {
           if (o.quiet || maraCurvesAsk(QFileInfo(f).fileName())) { vp->switchRoom("hair"); int n = 0; vp->runEdit([&](Scene& s, Selection&, const CurveCache&) -> QString { n = importFileCurves(s, ext, bytes, base);
-                            return n ? QObject::tr("%1 curve%2 from %3").arg(n).arg(n == 1 ? "" : "s").arg(base) : QString(); }); }
+                            return n ? QObject::tr("%1 curve%2 from %3").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(base) : QString(); }); }
           continue; }   // (the Topology room has no curves of its own)
         ui::toast(QObject::tr("Could not load the file%1").arg(err.isEmpty() ? QString() : ": " + err)); continue; } }
     const int nf = B->faceCount(), ntri = topo::triCount(*B);
@@ -492,7 +493,7 @@ void topoImportFiles(const QStringList& files, const TopoImport& o, Viewport* vp
       if (objects && dd.groups.size() > 1) for (size_t gi = 0; gi < dd.groups.size(); gi++) { auto P = std::make_shared<PolyMesh>(topo::decSubset(dd, int(gi), dd.groups[gi])); if (P->faceCount()) made.push_back({dd.groups[gi], {}, P, {}, true}); }
       else made.push_back({base, QJsonObject{{"ext", "hmesh"}, {"b64", QString::fromLatin1(topo::packHMesh(dd).toBase64())}}, std::make_shared<PolyMesh>(topo::decMesh(dd)), {}, false});
       msg = QObject::tr("Imported %1: %2 → %3 triangles").arg(base).arg(QLocale().toString(ntri)).arg(QLocale().toString(qlonglong(dd.idx.size() / 3)))
-          + (dd.twins ? QObject::tr(" · %1 identical part%2 decimated the same way").arg(dd.twins).arg(dd.twins == 1 ? "" : "s") : QString());
+          + (dd.twins ? QObject::tr(" · %1 identical part%2 decimated the same way").arg(dd.twins).arg(dd.twins == 1 ? "" : hm::pl("s")) : QString());
     } else if (objects && B->groupNames.size() > 1) {               // (each polygroup a mesh of its own, cut from the read mesh)
       for (size_t gi = 0; gi < B->groupNames.size(); gi++) {
         std::vector<char> keep(static_cast<size_t>(nf)); for (int k = 0; k < nf; k++) keep[size_t(k)] = B->faceGroup[size_t(k)] == int(gi);
@@ -517,12 +518,12 @@ void topoImportFiles(const QStringList& files, const TopoImport& o, Viewport* vp
         if (!m.poly->cornerNormal.empty()) it.raw.insert("smoothN", true);   // (the file's own normals: seen with smooth shading)
         box.unite(m.poly->bounds()); ids.push_back(it.id);
       }
-      if (o.curves) if (int n = importFileCurves(s, ext, bytes, base)) msg = (msg.isEmpty() ? QObject::tr("Imported %1").arg(base) : msg) + QObject::tr(" · %1 curve%2").arg(n).arg(n == 1 ? "" : "s");
+      if (o.curves) if (int n = importFileCurves(s, ext, bytes, base)) msg = (msg.isEmpty() ? QObject::tr("Imported %1").arg(base) : msg) + QObject::tr(" · %1 curve%2").arg(n).arg(n == 1 ? "" : hm::pl("s"));
       sel.anchors.clear(); sel.items = ids;
       if (!msg.isEmpty()) return msg;
       const PolyMesh& p0 = *made[0].poly;
       return made.size() > 1 ? QObject::tr("Imported %1: %2 meshes").arg(base).arg(made.size())
-                             : QObject::tr("Imported %1 (%2 vertices, %3 polygroup%4)%5").arg(base).arg(QLocale().toString(qlonglong(p0.pos.size()))).arg(p0.groupNames.size()).arg(p0.groupNames.size() == 1 ? "" : "s").arg(o.head ? QObject::tr(" — as the head") : QString());
+                             : QObject::tr("Imported %1 (%2 vertices, %3 polygroup%4)%5").arg(base).arg(QLocale().toString(qlonglong(p0.pos.size()))).arg(p0.groupNames.size()).arg(p0.groupNames.size() == 1 ? "" : hm::pl("s")).arg(o.head ? QObject::tr(" — as the head") : QString());
     });
     if (!o.head) if (auto k = offerFitScale(vp, before, box, base)) {   // (fitted: about the file's origin, through each mesh's Transform)
       vp->runEdit([&](Scene& s, Selection&, const CurveCache&) { scaleMeshes(s, ids, *k, Vec3(), Vec3()); return QObject::tr("%1 scaled ×%2 to the project").arg(base).arg(QString::number(*k, 'g', 4)); });

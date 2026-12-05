@@ -9,6 +9,7 @@
 //  Bridge — between two chains of edges (or the rims of two selections of polygons): rows of polygons, subdivided,
 //   bulged by the tension, turned by the spin steps.
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
 #include <deque>
@@ -221,7 +222,7 @@ QString Viewport::planeApply(int m, const Vec3& o, const Vec3& n, const Vec3& al
   }
   tt_.lastOp = "plane"; tt_.lastArgs = QJsonObject{{"o", v3(o)}, {"n", v3(n)}, {"along", v3(along)}};
   const QString what = ttools.planeMode == "split" ? tr(" — split apart") : ttools.planeMode == "removeA" ? tr(" — part A removed") : ttools.planeMode == "removeB" ? tr(" — part B removed") : QString();
-  return ttDone(m, E, B, tr("Plane Cut: %1 polygon%2 cut%3").arg(crossed).arg(crossed == 1 ? "" : "s").arg(what), ttools.planeSelCuts ? 'e' : 0, {}, cuts);
+  return ttDone(m, E, B, tr("Plane Cut: %1 polygon%2 cut%3").arg(crossed).arg(crossed == 1 ? "" : hm::pl("s")).arg(what), ttools.planeSelCuts ? 'e' : 0, {}, cuts);
 }
 
 // ---------- Bevel / Extrude, Inset ----------
@@ -266,7 +267,7 @@ QString Viewport::bevelApply(int m, double offset, bool inset) {
   std::vector<int> sel;
   if (inset) sel = all.top;
   else { if (ttools.bevSelTop) sel.insert(sel.end(), all.top.begin(), all.top.end()); if (ttools.bevSelSides) sel.insert(sel.end(), all.side.begin(), all.side.end()); if (ttools.bevSelBottom) sel.insert(sel.end(), all.bottom.begin(), all.bottom.end()); }
-  const QString msg = inset ? tr("Inset: %1 polygon%2").arg(faces.size()).arg(faces.size() == 1 ? "" : "s") : tr("Extruded: %1 polygon%2").arg(faces.size()).arg(faces.size() == 1 ? "" : "s");
+  const QString msg = inset ? tr("Inset: %1 polygon%2").arg(faces.size()).arg(faces.size() == 1 ? "" : hm::pl("s")) : tr("Extruded: %1 polygon%2").arg(faces.size()).arg(faces.size() == 1 ? "" : hm::pl("s"));
   if (!live) { tt_.lastOp = inset ? "inset" : "bevel"; }
   return ttDone(m, E, *src, live ? QString() : msg, 'f', sel, {}, !live);
 }
@@ -333,7 +334,7 @@ QString Viewport::bevelEdgesApply(int m, double offset) {
     if (a0 != b0) selE.push_back({a0, b0}); if (a1 != b1) selE.push_back({a1, b1});
   }
   if (!live) { tt_.lastSel = tsel_; tt_.lastOp = "bevel"; }
-  return ttDone(m, E, *src, live ? QString() : tr("Bevel: %1 edge%2 — a loop each side").arg(made).arg(made == 1 ? "" : "s"), 'e', {}, selE, !live);
+  return ttDone(m, E, *src, live ? QString() : tr("Bevel: %1 edge%2 — a loop each side").arg(made).arg(made == 1 ? "" : hm::pl("s")), 'e', {}, selE, !live);
 }
 
 // Inset on vertices: a circle of so many sides round each picked vertex (its polygons opened round it; the circle a
@@ -374,7 +375,7 @@ QString Viewport::insetCircles() {
   }
   if (!made) { ui::toast(tr("No vertex inside the mesh among the selected (the rim's are skipped)")); return "!"; }
   tt_.lastOp = "circles";
-  return ttDone(m, E, B, tr("%1 circle%2 of %3 sides").arg(made).arg(made == 1 ? "" : "s").arg(ttools.insCircleN), caps.empty() ? 0 : 'f', caps);
+  return ttDone(m, E, B, tr("%1 circle%2 of %3 sides").arg(made).arg(made == 1 ? "" : hm::pl("s")).arg(ttools.insCircleN), caps.empty() ? 0 : 'f', caps);
 }
 
 // ---------- Bridge ----------
@@ -418,7 +419,7 @@ QString Viewport::bridgeNow() {
     if (chk.size() == 4) made.push_back(E.addFace(q)); else if (chk.size() == 3) { std::vector<int> t3; for (int x : q) if (std::find(t3.begin(), t3.end(), x) == t3.end()) t3.push_back(x); made.push_back(E.addFace(t3)); } }
   if (made.empty()) return "!";
   tt_.lastOp = "bridge";
-  tt_.symNew = true; return ttDone(m, E, B, tr("Bridge: %1 polygon%2").arg(made.size()).arg(made.size() == 1 ? "" : "s"), 'f', made);
+  tt_.symNew = true; return ttDone(m, E, B, tr("Bridge: %1 polygon%2").arg(made.size()).arg(made.size() == 1 ? "" : hm::pl("s")), 'f', made);
 }
 
 // Bridge between chains of unlike counts: the rows to the first chain's count (each point where its share of the way
@@ -458,7 +459,7 @@ QString Viewport::bridgeUneven(int m, MeshEd& E, const PolyMesh& B, std::vector<
   }
   if (made.empty()) return "!";
   tt_.lastOp = "bridge";
-  tt_.symNew = true; return ttDone(m, E, B, tr("Bridge: %1 polygon%2 — %3 triangle%4 where the chains differ (%5 and %6 vertices)").arg(made.size()).arg(made.size() == 1 ? "" : "s").arg(tris).arg(tris == 1 ? "" : "s").arg(c1.size()).arg(c2.size()), 'f', made);
+  tt_.symNew = true; return ttDone(m, E, B, tr("Bridge: %1 polygon%2 — %3 triangle%4 where the chains differ (%5 and %6 vertices)").arg(made.size()).arg(made.size() == 1 ? "" : hm::pl("s")).arg(tris).arg(tris == 1 ? "" : hm::pl("s")).arg(c1.size()).arg(c2.size()), 'f', made);
 }
 
 // a setting of the tool changed: its last edit undone and made again with it (only while it is the last step)

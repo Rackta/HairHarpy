@@ -1,4 +1,6 @@
-﻿#include "scene/Tubes.h"
+﻿#include "scene/ParamGraph.h"
+#include "core/Plural.h"
+#include "scene/Tubes.h"
 #include "scene/Braid.h"
 #include "scene/Edit.h"
 #include <QColor>
@@ -82,7 +84,8 @@ double curlTurnsFor(const Extra& x, double len, const QJsonObject& tp) {
 }
 int extraRings(const std::vector<Extra>& ex, int NR, double len = 0, const QJsonObject& tp = {}) {
   double n = NR;
-  for (auto& x : ex) { if (x.kind == "curl") n = std::max(n, curlTurnsFor(x, len, tp) * clamp(num(x.p, "seg", 24), 4, 64) + 24); if (x.kind == "noise") n = std::max(n, (num(x.p, "freq", 0) ? num(x.p, "freq", 0) : 1) * 16 + 24); }
+  for (auto& x : ex) { if (x.kind == "curl") n = std::max(n, curlTurnsFor(x, len, tp) * pgraph::of(x.p, "d").maxv() * clamp(num(x.p, "seg", 24), 4, 64) + 24);
+    if (x.kind == "noise") n = std::max(n, (num(x.p, "freq", 0) ? num(x.p, "freq", 0) : 1) * pgraph::of(x.p, "freq").maxv() * 16 + 24); }   // (as dense as their graphs make them at the most)
   if (!(n >= 2)) n = 2;                                      // (NaN or a number too big for an int — a zero wire radius under a Pitch: capped before the cast, not after)
   return int(std::floor(std::min(n, 900.0) + 0.5));
 }
@@ -107,7 +110,7 @@ double four(const Extra& x, const char* key, double t) {
 double rootIn(double t) { return ease(clamp(t / 0.08, 0, 1)); }       // the root stays where it is
 
 double tubeRadius(const QJsonObject& p, double t) {
-  double r = tri(num(p, "r0", 0), num(p, "r1", 0), num(p, "r2", 0), t);
+  double r = tri(num(p, "r0", 0), num(p, "r1", 0), num(p, "r2", 0), t) * pgraph::at(p, "r", t);   // (× its graph along the lock)
   double L = clamp(num(p, "tipLen", 0.25), 0.01, 1);
   if (p.value("collapse").toBool() && t > 1 - L) { double u = (1 - t) / L; r *= u * (2 - u); }
   return std::max(r, 0.0);
@@ -117,7 +120,8 @@ double tubeRadius(const QJsonObject& p, double t) {
 // gets thinner so the surfaces just touch (only the thickness changes)
 void thinCrowded(const QJsonObject& tp, const Extra& x, const std::vector<Vec3>& P, std::vector<double>& thick, const std::vector<Extra>& ex) {
   const int n = int(P.size()); std::vector<double> L{0}; for (int i = 1; i < n; i++) L.push_back(L[size_t(i - 1)] + P[size_t(i)].distanceTo(P[size_t(i - 1)]));
-  auto r = [&](int i) { return tubeRadius(tp, double(i) / (n - 1)) * thick[size_t(i)]; };
+  std::vector<double> radAt(static_cast<size_t>(n)); for (int i = 0; i < n; i++) radAt[size_t(i)] = tubeRadius(tp, double(i) / (n - 1)) * thick[size_t(i)];
+  auto r = [&](int i) { return radAt[size_t(i)]; };
   int step = std::max(1, n / 400); std::vector<double> f(size_t(n), 1.0); double k = clamp(num(x.p, "thin", 0), 0, 1);
   for (int i = 0; i < n; i++) {
     double ri = r(i); if (!(ri > 0)) continue;
@@ -140,19 +144,24 @@ void applyExtras(const QJsonObject& tp, const std::vector<Extra>& ex, std::vecto
     if (x.kind == "noise") {
       double seed = num(p, "seed", 1) * 12.9898;
       auto ph = [&](int k) { return std::fmod(std::sin(seed * (k + 1) * 78.233) * 43758.5453, 2 * PI); };
+      // (each setting × its graph along the lock; the frequency's graph: the waves denser / sparser there — the phase its integral)
+      const pgraph::G gA = pgraph::of(p, "amp"), gF = pgraph::of(p, "freq"), gP = pgraph::of(p, "pure"), gX = pgraph::of(p, "sx"), gY = pgraph::of(p, "sy"), gR = pgraph::of(p, "rot");
+      std::vector<double> ph1(size_t(n), 0.0); for (int i = 1; i < n; i++) { const double t0 = double(i - 1) / (n - 1), t1 = double(i) / (n - 1); ph1[size_t(i)] = ph1[size_t(i - 1)] + (gF(t0) + gF(t1)) * 0.5 * (t1 - t0); }
       for (int i = 0; i < n; i++) {
-        double t = double(i) / (n - 1), w = extraWeight(x, t, ex) * rootIn(t) * orZero(p, "amp"); if (!w) continue;
-        double a = rad(tri(orZero(p, "rot0"), orZero(p, "rot1"), orZero(p, "rot2"), t)); const Frame& f = F[size_t(i)];
+        double t = double(i) / (n - 1), w = extraWeight(x, t, ex) * rootIn(t) * orZero(p, "amp") * gA(t); if (!w) continue;
+        double a = rad(tri(orZero(p, "rot0"), orZero(p, "rot1"), orZero(p, "rot2"), t) * gR(t)); const Frame& f = F[size_t(i)];
         Vec3 U = f.N * std::cos(a) + f.B * std::sin(a), Vv = f.B * std::cos(a) - f.N * std::sin(a);
-        double fr = orZero(p, "freq") ? orZero(p, "freq") : 1, q = 2 * PI * fr * t, k1 = clamp(orZero(p, "pure"), 0, 1);
+        double fr = orZero(p, "freq") ? orZero(p, "freq") : 1, q = 2 * PI * fr * (gF.on() ? ph1[size_t(i)] : t), k1 = clamp(orZero(p, "pure") * gP(t), 0, 1);
         double s1 = (0.75 * std::sin(q + ph(0)) + 0.25 * std::sin(2.13 * q + ph(1))) * (1 - k1) + std::sin(q + ph(0)) * k1;
         double s2 = (0.75 * std::sin(1.07 * q + ph(2)) + 0.25 * std::sin(2.71 * q + ph(3))) * (1 - k1) + std::cos(q + ph(0)) * k1;
-        off[size_t(i)] += U * (w * num(p, "sx", 1) * s1);
-        if (!p.value("plane").toBool()) off[size_t(i)] += Vv * (w * num(p, "sy", 1) * s2);
+        off[size_t(i)] += U * (w * num(p, "sx", 1) * gX(t) * s1);
+        if (!p.value("plane").toBool()) off[size_t(i)] += Vv * (w * num(p, "sy", 1) * gY(t) * s2);
       }
     }
     if (x.kind == "curl") {
       double th = rad(orZero(p, "phase"));
+      const pgraph::G gCr = pgraph::of(p, "r"), gCd = pgraph::of(p, "d"), gCt = pgraph::of(p, "thick"), gCs = pgraph::of(p, "spin");
+      auto coilRad = [&](double t) { return four(x, "r", t) * gCr(t); };   // (the coil radius × its graph)
       // anti-clipping 1 ("Smooth the path"): the spiral winds around a smoothed path (the root stays in place)
       std::vector<Frame> Gs; const std::vector<Frame>* G = &F;
       double sm = clamp(orZero(p, "smooth"), 0, 1);
@@ -173,7 +182,7 @@ void applyExtras(const QJsonObject& tp, const std::vector<Extra>& ex, std::vecto
         int k = std::max(1, int(std::floor(n * 0.02 + 0.5)));
         for (int i = 0; i < n; i++) {
           int a = std::max(0, i - k), b = std::min(n - 1, i + k); double ang = std::acos(clamp((*G)[size_t(a)].T.dot((*G)[size_t(b)].T), -1, 1));
-          double rho = (*G)[size_t(a)].p.distanceTo((*G)[size_t(b)].p) / std::max(ang, 1e-6), R0 = std::max(four(x, "r", double(i) / (n - 1)), 1e-9);
+          double rho = (*G)[size_t(a)].p.distanceTo((*G)[size_t(b)].p) / std::max(ang, 1e-6), R0 = std::max(coilRad(double(i) / (n - 1)), 1e-9);
           fac[size_t(i)] = 1 - shr * (1 - clamp((rho - 0.3 * R0) / (R0 * 2.7), 0.05, 1));
         }
         std::vector<double> pre{0}; int h2 = 3 * k; for (double v : fac) pre.push_back(pre.back() + v);
@@ -189,9 +198,10 @@ void applyExtras(const QJsonObject& tp, const std::vector<Extra>& ex, std::vecto
         const double loose = 1 + num(p, "tipLoose", 0) * ease(clamp((t - 0.7) / 0.3, 0, 1));   // (Loose tip: the last turns open out)
         const double unit = (ribbon ? std::max(tubeRadius(tp, t), 0.2 * wireR) : wireR) * loose;   // (a ribbon: the band's own width — the tube radius here — is the unit, so the stack narrows with the lock)
         double dth = pit > 0 ? 2 * PI * (*G)[size_t(i)].p.distanceTo((*G)[size_t(i - 1)].p) / std::max(pit * 2 * unit, 1e-12) : 2 * PI * four(x, "d", t) * 4 / (n - 1);
+        dth *= gCd(t);   // (the turns denser / sparser by their graph)
         if (cord && (t < endA || t > 1 - endB)) dth = 0;
         if (cord && pit > 0) {   // (while the coil is still narrower than the wire it winds slower: bent tighter than the wire is thick it would fold over itself)
-          const double Rnow = four(x, "r", t) * ease(clamp(std::abs(ths[size_t(i - 1)] - th0) / (2.5 * PI), 0, 1)), r = tubeRadius(tp, t), c = pit * 2 * wireR / (2 * PI);
+          const double Rnow = coilRad(t) * ease(clamp(std::abs(ths[size_t(i - 1)] - th0) / (2.5 * PI), 0, 1)), r = tubeRadius(tp, t), c = pit * 2 * wireR / (2 * PI);
           if (Rnow < 1.5 * r && c < 0.75 * r) dth *= c / (0.75 * r); }
         ths[size_t(i)] = ths[size_t(i - 1)] + dth * w * (p.value("rev").toBool() ? -1 : 1); }   // (rev: the spiral winds the other way)
       const double thEnd = ths[size_t(n - 1)], GROW = 2.5 * PI;
@@ -201,11 +211,11 @@ void applyExtras(const QJsonObject& tp, const std::vector<Extra>& ex, std::vecto
                                  : (endA > 0 ? ease(clamp(t / endA, 0, 1)) : 1.0) * (endB > 0 ? ease(clamp((1 - t) / endB, 0, 1)) : 1.0);
         // (a ribbon leaves its root winding out over three quarters of a turn, not straight out to the side)
         const double rIn = ribbon ? ease(clamp(std::abs(th - th0) / (1.5 * PI), 0, 1)) : cord ? 1.0 : rootIn(t);
-        const Frame& f = (*G)[size_t(i)]; double R = four(x, "r", t) * fac[size_t(i)] * w * rIn * ramp; coilR[size_t(i)] = R;
+        const Frame& f = (*G)[size_t(i)]; double R = coilRad(t) * fac[size_t(i)] * w * rIn * ramp; coilR[size_t(i)] = R;
         if (G != &F) off[size_t(i)] += ((*G)[size_t(i)].p - F[size_t(i)].p) * w;
         off[size_t(i)] += f.N * (R * std::cos(th)) + f.B * (R * std::sin(th));
-        twist[size_t(i)] += (p.value("follow").toBool() ? th : 0) + rad(orZero(p, "spin")) * w;
-        thick[size_t(i)] *= 1 + (num(p, "thick", 1) - 1) * w;
+        twist[size_t(i)] += (p.value("follow").toBool() ? th : 0) + rad(orZero(p, "spin") * gCs(t)) * w;
+        thick[size_t(i)] *= 1 + (num(p, "thick", 1) * gCt(t) - 1) * w;
         if (p.value("ribbon").toBool()) thick[size_t(i)] *= std::max(0.1, rIn);   // (the band starts as a point and widens as it winds out: wider than its own coil there it would fold over itself)
       }
     }
@@ -400,9 +410,10 @@ std::vector<std::vector<Vec3>> tubeRings(const Scene& sc, const Item& t, const s
   if (!ex.empty()) applyExtras(p, ex, F, twist, thick, center);
   auto P = tubeProfs(t);
   const int n1 = int(F.size()); std::vector<std::vector<Vec3>> out; out.reserve(size_t(n1));
+  const pgraph::G gRot = pgraph::of(p, "rot");   // (the rotation × its graph along the lock)
   for (int i = 0; i < n1; i++) {
     const Frame& f = F[size_t(i)]; double tt = double(i) / (n1 - 1), r = tubeRadius(p, tt) * (thick.empty() ? 1 : thick[size_t(i)]);
-    double a = rad(tri(orZero(p, "rot0"), orZero(p, "rot1"), orZero(p, "rot2"), tt)) + (twist.empty() ? 0 : twist[size_t(i)]);
+    double a = rad(tri(orZero(p, "rot0"), orZero(p, "rot1"), orZero(p, "rot2"), tt) * gRot(tt)) + (twist.empty() ? 0 : twist[size_t(i)]);
     Vec3 nn = f.N * std::cos(a) + f.B * std::sin(a), b = f.B * std::cos(a) - f.N * std::sin(a);
     std::vector<Vec3> ring;
     for (size_t j = 0; j < P[0].size(); j++) {
@@ -537,7 +548,7 @@ QString pasteModifier(Scene& sc, const CurveCache& cc, Selection& sel, const Cli
     made.push_back(t);
   }
   sel.anchors.clear(); sel.items = made;
-  return QObject::tr("Modifier pasted onto %1 curve%2").arg(made.size()).arg(made.size() > 1 ? "s" : "");
+  return QObject::tr("Modifier pasted onto %1 curve%2").arg(made.size()).arg(made.size() > 1 ? hm::pl("s") : "");
 }
 
 // Convert to the usual workflow: a curve along every profile corner (anchors where the source curve has them, plus a few

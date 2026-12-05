@@ -16,6 +16,7 @@
 //  Smooth EdgeChain: the selected edges → a curve (Shift+RMB) the chain follows; its anchors dragged (a click on the
 //   curve — a new one), smoothed, the edges evened along it.
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include <QCursor>
 #include <QGuiApplication>
 #include "ui/Pie.h"
@@ -190,7 +191,7 @@ void Viewport::loadModelPrefs() {
   auto d = [&](const char* k, double& v, double lo, double hi) { if (s.contains(k)) v = std::clamp(s.value(k).toDouble(v), lo, hi); };
   auto i = [&](const char* k, int& v, int lo, int hi) { if (s.contains(k)) v = std::clamp(s.value(k).toInt(v), lo, hi); };
   auto b = [&](const char* k, bool& v) { if (s.contains(k)) v = s.value(k).toBool(v); };
-  d("normSmooth", T.normSmooth, 0, 1); b("normHardBorder", T.normHardBorder); if (const QString nm = s.value("normMode").toString(); nm == "sphere" || nm == "face") T.normMode = nm; d("normNose", T.normNose, 0, 2); d("nBrushVal", T.nBrushVal, 0, 1);
+  d("normSmooth", T.normSmooth, 0, 1); b("normHardBorder", T.normHardBorder); if (const QString nm = s.value("normMode").toString(); nm == "sphere" || nm == "face" || nm == "tube") T.normMode = nm; d("normNose", T.normNose, 0, 2); d("nBrushVal", T.nBrushVal, 0, 1); if (const QString sp = s.value("shapePlane").toString(); sp == "xy" || sp == "xz" || sp == "yz") T.shapePlane = sp;
   d("optWeld", T.optWeld, 1e-6, 1e4); T.fixSplit = s.value("fixSplit").toBool(true); T.fixWeld = s.value("fixWeld").toBool(true); T.fixDoubles = s.value("fixDoubles").toBool(true); T.fixManifold = s.value("fixManifold").toBool(true); T.fixOrient = s.value("fixOrient").toBool(true); T.optMidSide = s.value("optMidSide").toBool(false); T.optMode = s.value("optMode").toString("safe") == "merge" ? "merge" : "safe"; i("mirAxis", T.mirAxis, 0, 2); b("mirLocal", T.mirLocal); i("mirCount", T.mirCount, 2, 64); d("normLen", T.normLen, 0.01, 10); d("normOp", T.normOp, 0.05, 1); b("normShow", T.normShow);
   { QString t = s.value("mirType").toString("mirror"); T.mirType = t == "radial" || t == "radialMirror" || t == "radialHalf" ? t : "mirror"; }
   T.mirReplace = s.value("mirReplace").toBool(false); T.mirNormals = s.value("mirNormals").toBool(true);
@@ -220,7 +221,7 @@ void Viewport::saveModelPrefs() const {
     {"bevOffset", T.bevOffset}, {"bevBevel", T.bevBevel}, {"bevSeg", T.bevSeg}, {"bevTop", T.bevTop}, {"bevBottom", T.bevBottom}, {"bevSmart", T.bevSmart}, {"bevProp", T.bevProp},
     {"bevSelSides", T.bevSelSides}, {"bevSelTop", T.bevSelTop}, {"bevSelBottom", T.bevSelBottom},
     {"insOffset", T.insOffset}, {"insDepth", T.insDepth}, {"insSeg", T.insSeg}, {"insGroups", T.insGroups}, {"insScale", T.insScale}, {"insCircleR", T.insCircleR}, {"insCircleN", T.insCircleN}, {"insCircleHole", T.insCircleHole},
-    {"scisPx", T.scisPx}, {"scisProfile", T.scisProfile}, {"scisMode", T.scisMode}, {"nBrushVal", T.nBrushVal}, {"brSeg", T.brSeg}, {"brTension", T.brTension}, {"brSpin", T.brSpin}, {"brReverse", T.brReverse}, {"brKeep", T.brKeep}, {"fillMode", T.fillMode}, {"fillSub", T.fillSub}, {"fillFlow", T.fillFlow}, {"optWeld", T.optWeld}, {"chainAnchor", T.chainAnchor}, {"subdLevels", T.subdLevels}, {"subdSmooth", T.subdSmooth}, {"mirAxis", T.mirAxis}, {"mirCount", T.mirCount}, {"mirType", T.mirType}, {"mirReplace", T.mirReplace}, {"mirLocal", T.mirLocal}, {"fixSplit", T.fixSplit}, {"fixWeld", T.fixWeld}, {"fixDoubles", T.fixDoubles}, {"fixManifold", T.fixManifold}, {"fixOrient", T.fixOrient}, {"optMidSide", T.optMidSide}, {"optMode", T.optMode}, {"mirNormals", T.mirNormals}, {"normLen", T.normLen}, {"normOp", T.normOp}, {"normShow", T.normShow}, {"normSmooth", T.normSmooth}, {"normMode", T.normMode}, {"normNose", T.normNose}, {"normHardBorder", T.normHardBorder}}).toJson(QJsonDocument::Compact));
+    {"scisPx", T.scisPx}, {"scisProfile", T.scisProfile}, {"scisMode", T.scisMode}, {"nBrushVal", T.nBrushVal}, {"shapePlane", T.shapePlane}, {"brSeg", T.brSeg}, {"brTension", T.brTension}, {"brSpin", T.brSpin}, {"brReverse", T.brReverse}, {"brKeep", T.brKeep}, {"fillMode", T.fillMode}, {"fillSub", T.fillSub}, {"fillFlow", T.fillFlow}, {"optWeld", T.optWeld}, {"chainAnchor", T.chainAnchor}, {"subdLevels", T.subdLevels}, {"subdSmooth", T.subdSmooth}, {"mirAxis", T.mirAxis}, {"mirCount", T.mirCount}, {"mirType", T.mirType}, {"mirReplace", T.mirReplace}, {"mirLocal", T.mirLocal}, {"fixSplit", T.fixSplit}, {"fixWeld", T.fixWeld}, {"fixDoubles", T.fixDoubles}, {"fixManifold", T.fixManifold}, {"fixOrient", T.fixOrient}, {"optMidSide", T.optMidSide}, {"optMode", T.optMode}, {"mirNormals", T.mirNormals}, {"normLen", T.normLen}, {"normOp", T.normOp}, {"normShow", T.normShow}, {"normSmooth", T.normSmooth}, {"normMode", T.normMode}, {"normNose", T.normNose}, {"normHardBorder", T.normHardBorder}}).toJson(QJsonDocument::Compact));
 }
 
 // ---------- helpers ----------
@@ -267,7 +268,21 @@ Vec3 Viewport::ttFreePoint(const QPointF& mp, int m) const {
 Viewport::TTPt Viewport::ttPickPt(const QPointF& mp, int m, bool anchors, bool back) const {
   ProfScope prof_("ttPickPt");
   TTPt p; Projector P = projector();
-  auto ghost = [&](Vec3& g) { return ghostVertAt(mp, 10, g) || ghostEdgeAt(mp, 6, g); };   // (Topology Ghost: its vertex, else its edge — before the bare surface)
+  // (an Array's / a virtual symmetry's copies of the mesh worked on: a copy's vertex under the pointer, else a copy's edge —
+  // the point is put there, so what is drawn meets the neighbouring copy; Apply welds them)
+  auto copyAt = [&](Vec3& g) -> bool {
+    const Item* mi = m >= 0 ? scene_->item(m) : nullptr; if (!mi || !baseOf(*mi)) return false;
+    const auto Ts = meshmods::meshCopies(*scene_, *mi); if (Ts.empty()) return false;   // (every copy it is shown with — nested groups mixed)
+    const auto W = ttWorld(m); auto T = topo::ttopo(baseSp(*mi)); bool hit = false; double bd = 10, bz = 1e300;
+    for (const Affine& A : Ts) for (int v = 0; v < T->n; v++) { const Vec3 w = A.apply(W[size_t(v)]); const ScreenPt sp = P.toScreen(w); if (sp.z >= 1) continue;
+      const double d = std::hypot(sp.x - mp.x(), sp.y - mp.y()); if (d >= 10) continue;
+      if (!hit || d < bd - 1.5 || (d < bd + 1.5 && sp.z < bz)) { hit = true; bd = d; bz = sp.z; g = w; } }   // (two on top of each other on the screen: the nearer one)
+    if (hit) return true;
+    double de = 6;
+    for (const Affine& A : Ts) for (int e = 0; e < T->ne; e++) { const Vec3 a = A.apply(W[size_t(T->ea[size_t(e)])]), b = A.apply(W[size_t(T->eb[size_t(e)])]); const ScreenPt sa = P.toScreen(a), sb = P.toScreen(b); if (sa.z >= 1 || sb.z >= 1) continue;
+      double t; const double d = segDistT(mp.x(), mp.y(), sa.x, sa.y, sb.x, sb.y, &t); if (d < de) { de = d; g = a + (b - a) * t; hit = true; } }
+    return hit; };
+  auto ghost = [&](Vec3& g) { return copyAt(g) || ghostVertAt(mp, 10, g) || ghostEdgeAt(mp, 6, g); };   // (a copy's vertex / edge; Topology Ghost: its vertex, else its edge — before the bare surface)
   if (anchors) for (size_t i = 0; i < tt_.anchors.size(); i++) { ScreenPt s = P.toScreen(tt_.anchors[i]); if (s.z < 1 && std::hypot(s.x - mp.x(), s.y - mp.y()) < 10) { p.anchor = int(i); p.w = tt_.anchors[i]; return p; } }
   const Item* it = m >= 0 ? scene_->item(m) : nullptr; if (!it) { Vec3 g; p.w = ghost(g) ? g : ttFreePoint(mp, m); return p; }
   auto r = tPick(mp, {m});
@@ -718,7 +733,7 @@ QString Viewport::penFillHoleMake(const QPointF& mp) {
     if (n % 2) { const int fi = E.addFace({cv, rim[n - 1], rim[0]}); faceCam(E, fi, Mi.inverse(), cam_); made.push_back(fi); }
     if (ba >= 0) tt_.anchors.erase(tt_.anchors.begin() + ba);
   }
-  tt_.symNew = true; return ttDone(m, E, *baseOf(*it), tr("The hole filled: %1 polygon%2").arg(made.size()).arg(made.size() == 1 ? "" : "s"));
+  tt_.symNew = true; return ttDone(m, E, *baseOf(*it), tr("The hole filled: %1 polygon%2").arg(made.size()).arg(made.size() == 1 ? "" : hm::pl("s")));
 }
 
 // Shift+RMB: the polygon of the points round the pointer — anchors and the rim's vertices within the fill radius,
@@ -788,11 +803,11 @@ QString Viewport::penDelete(const TTPt& p, int f) {
   if (n + melted == int(E.f.size())) { ui::toast(tr("That is the whole mesh")); return "!"; }
   E.removeFaces(del);
   if (melted && !n && !dissolved) return ttDone(m, E, B, melted == 1 ? tr("Edge deleted — the two polygons one") : tr("Edges deleted — %1 pairs of polygons made one each").arg(melted));
-  if (dissolved && !n && !melted) return ttDone(m, E, B, tr("Vertex dissolved — %1 polygon%2 kept").arg(dissolved).arg(dissolved == 1 ? "" : "s"));
-  return ttDone(m, E, B, tr("Deleted: %1 polygon%2").arg(n).arg(n == 1 ? "" : "s"));
+  if (dissolved && !n && !melted) return ttDone(m, E, B, tr("Vertex dissolved — %1 polygon%2 kept").arg(dissolved).arg(dissolved == 1 ? "" : hm::pl("s")));
+  return ttDone(m, E, B, tr("Deleted: %1 polygon%2").arg(n).arg(n == 1 ? "" : hm::pl("s")));
 }
 
-QString Viewport::penDeleteAnchors() { const int n = int(tt_.anchors.size()); tt_.anchors.clear(); tt_.chain.erase(std::remove_if(tt_.chain.begin(), tt_.chain.end(), [](const TTPt& p) { return p.anchor >= 0; }), tt_.chain.end()); ttTouch(); emit topoState(); return tr("%1 anchor%2 deleted").arg(n).arg(n == 1 ? "" : "s"); }
+QString Viewport::penDeleteAnchors() { const int n = int(tt_.anchors.size()); tt_.anchors.clear(); tt_.chain.erase(std::remove_if(tt_.chain.begin(), tt_.chain.end(), [](const TTPt& p) { return p.anchor >= 0; }), tt_.chain.end()); ttTouch(); emit topoState(); return tr("%1 anchor%2 deleted").arg(n).arg(n == 1 ? "" : hm::pl("s")); }
 
 // ---------- Loop ----------
 QString Viewport::loopApply(int m, int e, double t0, bool selectNew, int cuts, bool parallel) {
@@ -800,7 +815,9 @@ QString Viewport::loopApply(int m, int e, double t0, bool selectNew, int cuts, b
   auto Bs = baseSp(*it); const PolyMesh& B = *Bs; auto T = topo::ttopo(Bs);
   if (e < 0 || e >= T->ne) return "!";                            // (an edge number not of this mesh)
   const int ea0 = T->ea[size_t(e)], eb0 = T->eb[size_t(e)];
-  if (tool_ == "tpen" && cuts == 1) {   // (PolyPen's Ctrl+Shift on an edge of an n-gon: a cut from that point to the corner that leaves a quad)
+  // (PolyPen's Ctrl+Shift on an edge of an n-gon with no loop to cut across it — no quad on its other side: a cut from that
+  // point to the corner that leaves a quad. A loop there is — the loop, as its preview showed: not the n-gon cut instead)
+  if (tool_ == "tpen" && cuts == 1 && ringOf(*T, e, &B.pos).el.size() <= 1) {
     MeshEd E0 = MeshEd::from(B); int nf = -1; for (int f : E0.facesOfEdge(ea0, eb0)) if (E0.f[size_t(f)].v.size() > 4) { nf = f; break; }
     if (nf >= 0) {
       const int p = E0.splitEdge(ea0, eb0, std::clamp(t0, 0.02, 0.98)); const auto vs = E0.f[size_t(nf)].v; const int n = int(vs.size());
@@ -857,7 +874,7 @@ QString Viewport::loopApply(int m, int e, double t0, bool selectNew, int cuts, b
   }
   if (made.empty()) return "!";
   tt_.lastOp = "loop"; tt_.lastArgs = QJsonObject{{"a", ea0}, {"b", eb0}, {"t", tt_.lt}, {"sel", selectNew}};
-  return ttDone(m, E, B, tr("%1 loop%2 cut across %3 polygon%4").arg(cuts).arg(cuts == 1 ? "" : "s").arg(nfc).arg(nfc == 1 ? "" : "s"), selectNew ? 'e' : 0, {}, made);
+  return ttDone(m, E, B, tr("%1 loop%2 cut across %3 polygon%4").arg(cuts).arg(cuts == 1 ? "" : hm::pl("s")).arg(nfc).arg(nfc == 1 ? "" : hm::pl("s")), selectNew ? 'e' : 0, {}, made);
 }
 
 // ---------- Knife ----------
@@ -987,7 +1004,7 @@ QString Viewport::knifeCut() {
   tt_.kUndo.clear(); tt_.kRedo.clear();
   const auto drawn = tt_.kc;                                      // (kept: Ctrl+Z on this cut puts the curves back to be drawn right)
   tt_.kc.clear(); tt_.kcur = -1;
-  const QString res = ttDone(m, E, B, tr("Knife: %1 polygon cut%2").arg(cutsMade).arg(cutsMade == 1 ? "" : "s") + (hiddenSkipped ? tr(" · %1 crossing%2 behind the mesh left whole").arg(hiddenSkipped).arg(hiddenSkipped == 1 ? "" : "s") : QString()) + (tidied ? tr(" · %1 extra split%2: no n-gons left").arg(tidied).arg(tidied == 1 ? "" : "s") : QString()));
+  const QString res = ttDone(m, E, B, tr("Knife: %1 polygon cut%2").arg(cutsMade).arg(cutsMade == 1 ? "" : hm::pl("s")) + (hiddenSkipped ? tr(" · %1 crossing%2 behind the mesh left whole").arg(hiddenSkipped).arg(hiddenSkipped == 1 ? "" : hm::pl("s")) : QString()) + (tidied ? tr(" · %1 extra split%2: no n-gons left").arg(tidied).arg(tidied == 1 ? "" : hm::pl("s")) : QString()));
   tt_.kcCut = drawn; tt_.kcCutIdx = histIdx_;
   return res;
 }
@@ -1098,7 +1115,7 @@ bool Viewport::topoToolPress(QMouseEvent* e) {
   if (tool_ == "tpen" && topoMode == "object") setTopoMode(lastEditMode_, true);   // (PolyPen from Object: the edit mode last used)
   auto startDrag = [&](int kind) { tt_.drag = kind; td_ = {}; td_.type = 20; drag_ = Drag::Topo; };
   const bool loopMode = tool_ == "tloop" || (tool_ == "tpen" && ctrl && shift);
-  if (loopMode) { if (tt_.le >= 0 && hovM == m) loopApply(m, tt_.le, tt_.lt, false, ttools.loopCuts, ttools.loopParallel || tt_.lctrl); tt_.le = -1; tt_.loopPrev.clear(); ttTouch(); return true; }
+  if (loopMode) { if (tt_.le >= 0 && hovM == m) loopApply(m, tt_.le, tt_.lt, false, ttools.loopCuts, ttools.loopParallel || tt_.lctrl); tt_.le = -1; tt_.loopPrev.clear(); tt_.loopHud = false; ttTouch(); return true; }
   if (tool_ == "tpen") {
     if (shift) { const Vec3 w = ttFreePoint(mp, m); if (fpRefused_) { ui::hud(tr("Not on the back or the inside of a reference — put the point on its outer side"), 1500); return true; } tt_.anchors.push_back(w); penAnchorHist_ = histIdx_; ttTouch(); emit topoState(); ui::hud(tr("Anchor %1 — Shift+RMB between points fills a polygon").arg(tt_.anchors.size()), 1200); return true; }
     fpRefused_ = false; tt_.hf = -1; tt_.pressPt = ttPickPt(mp, m, true, ctrl); tt_.pressF = tt_.hf;
@@ -1167,7 +1184,7 @@ bool Viewport::topoToolMove(const QPointF& mp, Qt::KeyboardModifiers mods) {
   if (tool_ == "tpatch") return patchMove(mp);
   if (tool_ == "tlobe") return lobeMove(mp);
   const int m = tt_.m >= 0 && scene_->item(tt_.m) ? tt_.m : topoMesh();
-  if (drag_ == Drag::Topo && td_.type == 20 && tt_.drag >= 13 && tt_.drag <= 16) { shapeMove(mp); return true; }   // (Edge Shaper, Slide, Normals, Optimize's circle)
+  if (drag_ == Drag::Topo && td_.type == 20 && tt_.drag >= 13 && tt_.drag <= 17) { shapeMove(mp); return true; }   // (Edge Shaper, Slide, Normals, Optimize's circle)
   if (drag_ == Drag::Topo && td_.type == 20 && tt_.drag == 22) {   // (the alignment brush: along the stroke, steps of a third of its radius)
     const int n = std::max(1, int(std::ceil(std::hypot(mp.x() - tt_.p1.x(), mp.y() - tt_.p1.y()) / std::max(2.0, brushR / 3))));
     for (int i = 1; i <= n; i++) nAlignDab(tt_.p1 + (mp - tt_.p1) * (double(i) / n), tt_.ctrl);
@@ -1249,6 +1266,7 @@ bool Viewport::topoToolMove(const QPointF& mp, Qt::KeyboardModifiers mods) {
   if (loopMode) {
     const int lm = topoMesh() >= 0 ? topoMesh() : m;   // (the mesh a click will cut: the active one — the edge found on it)
     Item* it = scene_->item(lm); auto r = it ? tPick(mp, {lm}) : std::nullopt; tt_.loopPrev.clear(); tt_.le = -1;
+    if ((!r || r->e < 0) && tt_.loopHud) { ui::hud({}); tt_.loopHud = false; }   // (off the mesh's edges: its line gone with the preview)
     if (r && r->e >= 0) {
       auto T = topo::ttopo(baseSp(*it)); const auto W = ttWorld(lm); Projector P = projector();
       const int e = r->e; ScreenPt a = P.toScreen(W[size_t(T->ea[size_t(e)])]), b = P.toScreen(W[size_t(T->eb[size_t(e)])]); double t; segDistT(mp.x(), mp.y(), a.x, a.y, b.x, b.y, &t);
@@ -1270,11 +1288,21 @@ bool Viewport::topoToolMove(const QPointF& mp, Qt::KeyboardModifiers mods) {
         if (R.closed && !L.empty()) L.push_back(L[0]);
         tt_.loopPrev.push_back(L); }
       tt_.loopClosed = R.closed;
-      ui::hud(tr("Loop: %1 cut%2 · %3% · wheel — cuts · Shift — marks · Ctrl — parallel").arg(cuts).arg(cuts == 1 ? "" : "s").arg(int(std::lround(t * 100))));
+      if (tool_ == "tpen" && cuts == 1 && R.el.size() <= 1) {   // (no loop: the n-gon cut a click makes — from the point to the corner that leaves a quad — shown instead)
+        const int a0 = T->ea[size_t(e)], b0 = T->eb[size_t(e)];
+        for (int f : {T->ef0[size_t(e)], T->ef1[size_t(e)]}) { if (f < 0 || T->faceSize(f) <= 4) continue;
+          std::vector<int> vs; for (int k = T->fo[size_t(f)]; k < T->fo[size_t(f) + 1]; k++) vs.push_back(T->fv[size_t(k)]);
+          const int n0 = int(vs.size()); int ins = -1; for (int i = 0; i < n0; i++) { const int x = vs[size_t(i)], y = vs[size_t((i + 1) % n0)]; if ((x == a0 && y == b0) || (x == b0 && y == a0)) ins = i + 1; }
+          if (ins < 0) continue; vs.insert(vs.begin() + ins, -1); const int n = n0 + 1, k = ins;
+          const Vec3 p = W[size_t(a0)] + (W[size_t(b0)] - W[size_t(a0)]) * std::clamp(t, 0.02, 0.98);
+          const int w1 = vs[size_t((k + 3) % n)], w2 = vs[size_t((k - 3 + 2 * n) % n)]; if (w1 < 0 || w2 < 0) continue;
+          const int w = p.distanceTo(W[size_t(w1)]) <= p.distanceTo(W[size_t(w2)]) ? w1 : w2;
+          tt_.loopPrev = {{p, W[size_t(w)]}}; tt_.loopClosed = false; break; } }
+      ui::hud(tr("Loop: %1 cut%2 · %3% · wheel — cuts · Shift — marks · Ctrl — parallel").arg(cuts).arg(cuts == 1 ? "" : hm::pl("s")).arg(int(std::lround(t * 100)))); tt_.loopHud = true;
     }
     ttTouch(); return true;
   }
-  if (tool_ == "tpen") { tt_.loopPrev.clear(); tt_.le = -1; tt_.hf = -1; tt_.hov = ttPickPt(mp, m, true, mods & Qt::ControlModifier); tt_.hovOn = true; ttTouch(); return true; }   // (Ctrl+Shift let go: no loop cut shown)
+  if (tool_ == "tpen") { if (tt_.loopHud) { ui::hud({}); tt_.loopHud = false; } tt_.loopPrev.clear(); tt_.le = -1; tt_.hf = -1; tt_.hov = ttPickPt(mp, m, true, mods & Qt::ControlModifier); tt_.hovOn = true; ttTouch(); return true; }   // (Ctrl+Shift let go: no loop cut shown)
   if (tool_ == "tweld" && tsel_.id == m && tSelVerts(m).size() >= 2) ttTouch();   // (Weld: the preview follows the pointer)
   if (tool_ == "treveal") { overlayRev_++; requestUpdate(); return true; }   // (its circle follows)
   if (tool_ == "tknife" || tool_ == "tplane") { overlayRev_++; requestUpdate(); return true; }
@@ -1286,7 +1314,7 @@ bool Viewport::topoToolRelease(const QPointF& mp) {
   if (tool_ == "tpatch") return patchRelease(mp);
   if (tool_ == "tlobe") return lobeRelease(mp);
   const int m = tt_.m; Item* it = m >= 0 ? scene_->item(m) : nullptr; const int kind = tt_.drag; tt_.drag = 0;
-  if (kind >= 13 && kind <= 16) { tt_.drag = kind; shapeRelease(); return true; }
+  if (kind >= 13 && kind <= 17) { tt_.drag = kind; shapeRelease(); return true; }
   if (kind == 21) { revealApply(); ttTouch(); return true; }
   if (kind == 22) { nAlignEnd(); return true; }                   // (the alignment brush: the stroke kept — the last averaging made again with it)        // (Reveal Brush: the stroke's polygons made, one undo step)
   if (kind == 19) {                                                // (Weld: a click picks the vertex; let go on another — welded onto it)
@@ -1321,6 +1349,8 @@ bool Viewport::topoToolRelease(const QPointF& mp) {
         if (has) for (int k = s0; k < e0; k++) for (int k2 = s0; k2 < e0; k2++) if (mv.count(B0.faceVerts[size_t(k)])) own[B0.faceVerts[size_t(k)]].insert(B0.faceVerts[size_t(k2)]); }
       auto seen = [&](const Vec3& p) { return ttSeen(p, m); };   // (not one behind the surface — its own or a reference's)
       std::vector<std::pair<Vec3, Vec3>> doubt, doubtMir; std::set<int> doubtTo;   // (within the weld radius but not for sure — its own polygon's vertex, one behind the surface, past the narrowed radius: asked)
+      const size_t cpN = it->poly && !B0.pos.empty() && it->poly->pos.size() > B0.pos.size() && it->poly->pos.size() % B0.pos.size() == 0 ? B0.pos.size() : 0;   // (the copies after its own vertices)
+      std::vector<std::pair<int, Vec3>> onCopy;
       for (int v : tt_.verts) { if (size_t(v) >= W.size()) continue; int target = -1; ScreenPt sv = P.toScreen(W[size_t(v)]); const auto& ov = own[v];
         // (the weld radius no wider than about half its shortest side on the screen: small parts — an eyelid, a nostril — not
         // welded to their own neighbours that happen to lie within it)
@@ -1329,6 +1359,11 @@ bool Viewport::topoToolRelease(const QPointF& mp) {
         for (size_t w = 0; w < W.size(); w++) { if (mv.count(int(w)) || !used[w]) continue; ScreenPt s = P.toScreen(W[w]); const double d = std::hypot(s.x - sv.x, s.y - sv.y); if (s.z < 1 && d < (ov.count(int(w)) ? std::min(bd, 4.0) : bd) && W[w].distanceTo(W[size_t(v)]) <= far4 && seen(W[w])) { bd = d; target = int(w); } }
         if (target >= 0) { to[size_t(v)] = target; n++; continue; }
         if (sv.z >= 1) continue;
+        if (cpN) {   // (none of its own: a vertex of the mesh's Array / symmetry copies near it — put right onto it, not welded: a copy is not the mesh's own)
+          double cd = ttools.penWeld; int ct = -1; const auto& CP = it->poly->pos;
+          for (size_t c = cpN; c < CP.size(); c++) { if (mv.count(int(c % cpN))) continue; const ScreenPt s = P.toScreen(CP[c]); const double d = std::hypot(s.x - sv.x, s.y - sv.y);
+            if (s.z < 1 && d < cd && CP[c].distanceTo(W[size_t(v)]) <= far4) { cd = d; ct = int(c); } }
+          if (ct >= 0) { onCopy.push_back({v, CP[size_t(ct)]}); continue; } }
         double dd = ttools.penWeld; int maybe = -1;
         const double near3 = ttools.penWeld * 2 * worldPerPixelAt(W[size_t(v)]);   // (near in space too: not one on the far side of the mesh that only lines up with it on the screen)
         for (size_t w = 0; w < W.size(); w++) { if (mv.count(int(w)) || !used[w]) continue; const ScreenPt s = P.toScreen(W[w]); const double d = std::hypot(s.x - sv.x, s.y - sv.y); if (s.z < 1 && d < dd && (!ov.count(int(w)) || d < 8) && W[w].distanceTo(W[size_t(v)]) <= near3) { dd = d; maybe = int(w); } }   // (its own polygon.s vertex: asked only when put close onto it)
@@ -1336,6 +1371,9 @@ bool Viewport::topoToolRelease(const QPointF& mp) {
           const auto& Sp = tt_.symPairs;   // (Symmetry: the twins' weld asked with it — welded together on Weld)
           if (size_t(v) < Sp.size() && size_t(maybe) < Sp.size()) { const int pv = Sp[size_t(v)], pt = Sp[size_t(maybe)];
             if (pv >= 0 && pt >= 0 && pv != v && pv != pt && pv != maybe && pt != v && size_t(pv) < W.size() && size_t(pt) < W.size()) doubtMir.push_back({W[size_t(pv)], W[size_t(pt)]}); } } }
+      if (!onCopy.empty()) { const Affine Mi = meshmods::meshMatrix(*scene_, *it).inverse(); std::vector<Vec3> Pn = baseOf(*it)->pos;
+        for (auto& [v, w] : onCopy) if (size_t(v) < Pn.size()) Pn[size_t(v)] = Mi.apply(w);
+        topoLive(m, Pn); if (!n) ui::hud(onCopy.size() == 1 ? tr("Put onto the copy's vertex") : tr("Put onto the copy's vertices: %1").arg(onCopy.size()), 1200); }
       if (n && !tt_.symPairs.empty()) { const auto& Sp = tt_.symPairs; const auto t0 = to;   // (Symmetry: the mirror vertex welded onto the target's mirror too)
         for (int v : tt_.verts) { if (size_t(v) >= t0.size() || t0[size_t(v)] < 0 || size_t(v) >= Sp.size()) continue; const int pv = Sp[size_t(v)], pt = size_t(t0[size_t(v)]) < Sp.size() ? Sp[size_t(t0[size_t(v)])] : -1;
           if (pv >= 0 && pt >= 0 && pv != v && pv != pt && size_t(pv) < to.size() && to[size_t(pv)] < 0 && (size_t(pt) >= to.size() || to[size_t(pt)] != pv)) to[size_t(pv)] = pt; } }
@@ -1527,11 +1565,11 @@ bool Viewport::topoToolKey(int key, Qt::KeyboardModifiers mods) {
 bool Viewport::topoToolWheel(int steps, Qt::KeyboardModifiers mods) {
   const bool smoothing = drag_ == Drag::Topo && td_.type == 8, bare = !(mods & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier));
   if (tool_ == "tpen" && (mods & Qt::ControlModifier) && !(mods & (Qt::ShiftModifier | Qt::AltModifier))) {   // (PolyPen: Ctrl+wheel — the RMB brush's kind)
-    static const char* K[] = {"relax", "smooth", "inflate", "pinch"}; static const char* N[] = {"Relax", "Smooth", "Inflate", "Pinch"};
+    static const char* K[] = {"relax", "smooth", "inflate", "pinch"}; static const char* N[] = {QT_TRANSLATE_NOOP("QObject", "Relax"), QT_TRANSLATE_NOOP("QObject", "Smooth"), QT_TRANSLATE_NOOP("QObject", "Inflate"), QT_TRANSLATE_NOOP("QObject", "Pinch")};
     int i = 0; for (int k = 0; k < 4; k++) if (ttools.penBrush == K[k]) i = k;
     i = (i + (steps > 0 ? 1 : -1) + 4) % 4; ttools.penBrush = K[i]; saveModelPrefs();
     if (smoothing) tb_.kind = penBrushKind();
-    smoothShow_ = QDateTime::currentMSecsSinceEpoch(); ui::hud(tr("RMB brush: %1").arg(tr(N[i])), 900); overlayRev_++; requestUpdate(); panelsLater(); return true;
+    smoothShow_ = QDateTime::currentMSecsSinceEpoch(); ui::hud(tr("RMB brush: %1").arg(QObject::tr(N[i])), 900); overlayRev_++; requestUpdate(); panelsLater(); return true;
   }
   if (tool_ == "tpatch" && bare && patchWheel(steps)) return true;   // (PatchTool: the wheel over a curve — its edges)
   if (nBrushOn() && bare && pickSurface(mouse_)) { brushResize(steps > 0 ? 1.1 : 0.9); ui::hud(tr("Alignment brush: %1 px").arg(int(std::lround(brushR))), 800); panelsLater(); return true; }
@@ -1545,12 +1583,12 @@ bool Viewport::topoToolWheel(int steps, Qt::KeyboardModifiers mods) {
   }
   if (tool_ == "tbridge" && bare) {                                // (Bridge: the wheel — its subdivision, the last bridge made again)
     ttools.brSeg = std::clamp(ttools.brSeg + (steps > 0 ? 1 : -1), 0, 64); saveModelPrefs(); modelReapply();
-    ui::hud(tr("Bridge: %1 subdivision%2").arg(ttools.brSeg).arg(ttools.brSeg == 1 ? "" : "s"), 900); panelsLater(); return true; }
+    ui::hud(tr("Bridge: %1 subdivision%2").arg(ttools.brSeg).arg(ttools.brSeg == 1 ? "" : hm::pl("s")), 900); panelsLater(); return true; }
   if (tool_ == "tfill" && !(mods & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier))) {   // (Fill Hole: the wheel — the kind of filling)
-    static const char* K[] = {"quads", "quadtri", "fan", "tris", "ngon"}; static const char* N[] = {"Quads", "Quads + tris", "Tris to a centre", "Tris, no centre", "N-gon"};
+    static const char* K[] = {"quads", "quadtri", "fan", "tris", "ngon"}; static const char* N[] = {QT_TRANSLATE_NOOP("QObject", "Quads"), QT_TRANSLATE_NOOP("QObject", "Quads + tris"), QT_TRANSLATE_NOOP("QObject", "Tris to a centre"), QT_TRANSLATE_NOOP("QObject", "Tris, no centre"), QT_TRANSLATE_NOOP("QObject", "N-gon")};
     int i = 0; for (int k = 0; k < 5; k++) if (ttools.fillMode == K[k]) i = k;
     i = (i + (steps > 0 ? 1 : -1) + 5) % 5; ttools.fillMode = K[i]; saveModelPrefs();
-    tt_.press = tt_.mouse; fillAdjustShow(); emit topoState(); ui::hud(tr("Fill: %1").arg(tr(N[i])), 1000); return true;
+    tt_.press = tt_.mouse; fillAdjustShow(); emit topoState(); ui::hud(tr("Fill: %1").arg(QObject::tr(N[i])), 1000); return true;
   }
   const bool loopMode = tool_ == "tloop" || (tool_ == "tpen" && (mods & Qt::ControlModifier) && (mods & Qt::ShiftModifier));
   if (!loopMode || tt_.le < 0) return false;
@@ -1633,6 +1671,8 @@ void Viewport::topoToolDraw(TopoDraw& D) {
     for (size_t c = 0; c < tt_.kc.size(); c++) { const auto& K = tt_.kc[c];
       std::vector<Vec3> L = K.line ? K.a : catmull(K.a, K.closed, 12); if (kb && !K.line) for (auto& p : L) if (auto q = kb->closest(kMi.apply(p), nullptr)) p = kM.apply(*q);
       poly(L, cut, 2.5f, K.closed && !K.line); pts(K.a, int(c) == tt_.kcur ? hot : cut, 8); } }
+  if (tool_ == "tnormals" && ttools.normMode == "tube" && it && tubeAxisShowM_ == m && tubeAxisShow_.size() >= 2) {   // (03.12: the tube's axis the normals were made round)
+    const Affine M = meshmods::meshMatrix(*scene_, *it); std::vector<Vec3> A; for (auto& a : tubeAxisShow_) A.push_back(M.apply(a)); poly(A, cy, 2.5f, false); pts({A.front(), A.back()}, cy, 8); }
   if (tool_ == "tchain" && tt_.ec.m >= 0) if (const Item* ci = scene_->item(tt_.ec.m)) {
     const Affine M = meshmods::meshMatrix(*scene_, *ci); std::vector<Vec3> A; for (auto& a : tt_.ec.a) A.push_back(M.apply(a));
     poly(catmull(A, tt_.ec.closed, 16), cy, 2.5f, false); pts(A, cy, 9); }
@@ -1646,6 +1686,7 @@ void Viewport::topoToolOverlay(std::vector<Overlay>& out) const {
   const QPointF mp = mouse_;
   if (tool_ == "toptimize" && (tt_.arm == "optpick" || (drag_ == Drag::Topo && tt_.drag == 16))) {   // (the weld distance: while it is being picked)
     const double px = ttools.optWeld / std::max(1e-12, worldPerPixelAt(cam_.pivot)); circle(drag_ == Drag::Topo && tt_.drag == 16 ? tt_.press : mp, std::clamp(px, 1.0, 2000.0), QColor(0xff, 0xbe, 0x5a)); }
+  if (tool_ == "tnormals" && drag_ == Drag::Topo && tt_.drag == 17 && tt_.axisScr.size() >= 2) { std::vector<std::pair<double, double>> P; for (auto& p : tt_.axisScr) P.push_back({p.x(), p.y()}); P.push_back({mp.x(), mp.y()}); out.push_back({P, QColor(0x4c, 0xd6, 0xf0), false}); }
   if (tool_ == "tpen") { circle(mp, ttools.penWeld, QColor(0x7a, 0xb8, 0xff));
     if (QDateTime::currentMSecsSinceEpoch() - fillShow_ < 1500) circle(mp, ttools.penFill, QColor(0xff, 0x9a, 0x2e));
     if ((drag_ == Drag::Topo && td_.type == 8) || QDateTime::currentMSecsSinceEpoch() - smoothShow_ < 1500) circle(mp, ttools.penSmooth, ttools.penBrush == "inflate" ? QColor(0xff, 0x9a, 0x6a) : ttools.penBrush == "pinch" ? QColor(0xc8, 0x8a, 0xff) : QColor(0x7c, 0xe0, 0x8a)); }

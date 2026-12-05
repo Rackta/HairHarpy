@@ -1,8 +1,19 @@
 #include <QEnterEvent>
+#include <QDesktopServices>
+#include <QElapsedTimer>
+#include <QResizeEvent>
+#include <QUrl>
+#include <cmath>
 #include <QPainter>
 #include <QVariantAnimation>
 #include "app/FileWindow.h"
+#include "app/Language.h"
+#include "app/TranslateWindow.h"
+#include <QWidgetAction>
 #include "app/RoomSigns.h"
+#include <QMenu>
+#include "app/Supporters.h"
+#include "app/UpdateCheck.h"
 #include <QPainterPath>
 #include "ui/Pie.h"
 #include <QCheckBox>
@@ -29,6 +40,8 @@
 #include <QStandardPaths>
 #include <QStyle>
 #include <QTimer>
+#include <QScreen>
+#include <algorithm>
 #include <QVBoxLayout>
 
 namespace hm::files {
@@ -149,7 +162,143 @@ private:
   QPixmap img_; QString name_, sub_; std::function<void()> click_; QVariantAnimation* anim_; double k_ = 1;
 };
 
+// the start screen's corner: the art of the lead beta tester (who drew it) — under the pointer it grows a little and sways
+// round its feet (each swing eased: slow at the top, quicker on the way), the caption under it; click — her page
+class ArtCorner : public QWidget {
+public:
+  explicit ArtCorner(QWidget* parent) : QWidget(parent), img_(":/img/pumi_chimera.png") {
+    setAttribute(Qt::WA_TranslucentBackground); setCursor(Qt::PointingHandCursor);   // (no tooltip: the author asked it off — the caption under her says whose page)
+    tick_.setInterval(16); QObject::connect(&tick_, &QTimer::timeout, this, [this] { step(); });
+  }
+  // (the caption's two lines: their font grows with her; the box over the picture's bottom by 40 % of its height, as the
+  // author laid it out — the widget tall enough for both lines whole)
+  QFont capFont(int w) const { QFont f = font(); f.setPixelSize(std::max(11, int(w * 0.045))); f.setBold(true); return f; }
+  double capHeight(int w) const { return 2 * QFontMetricsF(capFont(w)).lineSpacing() + 4; }
+  double picHeight(int w) const { const double pad = w * 0.06; return (w - 2 * pad) * img_.height() / std::max(1, img_.width()); }
+  int heightFor(int w) const { return int(std::ceil(w * 0.06 + picHeight(w) + capHeight(w) * 0.6)) + 2; }
+protected:
+  void enterEvent(QEnterEvent*) override { hover_ = true; if (!tick_.isActive()) { clock_.start(); last_ = 0; tick_.start(); } }
+  void leaveEvent(QEvent*) override { hover_ = false; }
+  void mouseReleaseEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton && rect().contains(e->pos())) QDesktopServices::openUrl(QUrl("https://x.com/PumiPuniChu")); }
+  void paintEvent(QPaintEvent*) override {
+    QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setRenderHint(QPainter::SmoothPixmapTransform);
+    const double pad = width() * 0.06, iw = width() - 2 * pad, ih = iw * img_.height() / std::max(1, img_.width());
+    const QRectF pic(pad, pad, iw, ih); const QPointF foot(pic.center().x(), pic.bottom());   // (she sways round her feet)
+    p.save(); p.translate(foot); p.rotate(angle_); p.scale(k_, k_); p.translate(-foot); p.drawPixmap(pic, img_, QRectF(img_.rect())); p.restore();
+    p.setFont(capFont(width())); const double ch = capHeight(width());
+    const QRectF cap(0, pic.bottom() - ch * 0.4, width() - pad * 0.5, ch);
+    const QString text = QStringLiteral("Lead beta tester and\nart by @PumiPuniChu");
+    p.setPen(QColor(0, 0, 0, 170)); p.drawText(cap.translated(1, 1), Qt::AlignRight | Qt::AlignTop, text);   // (a shadow: readable over the art)
+    p.setPen(QColor(0xe6, 0xe6, 0xe6)); p.drawText(cap, Qt::AlignRight | Qt::AlignTop, text);
+  }
+private:
+  void step() {
+    const double t = clock_.elapsed() / 1000.0, dt = std::clamp(t - last_, 0.0, 0.1); last_ = t;
+    auto toward = [dt](double& v, double to, double rate) { v += (to - v) * std::min(1.0, dt * rate); if (std::abs(to - v) < 1e-3) v = to; };
+    toward(k_, hover_ ? 1.06 : 1.0, 12); toward(amp_, hover_ ? 5.0 : 0.0, 5);   // (the swing comes in and dies out gently)
+    phase_ += dt / 0.8;                                        // (a swing from one side to the other: 0.8 s)
+    const double half = std::fmod(phase_, 1.0), e = half < 0.5 ? 4 * half * half * half : 1 - std::pow(-2 * half + 2, 3) / 2;   // (ease in-out cubic: slow at the top, quickest in the middle)
+    const double side = (int(phase_) % 2 == 0) ? 1 : -1; angle_ = amp_ * side * (2 * e - 1);
+    update();
+    if (!hover_ && amp_ == 0 && k_ == 1.0) { tick_.stop(); angle_ = 0; phase_ = 0.5; update(); }
+  }
+  QPixmap img_; QTimer tick_; QElapsedTimer clock_; double last_ = 0, k_ = 1, amp_ = 0, angle_ = 0, phase_ = 0.5; bool hover_ = false;
+};
+
 QLabel* fhint(const QString& t) { auto* l = new QLabel(t); l->setWordWrap(true); l->setStyleSheet("color:#8a8a8a"); return l; }
+
+// (05.12) a language in the 🌐 list: its name, and on the right who translated it — the nickname a link to them (a click
+// there opens it; anywhere else on the row picks the language). English: "default"; a volunteer's own: "your translation"
+class LangRow : public QWidget {
+public:
+  LangRow(QAction* a, QMenu* m, const lang::Language& l, bool on, bool ready) : a_(a), m_(m), ready_(ready) {
+    setMouseTracking(true); setAttribute(Qt::WA_Hover); setObjectName("langrow"); setCursor(ready ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    auto* h = new QHBoxLayout(this); h->setContentsMargins(8, 4, 12, 4); h->setSpacing(8);
+    auto* tick = new QLabel(on ? QString::fromUtf8("✓") : QString()); tick->setFixedWidth(12); tick->setStyleSheet("color:#9fc0ff"); h->addWidget(tick);
+    auto* name = new QLabel(ready ? l.name : QObject::tr("%1 — translation in progress").arg(l.name)); name->setStyleSheet(ready ? "color:#e6e6e6" : "color:#777");
+    h->addWidget(name); h->addStretch(1); h->addSpacing(18);
+    QString by;
+    if (l.code == "en") by = QObject::tr("default");
+    else if (!l.by.isEmpty()) by = QObject::tr("by %1").arg(l.link.isEmpty() ? l.by.toHtmlEscaped() : QString("<a href=\"%1\" style=\"color:#8fb4ff\">%2</a>").arg(l.link.toHtmlEscaped(), l.by.toHtmlEscaped()));
+    else if (l.own) by = QObject::tr("your translation");
+    auto* cr = new QLabel(by); cr->setTextFormat(Qt::RichText); cr->setStyleSheet("color:#8a8a8a;font-size:11px");
+    if (!l.link.isEmpty()) { cr->setTextInteractionFlags(Qt::LinksAccessibleByMouse); cr->setToolTip(l.link);
+      QObject::connect(cr, &QLabel::linkActivated, cr, [m](const QString& u) { QDesktopServices::openUrl(QUrl(u)); m->close(); }); }
+    h->addWidget(cr);
+  }
+protected:
+  void paintEvent(QPaintEvent*) override {
+    if (!ready_ || !underMouse()) return;
+    QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(Qt::NoPen); p.setBrush(QColor(0x3d, 0x4b, 0x66)); p.drawRoundedRect(QRectF(rect()), 3, 3); }
+  void enterEvent(QEnterEvent*) override { update(); }
+  void leaveEvent(QEvent*) override { update(); }
+  void mouseReleaseEvent(QMouseEvent* e) override { if (e->button() != Qt::LeftButton || !ready_ || !rect().contains(e->position().toPoint())) return; m_->close(); a_->trigger(); }
+private:
+  QAction* a_; QMenu* m_; bool ready_;
+};
+
+QMenu* langMenu(QWidget* lb, std::function<void()> restart) {
+  auto* m = new QMenu(lb); m->setObjectName("langmenu"); m->setStyleSheet("QMenu{menu-scrollable:1}");
+  for (const auto& l : lang::all()) {
+    const bool on = l.code == lang::current(), ready = lang::translated(l.code) || on;
+    auto* a = new QWidgetAction(m); a->setText(l.name + " " + l.code + " " + l.by);   // (the text: what the menus' search line finds it by)
+    a->setProperty("hmMsItem", true); a->setEnabled(ready);
+    a->setDefaultWidget(new LangRow(a, m, l, on, ready)); m->addAction(a);
+    QObject::connect(a, &QAction::triggered, lb, [code = l.code, restart] {
+      if (code == lang::current()) return;
+      lang::setCurrent(code); if (restart) restart(); });
+  }
+  m->addSeparator();
+  QAction* add = m->addAction(QObject::tr("＋ Add a language as a volunteer…"));
+  add->setToolTip(QObject::tr("Translate HairHarpy into your language: get the file, see it in the program, propose it for the next versions"));
+  m->setToolTipsVisible(true);
+  QObject::connect(add, &QAction::triggered, lb, [lb, restart] { openTranslateWindow(lb->window(), restart); });
+  return m;
+}
+
+// the start screen's bottom left corner: the version, "Check for updates" (its outcome beside it) and "Check
+// automatically" (off by default — nothing goes to the internet unless the user asks)
+class UpdateCorner : public QWidget {
+public:
+  UpdateCorner(QWidget* parent, std::function<void()> restart) : QWidget(parent) {
+    setAttribute(Qt::WA_TranslucentBackground);
+    auto* v = new QVBoxLayout(this); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(6);
+    auto* ver = new QLabel(QObject::tr("HairHarpy %1").arg(updates::currentVersion())); ver->setStyleSheet("color:#7a7a7a;font-size:11px"); v->addWidget(ver);
+    auto* row = new QHBoxLayout; row->setSpacing(10); v->addLayout(row);
+    btn_ = new QPushButton(QObject::tr("Check for updates")); btn_->setProperty("ftab", true); btn_->setCursor(Qt::PointingHandCursor);
+    btn_->setToolTip(QObject::tr("Asks GitHub once for the latest release and compares it with this version — nothing is downloaded"));
+    row->addWidget(btn_);
+    // 🌐 the interface language (GitHub #5): a menu of the languages built in; a pick restarts the program in it.
+    // (05.12) Each with who translated it — the nickname a link to them; English — the default; at the bottom: add a
+    // language as a volunteer
+    { QString cur = "English"; for (const auto& l : lang::all()) if (l.code == lang::current()) cur = l.name;
+      auto* lb = new QPushButton(QString::fromUtf8("🌐 ") + cur); lb->setProperty("ftab", true); lb->setCursor(Qt::PointingHandCursor); lb->setObjectName("langbtn");
+      lb->setToolTip(QObject::tr("Interface language. The program restarts in the one you pick — an open project stays open, unsaved work included"));
+      // (made anew at each click: a volunteer's file made since is in it. The list opens upward from the button, its bottom
+      //  on the button's top — more languages make it grow up, over the empty space, not down past the window; taller than
+      //  the screen — it scrolls; 12 languages or more get the menus' search line on top as it opens — placed again then)
+      QObject::connect(lb, &QPushButton::clicked, lb, [lb, restart] {
+        if (auto* old = lb->findChild<QMenu*>("langmenu")) old->deleteLater();
+        QMenu* m = langMenu(lb, restart);
+        auto above = [lb, m] { const QPoint b = lb->mapToGlobal(QPoint(0, 0)); const QRect A = lb->screen()->availableGeometry();
+          m->move(b.x(), std::max(A.top(), b.y() - m->height() - 2)); };
+        m->popup(lb->mapToGlobal(QPoint(0, -m->sizeHint().height() - 2))); QTimer::singleShot(0, m, above); });
+      row->addWidget(lb); }
+    status_ = new QLabel; status_->setStyleSheet("color:#9a9a9a;font-size:11px"); row->addWidget(status_); row->addStretch(1);
+    auto* au = new QCheckBox(QObject::tr("Check for updates automatically")); au->setChecked(updates::autoCheck());
+    au->setToolTip(QObject::tr("At the start, at most once a day. Off — the program never connects to the internet by itself"));
+    au->setStyleSheet("color:#b0b0b0"); v->addWidget(au);
+    QObject::connect(au, &QCheckBox::toggled, this, [](bool on) { updates::setAutoCheck(on); });
+    QObject::connect(btn_, &QPushButton::clicked, this, [this] {
+      btn_->setEnabled(false); status_->setText(QObject::tr("Checking…"));
+      QPointer<UpdateCorner> me(this);
+      updates::check(window(), true, [me](const QString& m) { if (!me) return; me->btn_->setEnabled(true); me->status_->setText(m); });
+    });
+    setFixedSize(sizeHint().expandedTo(QSize(380, 0)));
+  }
+private:
+  QPushButton* btn_; QLabel* status_;
+};
 
 class FileWindow : public QDialog {
 public:
@@ -182,7 +331,7 @@ public:
     auto* o = new QPushButton(QObject::tr("📂 Open…")); o->setProperty("ftab", true); o->setToolTip(QObject::tr("Open a project file from the disk"));
     QObject::connect(o, &QPushButton::clicked, this, [this] { if (host_.openDialog) host_.openDialog(); });   // (the start screen stays behind the dialog — gone only when a project opens)
     head->addWidget(o);
-    for (auto [k, lab] : {std::pair<const char*, const char*>{"recent", "Recent projects"}, {"examples", "Examples"}, {"autosave", "Autosaves"}, {"migrate", "Migrate"}}) {
+    for (auto [k, lab] : {std::pair<const char*, const char*>{"recent", QT_TRANSLATE_NOOP("QObject", "Recent projects")}, {"examples", QT_TRANSLATE_NOOP("QObject", "Examples")}, {"autosave", QT_TRANSLATE_NOOP("QObject", "Autosaves")}, {"migrate", QT_TRANSLATE_NOOP("QObject", "Migrate")}}) {
       auto* b = new QPushButton(QObject::tr(lab)); b->setProperty("ftab", true); b->setProperty("key", k); tabs_.push_back(b); head->addWidget(b);
       QObject::connect(b, &QPushButton::clicked, this, [this, k] { tab_ = k; QSettings().setValue("fileWindow/tab", tab_); render(); });
     }
@@ -200,7 +349,22 @@ public:
     for (int ms : {0, 150, 500, 1500}) QTimer::singleShot(ms, this, [this] { if (isVisible()) fit(); }); }
   // (over the main window's inside, wherever it is)
   void fit() { QWidget* p = parentWidget(); if (!p) { resize(1200, 860); return; }
-    const QRect r(p->mapToGlobal(QPoint(0, 0)), p->size()); setGeometry(r); if (closeBtn_) closeBtn_->move(r.width() - 40, 8); }
+    const QRect r(p->mapToGlobal(QPoint(0, 0)), p->size()); setGeometry(r); if (closeBtn_) closeBtn_->move(r.width() - 40, 8); placeArt(); }
+  // (the art in the bottom right corner, as large as the room beside the page lets it — none in a narrow window; the
+  // supporters' block kept just left of it, else in the middle)
+  void placeArt() {
+    if (!art_) art_ = new ArtCorner(this);
+    const int page = COLS * CARD_W + (COLS - 1) * 12 + 4 + 20, side = (width() - page) / 2, aw = std::min({side - 8 - int(width() * 0.03), int(width() * 0.18), int(height() * 0.45)});   // (never over the cards; about a fifth of the window, as the author laid it out)
+    const bool fits = aw >= 170;
+    const int mr = int(width() * 0.03), mb = int(height() * 0.025);   // (off the window's edges, as the author laid it out)
+    if (fits) { const int ah = art_->heightFor(aw); art_->setGeometry(width() - aw - mr, height() - ah - mb, aw, ah); art_->show(); art_->raise(); }
+    else art_->hide();
+    if (!upd_) upd_ = new UpdateCorner(this, host_.restart);
+    upd_->move(std::max(16, mr), height() - upd_->height() - std::max(16, mb)); upd_->show(); upd_->raise();
+    if (supSpacer_ && scroll_) { const int vw = scroll_->viewport()->width();
+      supSpacer_->setFixedWidth(fits ? std::max(0, std::min(aw + int(width() * 0.03) + 4, vw - kSupW - 20)) : std::max(0, (vw - kSupW) / 2)); }
+  }
+  void resizeEvent(QResizeEvent* e) override { QDialog::resizeEvent(e); placeArt(); }
 protected:
   // (behind the projects: the two rooms' signs, large and faint, not mirrored — the hair's bigger and lower at the left,
   // the topology's smaller and higher at the right — each fading out towards the middle)
@@ -233,7 +397,8 @@ public:
   void build() {
     for (auto* b : tabs_) { b->setProperty("on", b->property("key").toString() == tab_); b->style()->polish(b); }
     // (the page as wide as its grid of five, in the middle of the window)
-    auto* outer = new QWidget; auto* oh = new QHBoxLayout(outer); oh->setContentsMargins(0, 0, 0, 0); oh->addStretch(1);
+    auto* outer = new QWidget; auto* ov = new QVBoxLayout(outer); ov->setContentsMargins(0, 0, 0, 0); ov->setSpacing(0);
+    auto* oh = new QHBoxLayout; oh->setContentsMargins(0, 0, 0, 0); ov->addLayout(oh); oh->addStretch(1);
     auto* w = new QWidget; w->setFixedWidth(COLS * CARD_W + (COLS - 1) * 12 + 4); oh->addWidget(w); oh->addStretch(1);
     auto* v = new QVBoxLayout(w); v->setContentsMargins(2, 6, 2, 2); v->setSpacing(8);
     auto bar = [&]() { auto* r = new QHBoxLayout; r->setSpacing(6); v->addLayout(r); return r; };
@@ -275,7 +440,7 @@ public:
     } else {
       // presets (collapsible, closed by default)
       bool open = QSettings().value("presets/open", false).toBool();
-      auto* sh = new QPushButton((open ? "▾ " : "▸ ") + QObject::tr("Presets")); sh->setFlat(true); sh->setStyleSheet("text-align:left;font-weight:bold"); v->addWidget(sh);
+      auto* sh = new QPushButton((open ? "▾ " : "▸ ") + QObject::tr("Presets")); sh->setFlat(true); sh->setProperty("hhSection", true); v->addWidget(sh);
       QObject::connect(sh, &QPushButton::clicked, this, [this, open] { QSettings().setValue("presets/open", !open); render(); });
       if (open) {
         v->addWidget(fhint(QObject::tr("Built in — the examples' hair (as one group):")));
@@ -311,8 +476,11 @@ public:
           put(g, card(e.thumb, e.name, fmtTime(e.time), [this, p] { if (!QFileInfo::exists(p)) { ui::toast(QObject::tr("The file is not there any more — moved or deleted?")); return; } if (host_.migrate && host_.migrate(p, QString(), true)) close(); })); } }
     }
     for (auto* g : grids) if (g != grids.front() || tab_ != "recent") pad(g, 1);   // (Recent's grid: padded above, before its buttons)
-    v->addStretch(1);
-    scroll_->setWidget(outer);
+    // (under every page: those who support the project, and "Join them" — at the right, beside the art in the corner)
+    ov->addSpacing(20); { auto* sr = new QHBoxLayout; sr->setContentsMargins(0, 0, 0, 0); sr->addStretch(1); sr->addWidget(supporters::startPanel(kSupW), 0, Qt::AlignTop);
+      supSpacer_ = new QWidget; supSpacer_->setFixedSize(0, 1); sr->addWidget(supSpacer_); ov->addLayout(sr); }
+    ov->addSpacing(24); ov->addStretch(1);
+    scroll_->setWidget(outer); placeArt();
   }
 
 private:
@@ -332,6 +500,7 @@ private:
   Host host_; QString tab_ = QSettings().value("fileWindow/tab", "recent").toString();
   std::vector<QPushButton*> tabs_;
   QScrollArea* scroll_; QWidget* closeBtn_ = nullptr; QWidget* band_ = nullptr;
+  ArtCorner* art_ = nullptr; UpdateCorner* upd_ = nullptr; QWidget* supSpacer_ = nullptr; static constexpr int kSupW = 540;   // (the supporters' block's width)
 };
 
 QPointer<FileWindow> g_fw;

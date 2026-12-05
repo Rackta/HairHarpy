@@ -36,6 +36,10 @@ public:
   QString fillKind = "part";
   bool fillGradient = false;            // (drag: from the colour to the second colour along it)
   bool fillSpheres = false;
+  // (01.12, the hair flows — VNShader's Flow Coordinates: "Draw a flow" on: a curve drawn on the model from a strand's root to its tip,
+  //  handed over when let go)
+  void ringPiece(const QPointF& a, const QPointF& b);   // (03.12: the ring layer's piece over the rectangle a–b on the model)
+  bool flowDraw = false; std::function<void(const std::vector<Vec3>&, const std::vector<QPointF>&)> onFlowCurve;
   bool fillCurve = false;               // (the "Along a curve" variant: a curve drawn on the model from root to tip — a live gradient along it, on the selected strands)
   void fillAll();                       // (Alt+Backspace: the active layer filled with the colour wherever it is not frozen, in the UV set shown)             // (the Spheres variant: a click puts a colour sphere — on a spheres layer, made if the active one is not)
   float fillSoft = 3.f;                 // (the fill's edge smoothed over this many texels: the pixel staircase of a fill by polygons rounded off, the edge crisp)
@@ -53,6 +57,7 @@ public:
   // the last fill — the colour is tried on the whole part without Ctrl+Z and a new click. fillAsLayer: the click makes a Fill layer
   // over the active one instead, its mask — what was clicked: that colour can be changed any time later (the Layers panel)
   bool fillAsLayer = false;
+  bool fillErase = false;               // (30.11, the author: "an erasing mode for the fill" — a click takes away what it would fill; Ctrl + click: the other way)
   void relive();
   // Piece (the texture window): outline a piece of the active layer with a lasso — it floats: drag it to move, drag outside it to turn
   // (Shift — 15° steps), drag a corner to scale; Enter / Apply lays it into the layer (pieceNewLayer: onto a new one), Esc drops it.
@@ -66,6 +71,9 @@ public:
   int textSize = 48; QString textFont;  // (the text: its height — screen px on the model, texture px on the texture)
   void layCurve();                      // the line's points so far → laid with the tool in hand
   void cancel();                        // a line / region being made dropped
+  // (30.11 rec: the last fill stays live — the next colour picked recolours it; Esc / Enter fix it, so a colour can be picked for the next one)
+  bool fillLive() const { return live_.layer >= 0; }
+  void endFillLive() { live_ = {}; }
   int linePoints() const;               // (the points of the line being made)
   double lineWidthAt(double t) const;   // (the line's width along it, of the brush's size: PaintSession::lineStart / lineEnd / lineTaper)
   QString topoCopy(int dir);            // 0 — red → blue, 1 — blue → red, 2 — the two sides swapped → what was done

@@ -1,9 +1,11 @@
 #include "ui/Keymap.h"
+#include "app/PaintBar.h"
 #include "app/PaintCanvas.h"
 #include "view/Viewport.h"
 #include "app/PaintSession.h"
 #include "ui/Pie.h"
 #include "paint/Region.h"
+#include <thread>
 #include <QApplication>
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -64,35 +66,60 @@ QImage PaintCanvas::render(const QRect& r) {
       q[x] = qRgba((qRed(q[x]) * ik + 90 * k) / 255, (qGreen(q[x]) * ik + 175 * k) / 255, (qBlue(q[x]) * ik + 255 * k) / 255, (qAlpha(q[x]) * ik + 255 * k) / 255); } }
   return o;
 }
-QImage PaintCanvas::renderMap(const QRect& r) {
+QImage PaintCanvas::renderMap(const QRect& r, bool keep) {
   const Document& d = s_->doc; const QString v = s_->view;
   if (v.startsWith("bake:")) {
     const QImage& m = s_->baked.value(v.mid(5)); if (m.isNull()) return {};
     QImage c = m.copy(r.isNull() ? m.rect() : r); return c.format() == QImage::Format_Grayscale16 ? c.convertToFormat(QImage::Format_Grayscale8).convertToFormat(QImage::Format_ARGB32_Premultiplied) : c.convertToFormat(QImage::Format_ARGB32_Premultiplied);
   }
   if (v == "normalBump") {                                      // (the Normal mode's result: the bake through its mask + the painted bump)
-    if (normalDirty_ || normalCache_.isNull()) { normalCache_ = s_->normalResult(); normalDirty_ = false; }
-    if (normalCache_.isNull()) return {};
+    // (each UV set its own: a set composed for the model while another is shown is not the cached one's; none made yet — the flat normal)
+    if (normalDirty_ || normalCache_.isNull() || normalSet_ != d.activeSet()) { normalCache_ = s_->normalResult(); normalDirty_ = false; normalSet_ = d.activeSet(); }
+    if (normalCache_.isNull()) { QImage f(r.isNull() ? QSize(d.width(), d.height()) : r.size(), QImage::Format_ARGB32_Premultiplied); f.fill(QColor(128, 128, 255)); return f; }
     return normalCache_.copy(r.isNull() ? normalCache_.rect() : r).convertToFormat(QImage::Format_ARGB32_Premultiplied);
   }
   if (s_->showMask) if (const Layer* l = s_->active(); l && !l->mask.isNull()) {   // (the mask itself: white shows the layer, black hides it)
     const QImage& m = l->mask; return (r.isNull() ? m : m.copy(r)).convertToFormat(QImage::Format_ARGB32_Premultiplied); }
   const Channel ch = s_->modeChannel(); const MapInfo& mi = mapInfo(ch);
-  QImage c = d.compose(ch, r);
-  if (ch == Channel::Color) return c.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-  if (ch == Channel::Height) return c.convertToFormat(QImage::Format_Grayscale8).convertToFormat(QImage::Format_ARGB32_Premultiplied);
-  if (mi.storage == Storage::Colour) {                          // (a map with a ground of its own: shown over it — a mask reads as the shader will read it)
-    QImage o(c.size(), QImage::Format_ARGB32_Premultiplied); const int gr = qRed(mi.ground), gg = qGreen(mi.ground), gb = qBlue(mi.ground), ga = mi.gray ? 255 : qAlpha(mi.ground);
-    for (int y = 0; y < c.height(); y++) { const QRgb* p = reinterpret_cast<const QRgb*>(c.constScanLine(y)); QRgb* q = reinterpret_cast<QRgb*>(o.scanLine(y));
-      for (int x = 0; x < c.width(); x++) { const int a = qAlpha(p[x]), ia = 255 - a; int rr = (qRed(p[x]) * a + gr * ga / 255 * ia) / 255, g2 = (qGreen(p[x]) * a + gg * ga / 255 * ia) / 255, bb = (qBlue(p[x]) * a + gb * ga / 255 * ia) / 255;
-        if (mi.gray) rr = g2 = bb = (rr * 299 + g2 * 587 + bb * 114) / 1000;
-        q[x] = qRgba(rr, g2, bb, a + ga * ia / 255); } }
+  // (30.11 rec: the whole map made anew at every switch of the map shown — 0.4–0.6 s for a 4K set of 36 layers. The last two maps' whole
+  //  pictures are kept, each with what it was made of — the layers' settings and pictures, the ground: one still the same is shown as it is)
+  QByteArray key;
+  if (keep && r.isNull()) { key = mapKey(); for (const auto& m : mapCache_) if (!m.img.isNull() && m.key == key) return m.img; }
+  const QImage out = [&]() -> QImage {
+    QImage c = d.compose(ch, r);
+    if (ch == Channel::Color) return c.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    if (ch == Channel::Height) return c.convertToFormat(QImage::Format_Grayscale8).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    if (mi.storage == Storage::Colour) {                          // (a map with a ground of its own: shown over it — a mask reads as the shader will read it)
+      QImage o(c.size(), QImage::Format_ARGB32_Premultiplied); int gr = qRed(mi.ground), gg = qGreen(mi.ground), gb = qBlue(mi.ground); const int ga = 255;
+      if (s_->mapGround) if (const QColor g = s_->mapGround(ch, d.activeSet()); g.isValid()) { gr = g.red(); gg = g.green(); gb = g.blue(); }   // (the Shade colour: over the material's Tint)   // (30.11: over its ground in full — emission black where none, not see-through to the colour)
+      const uchar* cb = c.constBits(); uchar* ob = o.bits(); const qsizetype cbl = c.bytesPerLine(), obl = o.bytesPerLine(); const int CW = c.width(), CH = c.height(); const bool gray = mi.gray;
+      auto rows = [&](int y0, int y1) { for (int y = y0; y < y1; y++) { const QRgb* p = reinterpret_cast<const QRgb*>(cb + cbl * y); QRgb* q = reinterpret_cast<QRgb*>(ob + obl * y);
+        for (int x = 0; x < CW; x++) { const int a = qAlpha(p[x]), ia = 255 - a; int rr = (qRed(p[x]) * a + gr * ga / 255 * ia) / 255, g2 = (qGreen(p[x]) * a + gg * ga / 255 * ia) / 255, bb = (qBlue(p[x]) * a + gb * ga / 255 * ia) / 255;
+          if (gray) rr = g2 = bb = (rr * 299 + g2 * 587 + bb * 114) / 1000;
+          q[x] = qRgba(rr, g2, bb, a + ga * ia / 255); } } };
+      // (01.12 rec: 12 stalls, 5.4 s here — one core over 16 million texels; on every core now)
+      const int nt = qint64(CW) * CH < 250000 ? 1 : std::clamp(int(std::thread::hardware_concurrency()), 1, 12);
+      if (nt <= 1) rows(0, CH); else { const int band = (CH + nt - 1) / nt; std::vector<std::thread> ts; for (int k = 1; k < nt && k * band < CH; k++) ts.emplace_back(rows, k * band, std::min(CH, (k + 1) * band)); rows(0, std::min(CH, band)); for (auto& t : ts) t.join(); }
+      return o;
+    }
+    QImage o(c.size(), QImage::Format_ARGB32_Premultiplied);   // (flow: the direction as a colour — x red, y green — where it's set, the dark ground elsewhere)
+    for (int y = 0; y < c.height(); y++) { const uchar* p = c.constScanLine(y); QRgb* q = reinterpret_cast<QRgb*>(o.scanLine(y));
+      for (int x = 0; x < c.width(); x++) { const float a = p[x * 4 + 3] / 255.f; q[x] = qRgb(int(p[x * 4] * a + 24 * (1 - a)), int(p[x * 4 + 1] * a + 24 * (1 - a)), int(128 * a + 24 * (1 - a))); } }
     return o;
-  }
-  QImage o(c.size(), QImage::Format_ARGB32_Premultiplied);   // (flow: the direction as a colour — x red, y green — where it's set, the dark ground elsewhere)
-  for (int y = 0; y < c.height(); y++) { const uchar* p = c.constScanLine(y); QRgb* q = reinterpret_cast<QRgb*>(o.scanLine(y));
-    for (int x = 0; x < c.width(); x++) { const float a = p[x * 4 + 3] / 255.f; q[x] = qRgb(int(p[x * 4] * a + 24 * (1 - a)), int(p[x * 4 + 1] * a + 24 * (1 - a)), int(128 * a + 24 * (1 - a))); } }
-  return o;
+  }();
+  if (keep && r.isNull() && !out.isNull()) { for (int i = 3; i > 0; i--) mapCache_[i] = std::move(mapCache_[i - 1]); mapCache_[0] = {key, out}; }
+  return out;
+}
+QByteArray PaintCanvas::mapKey() const {
+  const Document& d = s_->doc; const Channel ch = s_->modeChannel(); const QColor g = s_->mapGround ? s_->mapGround(ch, d.activeSet()) : QColor();
+  return d.composeSig(ch) + '|' + s_->view.toUtf8() + '|' + g.name(QColor::HexArgb).toLatin1();
+}
+QImage PaintCanvas::leaveShown() {
+  const Document& d = s_->doc;
+  if (bare || wholePending_ || s_->freezeShown || s_->showMask || s_->view == "normalBump" || s_->view.startsWith("bake:") || disp_.isNull() || disp_.size() != QSize(d.width(), d.height())) return {};
+  const QByteArray key = mapKey(); bool have = false; for (const auto& m : mapCache_) have |= m.key == key && !m.img.isNull();
+  if (!have) { for (int i = 3; i > 0; i--) mapCache_[i] = std::move(mapCache_[i - 1]); mapCache_[0] = {key, disp_}; }
+  return disp_;
 }
 
 void PaintCanvas::setMapping(const QTransform& t) { if (mapped_ && t == xf_) return; bool ok = false; const QTransform i = t.inverted(&ok); if (!ok) return; xf_ = t; xfi_ = i; mapped_ = true; update(); }
@@ -104,7 +131,6 @@ void PaintCanvas::hoverUpdate(const QPointF& was) {
   const int R = int(std::max(2.0, s_->brush.size * zoom() / 2)) + 6;
   update(QRect(was.toPoint() - QPoint(R, R), QSize(2 * R, 2 * R))); update(QRect(hoverAt_.toPoint() - QPoint(R, R), QSize(2 * R, 2 * R)));
 }
-
 void PaintCanvas::rebuild(const QRect& r) {
   if (bare) { update(); return; }
   const Document& d = s_->doc; if (d.width() == 0) { disp_ = {}; update(); return; }
@@ -122,12 +148,29 @@ void PaintCanvas::strokeTex(int phase, const QPointF& uv, bool invert, float siz
   const QPointF t(uv.x() * s_->doc.width(), uv.y() * s_->doc.height()), w = texToWidget(t);
   if (phase == 2) { end(); return; }
   if (phase == 3) { end(); return; }
-  if (phase == 0) { penStroke_ = pen; tex3d_ = t; begin(w, pressure, invert, (QApplication::keyboardModifiers() & Qt::ShiftModifier) ? 1 : 0); texScale_ = 1; return; }   // (Shift on the model: the brush blurs)
+  if (phase == 0) { refused_ = false; penStroke_ = pen; tex3d_ = t; modelBlur_ = PaintSession::shiftHeld(); blurIsl_ = 0; begin(w, pressure, invert, modelBlur_ ? 1 : 0); blurClip(t); texScale_ = 1; return; }   // (Shift on the model: the brush blurs)
   // (a move: across a UV seam the texture point jumps — the stroke lifts there and starts anew, no line drawn across the sheet)
   const double jump = std::hypot(t.x() - tex3d_.x(), t.y() - tex3d_.y()); tex3d_ = t;
   if (painting_ && jump > std::max(96.0, double(s_->brush.size) * sizeScale * 4)) end();   // (a brush sized on the screen: its size in the texture here)
-  if (!painting_) { penStroke_ = pen; begin(w, pressure, invert); } else move(w, pressure);
+  if (!painting_ && refused_) { texScale_ = 1; return; }   // (this press was refused: said once, not tried again at every move)
+  if (!painting_) { penStroke_ = pen; blurIsl_ = 0; begin(w, pressure, invert, modelBlur_ ? 1 : 0); blurClip(t); } else { blurClip(t); move(w, pressure); }
   texScale_ = 1;
+}
+
+// (01.12 rec, notes "artefacts" and "where did it come from": Shift's blur on the model went into the texture as round dabs in the UV sheet —
+//  every UV island the dab's circle covered in the sheet was blurred, wherever it lies on the model: a fold of the sleeve, a strip of the
+//  dress far from the brush. The blur from the model now writes only the UV islands under the brush's path on the model — the one under it
+//  now and the one before it (and their mirrors); "Stay in island" keeps its own rule)
+void PaintCanvas::blurClip(const QPointF& t) {
+  if (!stroke_ || !modelBlur_ || !target_) return;
+  const paint::IslandMap* im = s_->islands ? s_->islands() : nullptr; if (!im || im->ids.isNull() || im->ids.size() != target_->size()) return;
+  if (stroke_->clipIds && stroke_->clipIds != &im->ids) return;   // (Stay in island: its own clip)
+  const quint32 id = quint32(im->at(t)); stroke_->clipIds = &im->ids;
+  if (!id) { stroke_->clipAllow = blurIsl_ ? std::vector<quint32>{blurIsl_} : std::vector<quint32>{}; return; }   // (between the islands: nothing new written there)
+  std::vector<quint32> al{id}; if (blurIsl_ && blurIsl_ != id) al.push_back(blurIsl_); blurIsl_ = id;
+  if (mirrorsN) for (const QPointF& q : mirrorsN(t)) if (const int k = im->at(q); k > 0) al.push_back(quint32(k));
+  if (mirror) if (const auto q = mirror(t)) if (const int k = im->at(*q); k > 0) al.push_back(quint32(k));
+  stroke_->clipAllow = std::move(al);
 }
 
 void PaintCanvas::fit() {
@@ -231,15 +274,16 @@ bool pickInto(PaintSession* s, const QPointF& tex, const QPoint& global) {
   s->color = *c; emit s->brushChanged(); showPickLoupe(s, tex, *c, global); return true;
 }
 void showPickLoupe(PaintSession* s, const QPointF& tex, const QColor& c, const QPoint& global) {
+  if (s->pipetteTo) s->pipetteTo(c);                          // (the gradient's stop takes it too — 03.12)
   static QPointer<QLabel> tip; static QTimer* hide = nullptr;
   if (!tip) { tip = new QLabel(nullptr, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint); tip->setAttribute(Qt::WA_TransparentForMouseEvents); tip->setAttribute(Qt::WA_ShowWithoutActivating); }
   if (!hide) { hide = new QTimer; hide->setSingleShot(true); QObject::connect(hide, &QTimer::timeout, [] { if (tip) tip->hide(); }); }
   const int n = 7, cell = 8, W = n * cell;                     // (7×7 texels round the point, each 8 px; the middle one framed; the colour taken beside)
   QImage pic(W * 2 + 6, W, QImage::Format_ARGB32); pic.fill(QColor(30, 30, 32));
   const int cx = int(std::floor(tex.x())), cy = int(std::floor(tex.y()));
-  const QImage px = s->doc.width() > 0 ? s->doc.compose(paint::Channel::Color, QRect(cx - n / 2, cy - n / 2, n, n)).convertToFormat(QImage::Format_ARGB32) : QImage();
+  const QImage px = s->doc.width() > 0 ? s->doc.compose(s->pickChannel(), QRect(cx - n / 2, cy - n / 2, n, n)).convertToFormat(QImage::Format_ARGB32) : QImage(); const QColor gnd = s->pickGround();
   { QPainter p(&pic);
-    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) { QColor k(40, 40, 44); if (!px.isNull() && x < px.width() && y < px.height()) { const QRgb v = px.pixel(x, y); if (qAlpha(v) > 8) k = QColor(qRed(v), qGreen(v), qBlue(v)); } p.fillRect(x * cell, y * cell, cell, cell, k); }
+    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) { QColor k(40, 40, 44); if (!px.isNull() && x < px.width() && y < px.height()) { const QRgb v = px.pixel(x, y); if (qAlpha(v) > 8) k = QColor(qRed(v), qGreen(v), qBlue(v)); else if (gnd.isValid()) k = gnd; } p.fillRect(x * cell, y * cell, cell, cell, k); }
     p.setPen(QPen(Qt::white, 1)); p.drawRect((n / 2) * cell, (n / 2) * cell, cell - 1, cell - 1);
     p.fillRect(W + 6, 0, W, W, c); p.setPen(QPen(QColor(0, 0, 0, 160), 1)); p.drawRect(W + 6, 0, W - 1, W - 1); }
   tip->setPixmap(QPixmap::fromImage(pic)); tip->adjustSize(); tip->move(global + QPoint(22, 22)); tip->show(); tip->raise(); hide->start(700);
@@ -262,42 +306,64 @@ void PaintCanvas::begin(const QPointF& w, float pressure, bool invert, int how) 
   // (the Stamp from an anchor: Ctrl + click sets where the texture is taken from — as Blender's clone; Alt is the camera and the colour)
   if (s_->tool == "stamp" && s_->stampMode == 1 && !s_->editMask && (invert || (QApplication::keyboardModifiers() & Qt::ControlModifier))) {
     s_->stampAnchor = toTex(w); s_->stampOff.reset(); update(); ui::toast(tr("Stamp: the anchor is set — paint elsewhere, the texture comes from the anchor")); return; }
+  if (!s_->editMask && !s_->view.startsWith("bake:")) if (const Channel so = s_->soloMap(); so != Channel::Count && so != Channel::Flow) { const int id = s_->soloLayer(true); if (id >= 0 && id != s_->layer) { s_->layer = id; emit s_->activeChanged(); } }   // (a map painted alone: its own layer)
   Layer* l = s_->active();
   // (a map with no layer yet — a mode just switched to: the first stroke makes its paint layer, nothing to set up by hand)
-  if (!s_->editMask && !s_->view.startsWith("bake:") && (!l || l->channel != s_->modeChannel())) {
-    int top = -1; for (const Layer& x : s_->doc.layers()) if (x.channel == s_->modeChannel() && x.kind != LayerKind::Group) top = x.id;
-    if (top < 0) { s_->ensureDoc(); s_->layer = s_->doc.addPaint(s_->modeChannel(), {}, -1); emit s_->layersChanged(); emit s_->activeChanged(); l = s_->active(); }
-    else { s_->setLayer(top); l = s_->active(); } }   // (the active layer is of another map: the stroke goes into the topmost layer of the map shown, as a mode switch picks it)
-  if (!l || (l->kind != LayerKind::Paint && !(s_->editMask && !l->mask.isNull()))) { ui::toast(tr("Select a paint layer to paint on")); return; }
-  if (l->locked) { ui::toast(tr("The layer is locked")); return; }
-  if (!s_->editMask && !l->fx.isEmpty()) { ui::toast(tr("An effect layer is made again from its source: bake it first (the Layers panel) to paint on it")); return; }   // (what is painted there would be wiped at its next regeneration)
+  // (29.11: one list of layers for every map — the stroke goes into the layer in hand, into the maps the brush writes. No paint layer in
+  //  hand: the topmost one; none at all — one made. The flow is combed into a flow layer, in its own mode, as before)
+  const bool flowMode = s_->modeChannel() == Channel::Flow;
+  if (!s_->editMask && !s_->view.startsWith("bake:") && (!l || l->kind == LayerKind::Group || (flowMode != (l->channel == Channel::Flow) && l->kind == LayerKind::Paint))) {
+    int top = -1; for (const Layer& x : s_->doc.layers()) if (x.kind == LayerKind::Paint && (x.channel == Channel::Flow) == flowMode) top = x.id;
+    if (top < 0) { s_->ensureDoc(); s_->layer = s_->doc.addPaint(flowMode ? Channel::Flow : Channel::Color, {}, -1); emit s_->layersChanged(); emit s_->activeChanged(); l = s_->active(); }
+    else { s_->setLayer(top); l = s_->active(); } }
+  // (04.12 rec: one pen press on the model over the Hair strands layer — "Select a paint layer" 90 times: the stroke from the model tried
+  //  to begin again at every move. A refusal is said once per press; the moves of that press do not try again)
+  if (!l || (l->kind != LayerKind::Paint && !(s_->editMask && !l->mask.isNull()))) { refused_ = true; ui::toast(tr("Select a paint layer to paint on")); return; }
+  if (l->locked) { refused_ = true; ui::toast(tr("The layer is locked")); return; }
+  if (!s_->editMask && !l->fx.isEmpty()) { refused_ = true; ui::toast(tr("An effect layer is made again from its source: bake it first (the Layers panel) to paint on it")); return; }   // (what is painted there would be wiped at its next regeneration)
   if (!s_->editMask && l->kind == LayerKind::Paint && l->image.isNull()) s_->doc.ensurePixels(l->id);   // (a layer not painted in this UV set yet: its picture made now)
-  QImage* target = &l->image; if (s_->editMask) { if (l->mask.isNull()) { ui::toast(tr("The layer has no mask: add one in the Layers panel")); return; } target = &l->mask; }
   Brush b = s_->brush; b.mode = s_->effectiveMode();
+  // (the maps written: a plain brush / eraser stroke on a paint layer — every map the brush has on, each with its ink; the other tools —
+  //  the map shown, when the layer has it, else the layer's own)
+  const bool plainTool = (s_->tool == "brush" || s_->tool == "eraser") && how != 1 && l->kind == LayerKind::Paint && l->channel != Channel::Flow && !flowMode;
+  std::vector<Channel> chs;
+  if (!s_->editMask && plainTool) chs = s_->brushMaps();
+  else if (!s_->editMask && l->kind == LayerKind::Paint && s_->modeChannel() != l->channel && l->sheets.count(s_->modeChannel())) chs = {s_->modeChannel()};
+  else chs = {l->channel};
+  s_->strokeMaps = chs;
+  QImage* target = &l->image; if (s_->editMask) { if (l->mask.isNull()) { ui::toast(tr("The layer has no mask: add one in the Layers panel")); return; } target = &l->mask; }
+  else if (chs.front() != l->channel) { target = s_->doc.ensureMap(l->id, chs.front()); if (!target) { ui::toast(tr("This map can't be painted on that layer")); return; } }
+  if (!s_->editMask && plainTool) b.mode = s_->modeFor(chs.front());   // (the first map's own mode: the relief raises / lowers, a colour map paints — Ctrl / the eraser invert it below)
   if (!s_->editMask && l->image.format() == QImage::Format_ARGB32) { if (how == 1 && s_->tool != "blur" && s_->brush.shiftMode == 2) b.mode = BrushMode::Smudge; else if (s_->tool == "blur" || how == 1) b.mode = BrushMode::Blur; else if (s_->tool == "smudge") b.mode = BrushMode::Smudge; }   // (Shift: a blur — or oil, by the brush's Shift mode)   // (the tool in hand — or Shift held: the colours softened, pulled)
   if (s_->tool == "stamp" && how != 1) {                       // (the Stamp: a copy or a patch — a colour layer's)
     if (s_->editMask || l->image.format() != QImage::Format_ARGB32) { ui::toast(tr("The Stamp works on a colour layer — not on a mask, the bump or the flow")); return; }
     b.mode = s_->stampMode == 2 ? BrushMode::Patch : BrushMode::Clone; }
   const bool shiftBlur = how == 1 && s_->tool != "blur";
+  // (30.11 rec 22:48, the author: "erasing does not work" — on the flow the eraser and Ctrl kept combing: the flow's directions are erased now)
+  const bool flowErase = !s_->editMask && b.mode == BrushMode::Flow && bool(invert || (QApplication::keyboardModifiers() & Qt::ControlModifier)) != eraser_;
   if (bool(invert || (QApplication::keyboardModifiers() & Qt::ControlModifier)) != eraser_) {   // (Ctrl held / the pen's eraser end: the brush inverted — paint erases, raise lowers, reveal hides)
     switch (b.mode) { case BrushMode::Paint: b.mode = BrushMode::Erase; break; case BrushMode::Erase: b.mode = BrushMode::Paint; break; case BrushMode::Raise: b.mode = BrushMode::Lower; break;
       case BrushMode::Lower: b.mode = BrushMode::Raise; break; case BrushMode::MaskReveal: b.mode = BrushMode::MaskHide; break; case BrushMode::MaskHide: b.mode = BrushMode::MaskReveal; break; default: break; } }
   // (a gray map — a mask the shader reads as one number: the brush's colour goes in as its gray)
-  QColor col = s_->color; if (!s_->editMask && mapInfo(l->channel).gray && mapInfo(l->channel).storage == Storage::Colour) { const int g = qGray(col.rgb()); col = QColor(g, g, g); }
+  QColor col = s_->color; if (!s_->editMask && chs.front() != Channel::Color && plainTool) col = s_->inkOf(chs.front());
+  else if (!s_->editMask && mapInfo(chs.front()).gray && mapInfo(chs.front()).storage == Storage::Colour) { const int g = qGray(col.rgb()); col = QColor(g, g, g); }
+  if (!s_->editMask && chs.front() == Channel::FaceSdf) { col = s_->inkOf(Channel::FaceSdf); if (s_->sdfTop && b.mode == BrushMode::Erase) { b.mode = BrushMode::Paint; col = QColor(255, 255, 255); } }   // (the SDF's step: the eraser gives the light back)
   fx_ = s_->tool == "recolor" && !s_->editMask && how != 1 && l->image.format() == QImage::Format_ARGB32;
   if (s_->tool == "recolor" && !fx_ && how != 1) { ui::toast(tr("Recolor works on a colour layer — not on a mask, the bump or the flow")); return; }
   if (fx_) {                                                  // (Recolor: the stroke lays a coverage, the layer is recoloured under it)
     if (fxCov_.size() != target->size()) { fxCov_ = QImage(target->size(), QImage::Format_Grayscale8); fxCov_.fill(0); }
     fxSnap_.start(*target); fxOp_ = s_->recolorOp; fxInk_ = col; b.mode = BrushMode::MaskReveal;
     stroke_ = std::make_unique<Stroke>(fxCov_, b, QColor(Qt::white)); stroke_->sizeScale = texScale_; }
-  else { stroke_ = std::make_unique<Stroke>(*target, b, col); stroke_->sizeScale = texScale_; stroke_->lockAlpha = !s_->editMask && l->lockAlpha; stroke_->maskInk = s_->editMask; }
+  else { stroke_ = std::make_unique<Stroke>(*target, b, col); stroke_->sizeScale = texScale_; stroke_->lockAlpha = !s_->editMask && l->lockAlpha; stroke_->maskInk = s_->editMask; stroke_->flowErase = flowErase; }
   if (shiftBlur) { stroke_->softenK = s_->brush.shiftBlur; stroke_->blurAlong = s_->brush.shiftMode == 1; stroke_->oilCarry = s_->brush.shiftMode == 2; }   // (Shift's blur: as strong as the brush says — 3D-Coat's Smoothing; along the strand when set)
   if (const paint::IslandMap* im = s_->islands ? s_->islands() : nullptr; im && !im->ids.isNull() && im->ids.size() == target->size()) {
     stroke_->strandAngle = [im](const QPointF& p) { return im->angleOf(im->at(p)); };   // (the alpha along the strand: its island's long axis)
-    if (s_->islandLock) { const QPointF t0 = toTex(w); if (const int id = im->at(t0); id > 0) {   // (the stroke kept in the island it began on — and in its mirrors')
-      stroke_->clipIds = &im->ids; stroke_->clipAllow = {quint32(id)};
-      if (mirrorsN) for (const QPointF& q : mirrorsN(t0)) if (const int k = im->at(q); k > 0) stroke_->clipAllow.push_back(quint32(k));
-      if (mirror) if (const auto q = mirror(t0)) if (const int k = im->at(*q); k > 0) stroke_->clipAllow.push_back(quint32(k)); } } }
+    static const bool anyIsland = qEnvironmentVariableIsSet("HM_BLUR_ANYISLAND");   // (checks: the old way back)
+    if (!anyIsland) stroke_->sampleIds = &im->ids;                // (01.12: Blur / Smudge read their own island only — not the gap, not the lock beside it in the atlas)
+    if (const paint::IslandMap* lm = s_->islandLock ? s_->lockMap() : nullptr; lm && !lm->ids.isNull() && lm->ids.size() == target->size()) { const QPointF t0 = toTex(w); if (const int id = lm->at(t0); id > 0) {   // (the stroke kept in the island / piece / object it began on — and in its mirrors')
+      stroke_->clipIds = &lm->ids; stroke_->clipAllow = {quint32(id)};
+      if (mirrorsN) for (const QPointF& q : mirrorsN(t0)) if (const int k = lm->at(q); k > 0) stroke_->clipAllow.push_back(quint32(k));
+      if (mirror) if (const auto q = mirror(t0)) if (const int k = lm->at(*q); k > 0) stroke_->clipAllow.push_back(quint32(k)); } } }
   if (mirror) stroke_->mirror = [m = mirror](const QPointF& t) { auto r = m(t); return r ? *r : t; }; if (mirrorsN) stroke_->mirrors = mirrorsN;
   patch_ = false;
   if (b.mode == BrushMode::Clone || b.mode == BrushMode::Patch) {   // (the Stamp: its source — no mirrored dabs of its own)
@@ -320,11 +386,24 @@ void PaintCanvas::begin(const QPointF& w, float pressure, bool invert, int how) 
   if (strokeBegan) strokeBegan();
   // (the step for Ctrl+Z: empty for now — the stroke keeps the tiles it touches as they were, and they go into it when it ends;
   // the layer is not copied whole at every stroke's start)
-  PaintSession::Undo u; u.layer = l->id; u.mask = s_->editMask; undoId_ = s_->pushUndo(std::move(u)); target_ = target;
+  PaintSession::Undo u; u.layer = l->id; u.mask = s_->editMask; u.ch = !s_->editMask && chs.front() != l->channel ? int(chs.front()) : -1; undoId_ = s_->pushUndo(std::move(u)); target_ = target;
+  extra_.clear();
+  if (!s_->editMask && plainTool && chs.size() > 1) {
+    if (PaintSession::Undo* first = s_->undoById(undoId_)) first->group = undoId_;
+    const bool inv = bool(invert || (QApplication::keyboardModifiers() & Qt::ControlModifier)) != eraser_;   // (as the first map's: Ctrl / the eraser invert)
+    for (size_t k = 1; k < chs.size(); k++) { QImage* t = s_->doc.ensureMap(l->id, chs[k]); if (!t) continue;
+      Brush bk = s_->brush; bk.mode = s_->modeFor(chs[k]);
+      if (inv) bk.mode = bk.mode == BrushMode::Paint ? BrushMode::Erase : bk.mode == BrushMode::Raise ? BrushMode::Lower : bk.mode == BrushMode::Lower ? BrushMode::Raise : bk.mode;
+      Extra e; e.st = std::make_unique<Stroke>(*t, bk, s_->inkOf(chs[k])); if (!e.st->valid()) continue; e.st->sizeScale = texScale_; e.st->lockAlpha = l->lockAlpha; e.target = t;
+      e.st->strandAngle = stroke_->strandAngle; e.st->clipIds = stroke_->clipIds; e.st->clipAllow = stroke_->clipAllow; e.st->mirror = stroke_->mirror; e.st->mirrors = stroke_->mirrors;
+      PaintSession::Undo ue; ue.layer = l->id; ue.ch = chs[k] != l->channel ? int(chs[k]) : -1; ue.group = undoId_; e.undoId = s_->pushUndo(std::move(ue));
+      extra_.push_back(std::move(e)); }
+    target_ = l->mapImg(chs.front()); }   // (the pictures got again: a sheet made above may not move the others, but the first map's pointer is taken anew)
   painting_ = true; dirty_ = {}; const QPointF t = toTex(w);
   lazy_ = w; lastPressure_ = pressure; pLo_ = pHi_ = pressure;
-  if (how == 2 && hasLastEnd_) { stroke_->begin(lastEnd_, pressure); stroke_->move(t, pressure); lastEnd_ = t; } else stroke_->begin(t, pressure);   // (Shift + click: a straight line from where the last stroke ended)
-  applied(stroke_->takeDirty());
+  if (how == 2 && hasLastEnd_) { stroke_->begin(lastEnd_, pressure); stroke_->move(t, pressure); for (auto& e : extra_) { e.st->begin(lastEnd_, pressure); e.st->move(t, pressure); } lastEnd_ = t; }
+  else { stroke_->begin(t, pressure); for (auto& e : extra_) e.st->begin(t, pressure); }   // (Shift + click: a straight line from where the last stroke ended)
+  appliedExtra(); applied(stroke_->takeDirty());
 }
 // a part of the stroke was laid: Recolor's effect made from the layer as it was; what the brush may not touch put back
 void PaintCanvas::applied(const QRect& r) {
@@ -343,7 +422,11 @@ void PaintCanvas::move(const QPointF& w, float pressure) {
   if (const double R = std::clamp(double(s_->brush.smoothing), 0.0, 1.0) * 2 * double(s_->brush.size) * texScale_ * zoom(); R > 0.5) {   // (Steady Stroke: the brush moves only when the pointer pulls its string — as long as the smoothing's share of 2 × the brush's diameter on the screen)
     const QPointF d = w - lazy_; const double dist = std::hypot(d.x(), d.y()); if (dist <= R) { update(); return; }
     lazy_ += d * ((dist - R) / dist); at = lazy_; }
-  lastEnd_ = toTex(at); hasLastEnd_ = true; stroke_->move(lastEnd_, pressure); applied(stroke_->takeDirty());
+  lastEnd_ = toTex(at); hasLastEnd_ = true; stroke_->move(lastEnd_, pressure); for (auto& e : extra_) e.st->move(lastEnd_, pressure); appliedExtra(); applied(stroke_->takeDirty());
+}
+// (the other maps' strokes laid: what the brush may not touch put back in each — the first map's is told to the canvas by applied())
+void PaintCanvas::appliedExtra() {
+  for (auto& e : extra_) { const QRect r = e.st->takeDirty(); if (r.isNull() || !e.target) continue; if (clip && e.target->depth() == 32) clip(*e.target, e.st->before(), r); dirty_ = dirty_.united(r); }
 }
 void PaintCanvas::end() {
   if (!painting_) return; painting_ = false;
@@ -352,6 +435,8 @@ void PaintCanvas::end() {
     paint::healRegion(*target_, stroke_->cloneSrc, stroke_->coverage(), dirty_, pad, s_->islands ? s_->islands() : nullptr); if (clip) clip(*target_, stroke_->before(), dirty_); emit s_->pixelsChanged(dirty_); }
   patch_ = false;
   if (stroke_) if (PaintSession::Undo* u = s_->undoById(undoId_)) u->tiles = fx_ ? fxSnap_.tiles() : stroke_->takeBefore();   // (what the stroke changed, as it was: its undo step)
+  for (auto& e : extra_) if (PaintSession::Undo* u = s_->undoById(e.undoId)) u->tiles = e.st->takeBefore();
+  extra_.clear();
   if (fx_) { fx_ = false; const QRect r = dirty_.intersected(fxCov_.rect()); for (int y = r.top(); y <= r.bottom(); y++) std::memset(fxCov_.scanLine(y) + r.left(), 0, size_t(r.width())); }   // (the coverage empty again for the next stroke)
   ui::devLog("stroke", {{"how", "texture"}, {"tool", s_->tool}, {"size", double(s_->brush.size)}, {"opacity", double(s_->brush.opacity)}, {"pen", penStroke_}, {"x", dirty_.x()}, {"y", dirty_.y()}, {"w", dirty_.width()}, {"h", dirty_.height()}});
   if (strokeEnded) strokeEnded(penStroke_, pLo_, pHi_); stroke_.reset(); target_ = nullptr; normalDirty_ = true; if (s_->view == "normalBump") rebuild();
@@ -367,8 +452,10 @@ bool PaintCanvas::pressAt(const QPointF& w, Qt::MouseButton b, Qt::KeyboardModif
   if (b == Qt::MiddleButton || (b == Qt::LeftButton && space_)) { panning_ = true; setCursor(Qt::ClosedHandCursor); update(); return true; }
   const bool ctrl = mods & Qt::ControlModifier, alt = mods & Qt::AltModifier, shift = mods & Qt::ShiftModifier;
   // (RMB drag: a plain one — size ←→ and opacity ↑↓, as on the model (3D-Coat); Alt+RMB / Ctrl+Alt+LMB — size and hardness, as Photoshop)
-  if (ring && ((alt && ((b == Qt::LeftButton && ctrl) || b == Qt::RightButton)) || (b == Qt::RightButton && !ctrl && !shift))) {
-    sizing_ = true; adjMode_ = alt ? 2 : 1; size0_ = s_->brush.size; op0_ = s_->brush.opacity; hard0_ = s_->brush.hardness; return true; }
+  // (30.11 rec 21:58, the author: "the brush's size can't be changed in the 2D view" — Ctrl + RMB (the pen's button, the ZBrush preset's
+  //  way on the model) did nothing here: now size ←→ and hardness ↑↓, as on the model)
+  if (ring && ((alt && ((b == Qt::LeftButton && ctrl) || b == Qt::RightButton)) || (b == Qt::RightButton && !shift))) {
+    sizing_ = true; adjMode_ = alt || ctrl ? 2 : 1; size0_ = s_->brush.size; op0_ = s_->brush.opacity; hard0_ = s_->brush.hardness; return true; }
   if (b != Qt::LeftButton) return false;
   if (ctrl && shift && !alt && pickLayer) { pickLayer(toTex(w)); return true; }
   if (toolInput && toolInput(0, toTex(w), mods)) { tooling_ = true; update(); return true; }
@@ -497,8 +584,7 @@ QWidget* makePaintCanvasWindow(PaintSession* s, QWidget* parent, const PaintCanv
   auto* views = new QComboBox; views->setToolTip(QObject::tr("The map being painted — the room's mode: each map has its own layers, and the brush writes what that map holds. The Bake's maps show once baked"));
   auto fill = [views, s] {
     const QString was = s->view; QSignalBlocker b(views); views->clear();
-    for (const MapInfo& m : maps()) { views->addItem(QObject::tr(m.name), QString::fromLatin1(m.key)); views->setItemData(views->count() - 1, QObject::tr(m.about), Qt::ToolTipRole);
-      if (m.ch == Channel::Height) { views->addItem(QObject::tr("Normal map (the result)"), "normalBump"); views->setItemData(views->count() - 1, QObject::tr("The normal map as it will be written: the baked normals where the Bake mask is painted, the painted bump over them"), Qt::ToolTipRole); } }
+    fillMapList(views);
     for (auto it = s->baked.begin(); it != s->baked.end(); ++it) views->addItem(QObject::tr("Baked: %1").arg(it.key()), "bake:" + it.key());
     int i = views->findData(was); views->setCurrentIndex(i < 0 ? 0 : i); };
   fill();

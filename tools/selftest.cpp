@@ -9,6 +9,7 @@
 #include "scene/Convert.h"
 #include "scene/AutoFix.h"
 #include "scene/Edit.h"
+#include "scene/Crown.h"
 #include <map>
 #include <algorithm>
 #include <QCoreApplication>
@@ -52,6 +53,10 @@ int main(int argc, char** argv) {
     { hm::Network net(sc, hs.curves, sel, asel); auto u = net.loadUpkeep(netSig);
       std::printf("load upkeep: cut %d, merged %d, joined %d, renamed %d\n", u.cut, u.merged, u.joined, int(u.renamed));
       if (u.changed()) hs.load(sc); }
+    // NAMES=1: every curve's and wall's name after the upkeep into <dump>.names.txt (the network names checked)
+    if (qEnvironmentVariableIsSet("NAMES")) { FILE* nf = std::fopen((std::string(argv[3]) + ".names.txt").c_str(), "wb");
+      for (auto& [id, it] : sc.items) if (it.type == hm::ItemType::Curve || it.type == hm::ItemType::Surface) std::fprintf(nf, "%d %s\n", id, it.name.toUtf8().constData());
+      std::fclose(nf); }
     // --op weld A B | join A B | insertkeep CURVE SEG U | insertseg CURVE SEG X Y Z — an edit, then commit's upkeep
     // (NEXTID env: the first id for new items — the HTML version's UID depends on the page's session)
     if (qEnvironmentVariableIsSet("NEXTID")) sc.nextId = qEnvironmentVariableIntValue("NEXTID");
@@ -71,7 +76,26 @@ int main(int argc, char** argv) {
       else if (op == "recalc") hm::edit::recalcHandles(sc, hm::edit::anchorsOf(sc, {std::atoi(argv[6])}));
       else if (op == "wallspaths") { auto pc = hm::edit::pathCover(sc, hs.curves, {std::atoi(argv[6]), std::atoi(argv[7])}, true); QString m; if (pc) hm::edit::wallsAlongPaths(sc, hs.curves, *pc, &m); std::printf("%s\n", qPrintable(m)); }
       else if (op == "cocoon") { hm::Selection s; for (int i = 6; i < argc; i++) s.items.push_back(std::atoi(argv[i])); QString m; int k = hm::edit::makeLiveCocoon(sc, hs.curves, hs.cocoonSystem(), s, &m); std::printf("cocoon %d: %s\n", k, m.toUtf8().constData()); }
-      else if (op == "average") std::printf("average curve %d\n", hm::edit::averageCurve(sc, hs.curves, std::atoi(argv[6]), std::atoi(argv[7])));
+      else if (op == "crownlock") {                          // (issue #4) a crown; two lock curves from anchors argv[6] and argv[6]+1 of its lower connector, their tips welded, a wall, a cocoon
+        hm::Selection s0; QString m0; hm::crown::HeadHit nohit = [](const hm::Vec3&, const hm::Vec3&, bool) { return std::optional<hm::Vec3>(); };
+        int k = hm::crown::createCrown(sc, std::nullopt, std::nullopt, nohit, hm::Vec3(), 1.0, true, s0, &m0);
+        const hm::Item* low = sc.item(sc.item(k)->raw.value("low").toInt());
+        int i0 = std::atoi(argv[6]); int r0 = low->anchors.at(size_t(i0)), r1 = low->anchors.at(size_t(i0 + 1));
+        int gid; if (qEnvironmentVariableIsSet("CROWNGROUP")) gid = sc.item(k)->parent; else { hm::Item& g = sc.addItem(hm::ItemType::Group, -1, "Lock"); gid = g.id; g.raw.insert("logic", 2); }   // (CROWNGROUP: the lock drawn into the crown's group, the group selected)
+        hm::Vec3 p0 = sc.anchor(r0)->pos, p1 = sc.anchor(r1)->pos; int tip = sc.addAnchor((p0 + p1) * 0.5 + hm::Vec3(0, -12, 2)).id;
+        std::vector<int> lc;
+        for (int r : {r0, r1}) { hm::Vec3 p = sc.anchor(r)->pos, t = sc.anchor(tip)->pos; std::vector<int> an{r};
+          for (int q = 1; q < 4; q++) an.push_back(sc.addAnchor(p + (t - p) * (q / 4.0) + hm::Vec3(0, 0, 0.5)).id);
+          an.push_back(tip); hm::Item& c = sc.addItem(hm::ItemType::Curve, gid, QString("Lock curve %1").arg(lc.size() + 1)); c.anchors = an; lc.push_back(c.id); }
+        hs.load(sc); hm::Network(sc, hs.curves, sel, asel).upkeep(netSig); hs.load(sc);
+        std::vector<int> lk; for (const hm::Item* c : sc.curves()) if (sc.isDescendant(c->id, gid) && c->name.startsWith("Lock curve")) lk.push_back(c->id);
+        std::printf("crown %d (%s), lock curves:", k, qPrintable(m0)); for (int c : lk) std::printf(" %d", c); std::printf("\n");
+        int w = hm::edit::makeSurface(sc, lk.at(0), lk.at(1)); hs.load(sc);
+        hm::Selection s; s.items = {qEnvironmentVariableIsSet("CROWNGROUP") ? gid : w}; QString m; int kk = hm::edit::makeLiveCocoon(sc, hs.curves, hs.cocoonSystem(), s, &m);
+        std::printf("cocoon %d: %s\n", kk, m.toUtf8().constData());
+        if (kk >= 0) std::printf("ends %s\nlock %s\n", QJsonDocument(sc.item(kk)->raw.value("live").toObject().value("ends").toArray()).toJson(QJsonDocument::Compact).constData(), QJsonDocument(sc.item(kk)->raw.value("live").toObject().value("lock").toArray()).toJson(QJsonDocument::Compact).constData());
+      }
+      else if (op == "average")std::printf("average curve %d\n", hm::edit::averageCurve(sc, hs.curves, std::atoi(argv[6]), std::atoi(argv[7])));
       else if (op == "fill") { int w = -1; QString m = hm::edit::fillHole(sc, hs.curves, {std::atoi(argv[6]), std::atoi(argv[7]), argc > 8 ? std::atoi(argv[8]) : -1}, &w); std::printf("fill: %s\n", qPrintable(m)); }
       else if (op == "insertkeep") { int a = net.insertKeepShape(std::atoi(argv[6]), std::atoi(argv[7]), std::atof(argv[8])); std::printf("new anchor %d\n", a); }
       else if (op == "insertseg") { int a = sc.addAnchor(hm::Vec3(std::atof(argv[8]), std::atof(argv[9]), std::atof(argv[10]))).id; net.insertOnSegment(std::atoi(argv[6]), std::atoi(argv[7]), a); std::printf("new anchor %d\n", a); }

@@ -1,4 +1,5 @@
 ﻿#include "scene/Edit.h"
+#include "core/Plural.h"
 #include "scene/CurveMath.h"
 #include "scene/Cocoons.h"
 #include "scene/HairState.h"
@@ -241,10 +242,28 @@ std::vector<int> createSurfaces(Scene& sc, const CurveCache& cc, std::vector<int
   return made;
 }
 
-std::vector<Path> pathsFor(Scene& sc, const CurveCache& cc, const std::vector<int>& sel, bool all) {
+std::set<int> cocoonServiceCurves(const Scene& sc) {
+  std::set<int> out;
+  for (auto& [id, it] : sc.items) {
+    if (it.type == ItemType::Curve && !it.conn.isEmpty()) out.insert(id);
+    else if (it.type == ItemType::Braid) { const int s = it.raw.value("src").toInt(-1); if (sc.item(s)) out.insert(s); }
+  }
+  std::vector<const Item*> cs; for (const Item* c : sc.curves()) if (c->conn.isEmpty() && c->ring < 0 && c->anchors.size() >= 2) cs.push_back(c);
+  for (auto& [id, k] : sc.items) if (k.type == ItemType::Crown) {
+    const Item *part = sc.item(k.raw.value("part").toInt(-1)), *low = sc.item(k.raw.value("low").toInt(-1)); if (!part || !low) continue;
+    auto on = [&](int a, const Item& h) {                           // (crown::onConnector: one of its anchors, or attached to it)
+      const Anchor* A = sc.anchor(a); if (A && A->raw.value("at").isObject() && A->raw.value("at").toObject().value("c").toInt(-1) == h.id) return true;
+      return std::find(h.anchors.begin(), h.anchors.end(), a) != h.anchors.end(); };
+    for (const Item* c : cs) { const int a0 = c->anchors.front(), a1 = c->anchors.back();
+      if ((on(a0, *low) && on(a1, *part)) || (on(a1, *low) && on(a0, *part))) out.insert(c->id); }
+  }
+  return out;
+}
+
+std::vector<Path> pathsFor(Scene& sc, const CurveCache& cc, const std::vector<int>& sel, bool all, const std::set<int>* only, const std::set<int>* skip) {
   std::vector<int> si, sa; Network net(sc, cc, si, sa);
   std::vector<Path> out; std::set<std::vector<int>> seen;
-  for (auto it = sel.rbegin(); it != sel.rend(); ++it) for (auto& p : net.curvePaths({*it}, all)) {
+  for (auto it = sel.rbegin(); it != sel.rend(); ++it) for (auto& p : net.curvePaths({*it}, all, only, skip)) {
     std::vector<int> k; Path q; for (auto& s : p) { k.push_back(s.c); q.push_back({s.c, s.from}); }
     if (seen.insert(k).second) out.push_back(q);
   }
@@ -301,7 +320,7 @@ std::vector<int> wallsAlongPaths(Scene& sc, const CurveCache& cc, const std::vec
   sc.reindex();
   if (msg) {
     QStringList names; for (int e : ecs) names << sc.item(e)->name;
-    *msg = made.empty() ? QObject::tr("Walls between these paths already exist") : QObject::tr("%1 wall%2 along %3 paths: %4").arg(made.size()).arg(made.size() == 1 ? "" : "s").arg(n).arg(names.join(" ↔ "));
+    *msg = made.empty() ? QObject::tr("Walls between these paths already exist") : QObject::tr("%1 wall%2 along %3 paths: %4").arg(made.size()).arg(made.size() == 1 ? "" : hm::pl("s")).arg(n).arg(names.join(" ↔ "));
   }
   return made;
 }
@@ -363,7 +382,7 @@ QString fillCycle(Scene& sc, const CurveCache& cc, const std::vector<int>& P, co
   s.raw.insert("p", QJsonObject{{"segs", 1}, {"bulge", 0}, {"flip", false}});
   if (wall) *wall = s.id;
   sc.reindex();
-  return QObject::tr("Hole filled: %1 corner%2, a wall between two curves along its edges (Bulge 0 — set it in the surface)").arg(corners.size()).arg(corners.size() == 1 ? "" : "s");
+  return QObject::tr("Hole filled: %1 corner%2, a wall between two curves along its edges (Bulge 0 — set it in the surface)").arg(corners.size()).arg(corners.size() == 1 ? "" : hm::pl("s"));
 }
 
 // a new curve halfway between two curves (as many anchors as the denser one); ends both share stay shared
@@ -397,6 +416,15 @@ std::vector<int> capAnchors(const Scene& sc, const Item& cap) {
 std::map<int, int> capTips(const Scene& sc) {
   std::map<int, int> out;
   for (auto& [id, it] : sc.items) { if (it.type != ItemType::Cap) continue; const auto A = capAnchors(sc, it); if (A.size() < 2) continue; for (int a : A) out.emplace(a, A.front()); }
+  return out;
+}
+
+std::map<int, int> tipGroups(const Scene& sc) {
+  std::map<int, int> out = capTips(sc);
+  for (auto& [id, it] : sc.items) { if (it.type != ItemType::Curve || it.conn != "braid" || it.anchors.empty()) continue; const int key = it.anchors.front();
+    for (int a : it.anchors) out.emplace(a, key); }
+  for (auto& [aid, a] : sc.anchors) { const QJsonObject at = a.raw.value("at").toObject(); if (at.isEmpty()) continue;   // (attached to a braid connector: its tip too)
+    const Item* k = sc.item(at.value("c").toInt(-1)); if (k && k->conn == "braid" && !k->anchors.empty()) out.emplace(aid, k->anchors.front()); }
   return out;
 }
 
@@ -442,14 +470,14 @@ QString removeCaps(Scene& sc, const std::vector<int>& anchors, Selection& sel) {
   std::set<int> caps; for (int a : anchors) { const int c = capOfAnchor(sc, a); if (c >= 0) caps.insert(c); }
   if (caps.empty()) return "!" + QObject::tr("◒ None of these anchors is in a cap");
   for (int c : caps) { sc.removeFromParent(c); sc.items.erase(c); sel.items.erase(std::remove(sel.items.begin(), sel.items.end(), c), sel.items.end()); }
-  return QObject::tr("◒ %1 cap%2 removed — the curve ends are separate tips again").arg(caps.size()).arg(caps.size() == 1 ? "" : "s");
+  return QObject::tr("◒ %1 cap%2 removed — the curve ends are separate tips again").arg(caps.size()).arg(caps.size() == 1 ? "" : hm::pl("s"));
 }
 
 // ======================= cocoons =======================
 std::vector<int> lockCurves(const Scene& sc, const Selection& sel) {
-  std::vector<int> out; std::set<int> seen;
+  std::vector<int> out; std::set<int> seen; const auto svc = cocoonServiceCurves(sc);   // (connectors, a braid's core, crown curves: never a lock's)
   std::function<void(const Item*)> add = [&](const Item* c) {
-    if (!c || c->type != ItemType::Curve || c->ring >= 0) return;
+    if (!c || c->type != ItemType::Curve || c->ring >= 0 || svc.count(c->id)) return;
     if (c->hasPath()) { for (auto& p : c->path) add(sc.item(p[0])); return; }
     if (!c->junc && seen.insert(c->id).second) out.push_back(c->id);
   };
@@ -476,8 +504,14 @@ std::vector<std::vector<int>> lockEnds(Scene& sc, const CurveCache& cc, const st
     return o;
   };
   if (!net.empty()) {
-    auto all = pathsFor(sc, cc, net, true); std::vector<Path> P;
+    const auto svc = cocoonServiceCurves(sc);                       // (the strands never run on over connectors, a braid's core, crown curves)
+    auto all = pathsFor(sc, cc, net, true, nullptr, &svc); std::vector<Path> P;
     for (auto& p : all) { bool ok = true; for (auto& s : p) if (!set.count(s.c)) ok = false; if (ok) P.push_back(p); }
+    // a lock curve no whole path of the lock's own runs along — its end on another group's curve end (a root on an anchor of a
+    // crown's lower connector: the walk went on up the crown curve, GitHub #4): its strands walked over the lock's curves alone
+    std::set<int> on; for (auto& p : P) for (auto& s : p) on.insert(s.c);
+    std::vector<int> off; for (int id : net) if (!on.count(id)) off.push_back(id);
+    if (!off.empty()) for (auto& p : pathsFor(sc, cc, off, true, &set)) P.push_back(p);
     if (P.empty()) P = all;
     for (auto& p : P) push(pathAnchorIds(p));
   }
@@ -490,7 +524,7 @@ std::vector<std::vector<int>> lockEnds(Scene& sc, const CurveCache& cc, const st
   if (all) *all = out;
   // a lock splitting into branches: its main branch only — the tip most strands go to (a tie: more anchors). The ends of a
   // cap are one tip (a cut lock: its strands end apart, at its cap)
-  const auto caps = capTips(sc); auto tipOf = [&](int t) { auto f = caps.find(t); return f == caps.end() ? t : f->second; };
+  const auto caps = tipGroups(sc); auto tipOf = [&](int t) { auto f = caps.find(t); return f == caps.end() ? t : f->second; };
   std::vector<int> tipOrder; std::map<int, std::vector<size_t>> byTip;
   for (size_t i = 0; i < out.size(); i++) { const int t = tipOf(out[i][1]); if (!byTip.count(t)) tipOrder.push_back(t); byTip[t].push_back(i); }
   if (byTip.size() > 1) {
@@ -567,8 +601,8 @@ QString detachGroup(Scene& sc, int gid, Selection& sel) {
   if (map.empty()) return "!" + QObject::tr("%1 isn't welded to other groups").arg(g->name);
   sc.reindex(); sel.anchors.clear();
   int n = int(map.size()) - att;
-  return QObject::tr("%1: %2 shared anchor%3 detached%4").arg(g->name).arg(n).arg(n == 1 ? "" : "s")
-         .arg(att ? QObject::tr(", %1 end%2 let go of another group's connector").arg(att).arg(att == 1 ? "" : "s") : QString());
+  return QObject::tr("%1: %2 shared anchor%3 detached%4").arg(g->name).arg(n).arg(n == 1 ? "" : hm::pl("s"))
+         .arg(att ? QObject::tr(", %1 end%2 let go of another group's connector").arg(att).arg(att == 1 ? "" : hm::pl("s")) : QString());
 }
 
 QString splitLockBranches(Scene& sc, const CurveCache& cc, int item, Selection& sel) {
@@ -628,7 +662,7 @@ QString splitLockBranches(Scene& sc, const CurveCache& cc, int item, Selection& 
   sc.reindex(); sel.anchors.clear(); sel.items = made;
   int nc = 0, nw = 0; for (int nid : made) for (int c : sc.item(nid)->children) { const Item* x = sc.item(c); if (x && x->type == ItemType::Surface) nw++; else nc++; }
   QStringList names; for (int nid : made) names << sc.item(nid)->name;
-  return QObject::tr("%1: %2 branch%3 split off — %4 (%5 curves, %6 walls). Make a cocoon of each (◍): its loops go round that branch").arg(gname).arg(made.size()).arg(made.size() == 1 ? "" : "es").arg(names.join(", ")).arg(nc).arg(nw);
+  return QObject::tr("%1: %2 branch%3 split off — %4 (%5 curves, %6 walls). Make a cocoon of each (◍): its loops go round that branch").arg(gname).arg(made.size()).arg(made.size() == 1 ? "" : hm::pl("es")).arg(names.join(", ")).arg(nc).arg(nw);
 }
 
 void matchProjectStep(Scene& sc, int gid) {

@@ -6,6 +6,7 @@
 // polygons picked, the polygroup, the part under the pointer). The Hair room keeps its own isolation (19.11: more is isolated there
 // than hidden — H / Ctrl+H / Shift+H with the meshes tagged HEAD / Ctrl+Shift+H, MainWindow); here only its Ctrl+X.
 #include "scene/Edit.h"
+#include "core/Plural.h"
 #include "scene/MeshMods.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
@@ -50,18 +51,18 @@ QString Viewport::visKey(const QString& op) {
       std::set<int> meshes; for (int x : tselMeshes()) meshes.insert(x);
       if (op == "hide") return tHideSel();
       if (op == "only") { if (tcIso_) tIsolateSel(); tIsolateSel(); shown(); return QString(); }   // (a second isolation: the first one let go, then this one — not a toggle)
-      if (op == "hideObj") { hideItems(meshes, tHidByKey_); shown(); return say(tr("%1 mesh%2 hidden").arg(meshes.size()).arg(meshes.size() == 1 ? "" : "es") + back); }
-      isolate(meshes); shown(); return say(tr("Only the selected mesh%1 shown").arg(meshes.size() == 1 ? "" : "es") + back);
+      if (op == "hideObj") { hideItems(meshes, tHidByKey_); shown(); return say(tr("%1 mesh%2 hidden").arg(meshes.size()).arg(meshes.size() == 1 ? "" : hm::pl("es")) + back); }
+      isolate(meshes); shown(); return say(tr("Only the selected mesh%1 shown").arg(meshes.size() == 1 ? "" : hm::pl("es")) + back);
     }
     // (2) polygroups picked (the list, Ctrl+Shift)
     if (m >= 0) if (const auto gs = smPickedGroups(m); !gs.empty() && !whole) {
-      if (op == "hide") { tgSetVisible(m, std::vector<int>(gs.begin(), gs.end()), false); shown(); return say(tr("%1 polygroup%2 hidden").arg(gs.size()).arg(gs.size() == 1 ? "" : "s") + back); }
+      if (op == "hide") { tgSetVisible(m, std::vector<int>(gs.begin(), gs.end()), false); shown(); return say(tr("%1 polygroup%2 hidden").arg(gs.size()).arg(gs.size() == 1 ? "" : hm::pl("s")) + back); }
       if (tgIso_) tgIsolateToggle(); tgIsolateToggle(); shown(); return QString(); }
     // (3) objects selected
     std::set<int> objs; for (int id : sel_.items) if (const Item* it = scene_->item(id); it && it->type == ItemType::IMesh) objs.insert(id);
     if (!objs.empty()) {
-      if (!only) { hideItems(objs, tHidByKey_); shown(); return say(tr("%1 mesh%2 hidden").arg(objs.size()).arg(objs.size() == 1 ? "" : "es") + back); }
-      isolate(objs); shown(); return say(tr("Only the selected mesh%1 shown").arg(objs.size() == 1 ? "" : "es") + back); }
+      if (!only) { hideItems(objs, tHidByKey_); shown(); return say(tr("%1 mesh%2 hidden").arg(objs.size()).arg(objs.size() == 1 ? "" : hm::pl("es")) + back); }
+      isolate(objs); shown(); return say(tr("Only the selected mesh%1 shown").arg(objs.size() == 1 ? "" : hm::pl("es")) + back); }
     // (4) nothing selected: what is under the pointer
     if (tKeyUnder(op)) return QString();
     return say(tr("Select something, or point at the model: H and its kin act on what is under the pointer"));

@@ -1,5 +1,6 @@
 #include "app/PaintLeft.h"
 #include "app/ToonUi.h"
+#include "app/MatLibrary.h"
 #include <QAction>
 #include "app/ColorPicker.h"
 #include "app/PaintCanvas.h"
@@ -84,7 +85,7 @@ protected:
     static const QPixmap eyeOn = ui::eyePix(true), eyeOff = ui::eyePix(false, QColor(0x6a, 0x6a, 0x6a));
     for (int i = 0; i < int(rows_.size()); i++) {
       const Row& r = rows_[size_t(i)]; const QRect rr(0, i * H, width(), H);
-      if (r.head) { p.setPen(QColor(0x8a, 0x8f, 0x96)); QFont f = font(); f.setPointSizeF(f.pointSizeF() * 0.82); p.setFont(f); p.drawText(rr.adjusted(6, 4, -4, 0), Qt::AlignLeft | Qt::AlignVCenter, r.text.toUpper()); p.setFont(font()); continue; }
+      if (r.head) { p.setPen(QColor(0x8a, 0x8f, 0x96)); QFont f = font(); if (f.pointSizeF() > 0) f.setPointSizeF(f.pointSizeF() * 0.82); else f.setPixelSize(std::max(1, int(std::lround(f.pixelSize() * 0.82)))); p.setFont(f); p.drawText(rr.adjusted(6, 4, -4, 0), Qt::AlignLeft | Qt::AlignVCenter, r.text.toUpper()); p.setFont(font()); continue; }
       if (r.sel) p.fillRect(rr.adjusted(0, 1, 0, -1), QColor(0x2f, 0x4a, 0x7a)); else if (i == hover_) p.fillRect(rr.adjusted(0, 1, 0, -1), QColor(0x32, 0x32, 0x34));
       int tx = 6;
       if (r.icons) {
@@ -111,6 +112,11 @@ protected:
     const Row r = rows_[size_t(i)]; const int c = r.icons ? cellAt(m) : 2;
     if (e->button() == Qt::RightButton) { if (menu) menu(i, e->globalPosition().toPoint()); return; }
     if (e->button() != Qt::LeftButton) return;
+    // (01.12 rec 20:45, "with the tablet I can't hide or isolate — the eye doesn't click": a pen tap reached the list as two presses, the eye
+    //  turned off and on again at once — the project's change count went up by two at every tap, Alt + click soloed and gave it back.
+    //  A second press on the same cell before the first is let go, or within a fifth of a second, is the same tap)
+    { const qint64 now = QDateTime::currentMSecsSinceEpoch(); const bool same = i == pressRow_ && c == pressCell_ && (held_ || now - pressMs_ < 200);
+      pressRow_ = i; pressCell_ = c; pressMs_ = now; held_ = true; if (same) return; }
     if (c == 2) { if (clicked) clicked(i, e->modifiers()); return; }
     if (e->modifiers() & Qt::AltModifier) { if (c == 0 && soloEye) soloEye(i); if (c == 1 && soloLock) soloLock(i); return; }
     drag_ = c; dragOn_ = c == 0 ? !r.eye : !r.lock; last_ = i; apply(i, c, dragOn_);
@@ -121,7 +127,7 @@ protected:
     if (drag_ < 0 || i < 0 || i == last_ || rows_[size_t(i)].head || !rows_[size_t(i)].icons) return;
     last_ = i; const Row& r = rows_[size_t(i)]; if ((drag_ == 0 ? r.eye : r.lock) != dragOn_) apply(i, drag_, dragOn_);
   }
-  void mouseReleaseEvent(QMouseEvent*) override { drag_ = -1; last_ = -1; }
+  void mouseReleaseEvent(QMouseEvent*) override { drag_ = -1; last_ = -1; held_ = false; }
   void leaveEvent(QEvent*) override { if (hover_ >= 0) { hover_ = -1; update(); } }
   bool event(QEvent* e) override {
     if (e->type() == QEvent::ToolTip) { auto* h = static_cast<QHelpEvent*>(e); const int i = rowAt(h->pos());
@@ -132,6 +138,7 @@ protected:
   }
 private:
   std::vector<Row> rows_; int hover_ = -1, drag_ = -1, last_ = -1; bool dragOn_ = false;
+  int pressRow_ = -1, pressCell_ = -1; qint64 pressMs_ = 0; bool held_ = false;   // (the last press: a pen's doubled one told from a new click)
 };
 
 namespace {
@@ -267,8 +274,8 @@ PaintLeft::PaintLeft(PaintSession* s, Viewport* vp, Scene* sc, QWidget* parent) 
   for (auto [k, icon, tip] : {std::tuple{"face", "tsel_cursor", QObject::tr("Polygon: a click — the polygon under it; held — painted over")},
                               std::tuple{"loop", "tsel_loop", QObject::tr("Loop across the strand: the ring of polygons round the lock at the side nearest the pointer — a lock's band picked in one click")},
                               std::tuple{"ring", "tsel_ring", QObject::tr("Ring: the row of polygons along the strand")},
-                              std::tuple{"fill", "tsel_fill", QObject::tr("Fill: the polygons joined to it up to a UV seam or the selection's border")},
-                              std::tuple{"part", "tsel_shell", QObject::tr("Part: every polygon joined to it — a whole lock")},
+                              std::tuple{"fill", "tsel_fill", QObject::tr("Fill: the piece joined to it through the shown polygons — across UV seams, up to a hidden part or the selection's border (a lock: Loop at its root, then Fill); Ctrl — the selected piece taken off")},
+                              std::tuple{"shell", "tsel_shell", QObject::tr("Shell fill: the UV shell under the pointer — up to a UV seam, a hidden part or the selection's border (as Visible Model's Fill in 3D Coat); Ctrl — the selected shell taken off")},
                               std::tuple{"rect", "tsel_rect", QObject::tr("Rectangle: the polygons seen in it")},
                               std::tuple{"lasso", "tsel_lasso", QObject::tr("Lasso: the polygons seen inside the outline")}}) {
     auto* b = sbtn(selL, icon, tip + QObject::tr("\nShift — add, Ctrl — take off · LMB on the empty ground — turn the view"), true); const QString key = k;
@@ -384,7 +391,7 @@ PaintLeft::PaintLeft(PaintSession* s, Viewport* vp, Scene* sc, QWidget* parent) 
   preview_->stateChanged = [this] { syncMgr(); };
   stack_->addWidget(preview_);
   QObject::connect(vp, &Viewport::paintVisChanged, this, [this] { hist_->changed(); syncMgr(); preview_->refresh(); });
-  setMgrKind(QSettings().value("paint/mgrKind", "part").toString());
+  setMgrKind(QSettings().value("paint/mgrKind", "shell").toString());
   setMgrMode(QSettings().value("paint/mgrMode", 0).toInt());
 
   // ---- the tools, their settings, the brush in hand ----
@@ -395,7 +402,7 @@ PaintLeft::PaintLeft(PaintSession* s, Viewport* vp, Scene* sc, QWidget* parent) 
   auto* tcw = new QVBoxLayout; auto* tc = new QGridLayout; tc->setSpacing(3); tcw->addLayout(tc); tcw->addStretch(1); int tn = 0;
   auto place = [&](QPushButton* b) { tc->addWidget(b, tn, 0); tn++; };   // (one column — the author, 17.11)
   // (the shader mode under the tools, apart from them — the column's empty height: a click — on / off, a double click — Materials & Shader)
-  tcw->insertSpacing(1, 18); tcw->insertWidget(2, new ToonButton(30), 0, Qt::AlignLeft);
+  tcw->insertSpacing(1, 18); tcw->insertWidget(2, new MatLibButton(30), 0, Qt::AlignLeft);   // (the Material Library, 27.11 — in the shader mode's place)
   auto mk = [&](const QString& icon, const QString& glyph, const QString& tip) {
     auto* b = new QPushButton; b->setProperty("tool", true); b->setFixedSize(36, 36); b->setFocusPolicy(Qt::NoFocus); b->setToolTip(tip);
     if (!icon.isEmpty()) { b->setIcon(ui::icon(icon)); b->setIconSize(QSize(30, 30)); } else { b->setText(glyph); b->setStyleSheet("font-size:17px"); }
@@ -419,6 +426,8 @@ PaintLeft::PaintLeft(PaintSession* s, Viewport* vp, Scene* sc, QWidget* parent) 
     rb->setToolTip(QObject::tr("Roll the view: drag on this button left / right — the view turns round its own axis, either way (Shift — in 15° steps): the model is painted at the angle the hand likes. A click — upright again.\nOver the model: R held + drag — the same; Shift+R — upright"));
     rb->roll = [this](double d) { vp_->rollView(d); }; rb->upright = [this] { vp_->rollView(0); }; place(rb);
     auto* rs = mk("pt_view_reset", {}, QObject::tr("Reset the camera: back to where a new project has it")); QObject::connect(rs, &QPushButton::clicked, this, [this] { vp_->resetView(); }); }
+  { auto q = std::make_shared<bool>(false); auto soon = [this, q] { if (*q) return; *q = true; QTimer::singleShot(0, this, [this, q] { *q = false; syncSoloTools(); }); };
+    QObject::connect(s, &PaintSession::brushChanged, this, soon); QObject::connect(s, &PaintSession::viewChanged, this, soon); soon(); }
   toolsW_ = new QWidget; toolsW_->setLayout(tcw); toolsW_->setMaximumWidth(46); th->addWidget(toolsW_);
   auto* right = new QWidget; auto* rv = new QVBoxLayout(right); rv->setContentsMargins(0, 0, 0, 0); rv->setSpacing(2);
   opts_ = new QWidget; optLay_ = new QVBoxLayout(opts_); optLay_->setContentsMargins(4, 0, 6, 4); optLay_->setSpacing(4); rv->addWidget(opts_);
@@ -440,11 +449,11 @@ PaintLeft::PaintLeft(PaintSession* s, Viewport* vp, Scene* sc, QWidget* parent) 
     QObject::connect(fillList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) { const QString k = it->data(Qt::UserRole).toString();
       tools_->fillGradient = k == "gradient"; tools_->fillSpheres = k == "spheres"; tools_->fillCurve = k == "curve"; tools_->cancel(); syncOpts(); });
     selList_ = mkList({{"face", ui::icon("tsel_cursor"), QObject::tr("Polygon"), QObject::tr("A click — the polygon under it; held — painted over")}, {"loop", ui::icon("tsel_loop"), QObject::tr("Loop"), QObject::tr("The ring of polygons round the lock (across the strand)")},
-                       {"ring", ui::icon("tsel_ring"), QObject::tr("Ring"), QObject::tr("The row of polygons along the strand")}, {"fill", ui::icon("tsel_fill"), QObject::tr("Fill"), QObject::tr("The polygons joined to it up to a UV seam or the selection's border")},
-                       {"part", ui::icon("tsel_shell"), QObject::tr("Part"), QObject::tr("Every polygon joined to it — a whole lock")}, {"group", ui::icon("rc_group_new"), QObject::tr("Polygroup"), QObject::tr("Its polygroup")},
+                       {"ring", ui::icon("tsel_ring"), QObject::tr("Ring"), QObject::tr("The row of polygons along the strand")}, {"fill", ui::icon("tsel_fill"), QObject::tr("Fill"), QObject::tr("The piece joined to it through the shown polygons — across UV seams, up to a hidden part or the selection's border; Ctrl — taken off")},
+                       {"shell", ui::icon("tsel_shell"), QObject::tr("Shell fill"), QObject::tr("The UV shell under the pointer — up to a UV seam, a hidden part or the selection's border; Ctrl — taken off")}, {"group", ui::icon("rc_group_new"), QObject::tr("Polygroup"), QObject::tr("Its polygroup")},
                        {"rect", ui::icon("tsel_rect"), QObject::tr("Rectangle"), QObject::tr("The polygons seen in a dragged rectangle")}, {"lasso", ui::icon("tsel_lasso"), QObject::tr("Lasso"), QObject::tr("The polygons seen inside a drawn outline")}});
     QObject::connect(selList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) { tools_->selKind = it->data(Qt::UserRole).toString(); const QString k = tools_->selKind;
-      vp_->pvHKind = (k == "loop" || k == "ring" || k == "fill" || k == "group") ? k : "part"; vp_->pvHoverAt({}, {}); });
+      vp_->pvHKind = (k == "loop" || k == "ring" || k == "fill" || k == "shell" || k == "lock" || k == "group") ? k : "part"; vp_->pvHoverAt({}, {}); });
     noList_ = new QWidget; toolList_->addWidget(noList_);
     toolList_->setMinimumWidth(140); toolList_->resize(184, toolList_->height()); brushListW_ = toolList_; toolList_->setObjectName("plCol"); toolList_->setAttribute(Qt::WA_StyledBackground); th->addWidget(toolList_); }
   brushPanel_ = scrolled(settings); rv->addWidget(brushPanel_, 1); rv->addStretch(0); th->addWidget(right, 1); settingsW_ = right;   // (no brush: the tool's settings stay at the top)
@@ -478,7 +487,10 @@ PaintLeft::PaintLeft(PaintSession* s, Viewport* vp, Scene* sc, QWidget* parent) 
   QObject::connect(vp, &Viewport::selectionChanged, this, [this](const std::vector<int>&) { later(); });
   QObject::connect(vp, &Viewport::roomChanged, this, [this](const QString& r) { if (r != "paint") setFull(false); later(); });
   canvas_->eraserKey = [this] { setTool(s_->tool == "eraser" ? "brush" : "eraser"); };
-  QObject::connect(s, &PaintSession::brushChanged, this, [this] { tools_->relive(); });   // (the brush's colour changed: the last fill, still live, takes it)
+  // (the brush's colour changed: the last fill, still live, takes it — 30.11 rec 21:58: dragged over the colour wheel, every move refilled a 4K
+  //  region, 1.3–1.8 s stalls; now the moves waiting are let pass and the fill follows at most every 60 ms)
+  { auto* rt = new QTimer(this); rt->setSingleShot(true); rt->setInterval(60); QObject::connect(rt, &QTimer::timeout, this, [this] { tools_->relive(); });
+    QObject::connect(s, &PaintSession::brushChanged, this, [rt] { if (!rt->isActive()) rt->start(); }); }
   QObject::connect(vp, &Viewport::paintVisChanged, this, [this] { if (s_->tool == "select") syncOpts(); });
   setTool(s->tool); fillSets(); refresh();
   setMgrFloat(QSettings().value("paint/mgrFloat2", false).toBool());   // (by default under the tools, across the left area — the author's sketch of 17.11; its own panel by the button)
@@ -500,6 +512,19 @@ void PaintLeft::freezeSelection(bool rest) {
 
 void PaintLeft::later() { if (pending_) return; pending_ = true; QTimer::singleShot(0, this, [this] { pending_ = false; refresh(); }); }
 
+// (30.11, the author: "the tools fit the mode, not to confuse the user") a map painted alone: the tools that can't work on it are off — the
+// flow's directions are not blurred, recoloured, stamped or filled; an ID is never blurred or smudged into an ID that does not exist
+void PaintLeft::syncSoloTools() {
+  using C = paint::Channel; const C so = s_->soloMap();
+  static const std::map<C, QStringList> off{{C::Flow, {"blur", "smudge", "stamp", "recolor", "fill", "text", "piece", "toposym"}},
+    {C::FaceSdf, {"recolor", "stamp", "text"}}, {C::MatId, {"blur", "smudge", "recolor", "stamp"}}, {C::BakeMask, {"recolor", "stamp", "text"}}};
+  const auto f = off.find(so); const QStringList no = f == off.end() ? QStringList() : f->second;
+  const QString mapName = so == C::Count ? QString() : so == C::BakeMask ? tr("the bake mask") : tr(paint::mapInfo(so).name);
+  for (auto& [id, b] : toolBtns_) { const bool on = !no.contains(id); b->setEnabled(on);
+    QString tip = b->property("tip0").toString(); if (tip.isEmpty()) { tip = b->toolTip(); b->setProperty("tip0", tip); }
+    b->setToolTip(on ? tip : tr("Not for %1 — it is painted alone with its own tools").arg(mapName) + "\n\n" + tip); }
+  if (no.contains(s_->tool)) setTool("brush");
+}
 void PaintLeft::setTool(const QString& t) {
   if (t != s_->tool) s_->rememberTool();                      // (the tool put down keeps its brush; the one taken gets back its own)
   tools_->setTool(t); vp_->paintRing = t == "brush" || t == "eraser" || t == "blur" || t == "smudge" || t == "recolor" || t == "stamp"; vp_->paintOverlayChanged();
@@ -594,6 +619,7 @@ void PaintLeft::syncOpts() {
     c->setCurrentIndex(std::max(0, c->findData(tools_->fillKind))); c->setToolTip(QObject::tr("What a click fills"));
     QObject::connect(c, &QComboBox::activated, this, [this, c](int) { tools_->fillKind = c->currentData().toString(); syncOpts(); }); h->addWidget(c, 1);
     tg(h, "rc_fill_layer", QObject::tr("As a layer: on — the click makes a fill layer over the active one: one flat colour through a mask of what was clicked. Its colour can be changed in the Layers panel at any time"), tools_->fillAsLayer, [this] { tools_->fillAsLayer = !tools_->fillAsLayer; syncOpts(); });
+    tg(h, "rc_eraser", QObject::tr("Erase: on — a click takes away what it would fill (the active layer, the map shown); Ctrl + click — the other way round, as with it off"), tools_->fillErase, [this] { tools_->fillErase = !tools_->fillErase; syncOpts(); });
     auto sl = [&](const QString& name, double lo, double hi, double step, double val, std::function<QString(double)> fmt, const QString& tip, std::function<void(double)> set) { auto* r = new SliderRow(name, lo, hi, step, val, fmt); r->setToolTip(tip); optLay_->addWidget(r); QObject::connect(r, &SliderRow::changed, this, set); return r; };
     auto pc = [](double x) { return QString::number(int(std::lround(x * 100))) + " %"; };
     sl(QObject::tr("Opacity"), 0, 1, 0.01, s_->brush.opacity, pc, QObject::tr("How much of the colour the fill lays down"), [this](double x) { s_->brush.opacity = float(x); s_->rememberTool(); emit s_->brushChanged(); });   // (the bar's Opacity follows; the live fill is recoloured through brushChanged)
@@ -716,7 +742,7 @@ void PaintLeft::setMgrMode(int m) {
   syncMgr();
 }
 void PaintLeft::setMgrKind(const QString& k0) {
-  QString k = k0; bool ok = false; for (auto& [id, b] : kindBtns_) ok |= id == k; if (!ok) k = "part";
+  QString k = k0 == "part" ? QString("shell") : k0; bool ok = false; for (auto& [id, b] : kindBtns_) ok |= id == k; if (!ok) k = "shell";   // (01.12: Part became Shell fill)
   if (preview_) preview_->setKind(k); QSettings().setValue("paint/mgrKind", k); syncMgr();
 }
 void PaintLeft::syncMgr() {
@@ -806,6 +832,12 @@ QWidget* makePaintPalettePanel(PaintSession* s) {
   auto* mode = new QComboBox; mode->setFocusPolicy(Qt::NoFocus); for (const QString& k : ColorPicker::modes()) mode->addItem(ColorPicker::modeName(k), k);
   mode->setCurrentIndex(std::max(0, mode->findData(pick->mode()))); mode->setToolTip(QObject::tr("The picker's view"));
   row->addWidget(c1); row->addWidget(c2); row->addWidget(hex); row->addWidget(mode, 1); v->addLayout(row);
+  // (30.11 rec 21:58, the author: "no way to type the values — gray at 50 %, say": the hue, saturation and brightness as numbers)
+  auto* nrow = new QHBoxLayout; nrow->setSpacing(3);
+  auto num = [&](const QString& lab, int hi, const QString& suf, const QString& tip) { auto* l = new QLabel(lab); l->setProperty("mut", true); auto* sp = new QSpinBox; sp->setRange(0, hi); sp->setSuffix(suf);
+    sp->setKeyboardTracking(false); sp->setAccelerated(true); sp->setToolTip(tip); l->setToolTip(tip); sp->setMinimumWidth(52); nrow->addWidget(l); nrow->addWidget(sp, 1); return sp; };
+  auto* hS = num("H", 359, QString::fromUtf8("°"), QObject::tr("Hue, 0–359°")); auto* sS = num("S", 100, "%", QObject::tr("Saturation, 0–100 % (0 — a gray)")); auto* bS = num("B", 100, "%", QObject::tr("Brightness, 0–100 % (a gray map's value: 50 % — middle gray)"));
+  v->addLayout(nrow);
   pick->onLoad = [pick, w] { const QString f = QFileDialog::getOpenFileName(w, QObject::tr("A picture to pick colours from"), {}, QObject::tr("Images (*.png *.jpg *.jpeg *.webp *.bmp *.tga)")); if (!f.isEmpty()) pick->loadImage(f); };
   auto* recent = new SwatchGrid; v->addWidget(recent);
   // the kept colours: ＋ adds the colour in hand, a right click takes one off
@@ -820,10 +852,14 @@ QWidget* makePaintPalettePanel(PaintSession* s) {
   auto loadRecent = [] { std::vector<QColor> c; for (const QString& n : QSettings().value("paint/recent").toStringList()) if (QColor q(n); q.isValid()) c.push_back(q); return c; };
   recent->setColors(loadRecent());
   auto sw = [](QPushButton* b, const QColor& c) { b->setStyleSheet(QString("QPushButton{background:%1;border:1px solid #666;border-radius:3px}").arg(c.name())); };
-  auto sync = [=] { pick->setColor(s->color); sw(c1, s->color); sw(c2, s->color2); if (!hex->hasFocus()) hex->setText(s->color.name()); };
+  auto syncNum = [=](const QColor& c) { const QColor hsv = c.toHsv(); QSignalBlocker b1(hS), b2(sS), b3(bS);
+    if (!hS->hasFocus() && hsv.hsvHue() >= 0) hS->setValue(hsv.hsvHue()); if (!sS->hasFocus()) sS->setValue(int(std::lround(hsv.hsvSaturationF() * 100))); if (!bS->hasFocus()) bS->setValue(int(std::lround(hsv.valueF() * 100))); };
+  auto sync = [=] { pick->setColor(s->color); sw(c1, s->color); sw(c2, s->color2); if (!hex->hasFocus()) hex->setText(s->color.name()); syncNum(s->color); };
   auto keep = [=](const QColor& c) { std::vector<QColor> cs = recent->colors(); cs.erase(std::remove_if(cs.begin(), cs.end(), [&](const QColor& x) { return x.rgb() == c.rgb(); }), cs.end()); cs.insert(cs.begin(), c); if (cs.size() > 24) cs.resize(24);
     recent->setColors(cs); QStringList l; for (const QColor& x : cs) l << x.name(); QSettings().setValue("paint/recent", l); };
   pick->changed = [=](const QColor& c) { s->color = c; sw(c1, c); if (!hex->hasFocus()) hex->setText(c.name()); emit s->brushChanged(); };
+  for (QSpinBox* sp : {hS, sS, bS}) QObject::connect(sp, &QSpinBox::valueChanged, w, [=](int) { const QColor c = QColor::fromHsvF(hS->value() / 360.0, sS->value() / 100.0, bS->value() / 100.0);
+      if (c.rgb() == s->color.rgb()) return; s->color = c; keep(c); emit s->brushChanged(); });
   pick->committed = [=](const QColor& c) { keep(c); };
   recent->picked = [=](const QColor& c) { s->color = c; emit s->brushChanged(); };
   QObject::connect(c2, &QPushButton::clicked, w, [=] { std::swap(s->color, s->color2); emit s->brushChanged(); });

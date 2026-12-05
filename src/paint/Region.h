@@ -33,6 +33,13 @@ QImage maskEdge(const QImage& m, EdgeOp op, float px, const IslandMap* im = null
 // edge of the UV island it lies in: 255 inside, 0 elsewhere, grown by `grow` texels (onto the lines' soft edge). box — its bounds.
 // Null: the texel is frozen itself, or off the islands
 QImage floodFree(const QImage& m, const QPoint& at, int threshold, const IslandMap* isl, int grow = 2, QRect* box = nullptr);
+// "Copy to all the same" (25.11, recording Staf: one chain link painted, then stamped onto the other 13 in Photoshop by hand after
+// a 58 s round trip): the texture of triangles carried onto others — the same polygon of two alike parts of the mesh. Each texel of
+// a target triangle (and the texels within `pad` round it — its padding) takes the source's colour at the same barycentric point
+// (bilinear, premultiplied). src is read as it was; a texel inside a target triangle wins over another's padding.
+// tri: s0 s1 s2 d0 d1 d2 in texel px. Returns the texels written (their bounds in *box)
+struct TriPair { QPointF s[3], d[3]; };
+int copyTriangles(QImage& dst, const QImage& src, const std::vector<TriPair>& tris, float pad = 1.5f, QRect* box = nullptr);
 // a Grayscale8 picture blurred by a box of that radius, `passes` times (a soft edge for a coverage)
 QImage boxBlur8(const QImage& g, int radius, int passes = 2);
 

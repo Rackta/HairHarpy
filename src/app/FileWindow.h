@@ -41,6 +41,7 @@ struct Host {
   std::function<QString()> presetGroupName;                   // "" — no group selected
   std::function<bool(const QString& dir)> createPreset;
   std::function<void()> autosaveSettings;
+  std::function<void()> restart;                              // (a language picked: the program restarts, the project kept)
 };
 
 void openFileWindow(QWidget* parent, const Host& host, const QString& tab = QString());

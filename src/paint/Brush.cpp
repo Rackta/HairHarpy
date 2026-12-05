@@ -1,3 +1,5 @@
+#include <thread>
+#include <QtGlobal>
 #include "paint/Brush.h"
 #include "paint/Abr.h"
 #include <QDir>
@@ -142,6 +144,25 @@ void Stroke::reach(int x0, int y0, int x1, int y1) {
   }
 }
 
+void Stroke::blurCells(int x0, int y0, int x1, int y1, const QImage* ids) {
+  const int c = bc_, W = t_->width(), H = t_->height();
+  auto idAt = [&](int x, int y) -> quint32 { return ids ? (reinterpret_cast<const quint32*>(ids->constScanLine(y))[x] & 0xFFFFFFu) : 0u; };
+  auto sums = [&](int cx, int cy) { const size_t k = size_t(cy) * size_t(bcw_) + size_t(cx); if (bcHas_[k]) return; bcHas_[k] = 1;
+    const int px = cx * c, py = cy * c, ex = std::min(W, px + c), ey = std::min(H, py + c); const quint32 id = idAt(std::min(W - 1, px + c / 2), std::min(H - 1, py + c / 2));
+    float s[4] = {0, 0, 0, 0}; int n = 0;
+    for (int y = py; y < ey; y++) { const QRgb* r = reinterpret_cast<const QRgb*>(snap_.constScanLine(y)); for (int x = px; x < ex; x++) { if (ids && idAt(x, y) != id) continue;
+        const float a = qAlpha(r[x]) / 255.f; s[0] += qRed(r[x]) * a; s[1] += qGreen(r[x]) * a; s[2] += qBlue(r[x]) * a; s[3] += a; n++; } }
+    for (int j = 0; j < 4; j++) bcS_[k * 4 + size_t(j)] = s[j]; bcN_[k] = n; bcId_[k] = id; };
+  const int R = bcR_;
+  const int cx0 = std::max(0, x0 / c - 1), cx1 = std::min(bcw_ - 1, x1 / c + 1), cy0 = std::max(0, y0 / c - 1), cy1 = std::min(bch_ - 1, y1 / c + 1);
+  for (int cy = std::max(0, cy0 - R); cy <= std::min(bch_ - 1, cy1 + R); cy++) for (int cx = std::max(0, cx0 - R); cx <= std::min(bcw_ - 1, cx1 + R); cx++) sums(cx, cy);
+  for (int cy = cy0; cy <= cy1; cy++) for (int cx = cx0; cx <= cx1; cx++) { const size_t k = size_t(cy) * size_t(bcw_) + size_t(cx); if (bcBHas_[k]) continue; bcBHas_[k] = 1;
+    float s[4] = {0, 0, 0, 0}; int n = 0; const quint32 id = bcId_[k];
+    for (int dy = -R; dy <= R; dy++) for (int dx = -R; dx <= R; dx++) { if (dx * dx + dy * dy > R * R + R) continue; const int qx = cx + dx, qy = cy + dy; if (qx < 0 || qy < 0 || qx >= bcw_ || qy >= bch_) continue;
+      const size_t q = size_t(qy) * size_t(bcw_) + size_t(qx); if (bcId_[q] != id || !bcN_[q]) continue; for (int j = 0; j < 4; j++) s[j] += bcS_[q * 4 + size_t(j)]; n += bcN_[q]; }
+    for (int j = 0; j < 4; j++) bcB_[k * 4 + size_t(j)] = n ? s[j] / float(n) : 0.f; if (!n) bcBHas_[k] = 2; }
+}
+
 std::vector<Stroke::Tile> Stroke::takeBefore() const {
   std::vector<Tile> out; out.reserve(touched_.size());
   for (int t : touched_) { const int px = (t % tw_) * TILE, py = (t / tw_) * TILE; out.push_back({QPoint(px, py), snap_.copy(px, py, std::min(TILE, snap_.width() - px), std::min(TILE, snap_.height() - py))}); }
@@ -226,7 +247,9 @@ void Stroke::dabAt(const QPointF& at, float size, float ang, float pressure, con
   // the band centred on the radius, half a pixel in and half out)
   const float px = 1.f / std::max(0.5f, std::min(hx, hy)), outer = 1 + px * 0.5f, inner = outer - std::max(1 - hard, px), lim = tip ? 1.f : outer;
   const int tgt = brushTarget(b_.mode);
-  const float fx = float(dir_.x()) * 0.5f + 0.5f, fy = float(-dir_.y()) * 0.5f + 0.5f;   // (the flow's direction in UV: y up)
+  // (30.11 rec 22:58, the author: "the stroke's direction on the texture and on the model don't match" — y was turned up here, while the
+  //  shader, the engines' import and the brush on the model read it down the picture: a slanted stroke came out mirrored)
+  const float fx = float(dir_.x()) * 0.5f + 0.5f, fy = float(dir_.y()) * 0.5f + 0.5f;
   const bool soften = tgt == 0 && (b_.mode == BrushMode::Blur || b_.mode == BrushMode::Smudge);
   const bool clone = tgt == 0 && b_.mode == BrushMode::Clone, patch = b_.mode == BrushMode::Patch;
   std::optional<QTransform> cT; if (clone) { if (!cloneAt || cloneSrc.isNull()) return; cT = cloneAt(at); if (!cT) return; }   // (this dab's source: none — not laid)
@@ -255,10 +278,34 @@ void Stroke::dabAt(const QPointF& at, float size, float ang, float pressure, con
     if (n) { r /= n; g /= n; bl /= n; a /= n;
       const float pick = loaded_ ? 0.12f + 0.3f * (1 - clamp01(softenK)) : 1.f;   // (a stronger Shift setting: the load keeps its colour longer)
       load_[0] += (r - load_[0]) * pick; load_[1] += (g - load_[1]) * pick; load_[2] += (bl - load_[2]) * pick; load_[3] += (a - load_[3]) * pick; loaded_ = true; } }
-  auto was = [&](int sx, int sy, float& r, float& g, float& b, float& a) { sx = std::clamp(sx, 0, t_->width() - 1); sy = std::clamp(sy, 0, t_->height() - 1);
-    const QRgb p = reinterpret_cast<const QRgb*>(snap_.constScanLine(sy))[sx]; const float pa = qAlpha(p) / 255.f; r += qRed(p) * pa; g += qGreen(p) * pa; b += qBlue(p) * pa; a += pa; };
-  for (int y = y0; y <= y1; y++) {
-    uchar* cv = cov_.scanLine(y);
+  // (01.12 rec 21:49, the author: "Shift to smooth — a white spot comes", "a black stripe": on the model the dab is the brush's size on the
+  //  screen carried into a 4K atlas, its samples a seventh of that apart — they fell into the gaps between the islands (empty: the mask's
+  //  black ground through) and onto other locks lying beside it in the texture (white). Only the written texel's own island is read now)
+  const QImage* sIds = sampleIds && sampleIds->size() == t_->size() ? sampleIds : nullptr;
+  auto idAt = [&](int sx, int sy) { return sIds ? (reinterpret_cast<const quint32*>(sIds->constScanLine(sy))[sx] & 0xFFFFFFu) : 0u; };
+  // (a sample of the picture as it was: 1 counted, 0 — another island's (id: the written texel's))
+  auto was = [&](int sx, int sy, float& r, float& g, float& b, float& a, quint32 id) -> int { sx = std::clamp(sx, 0, t_->width() - 1); sy = std::clamp(sy, 0, t_->height() - 1);
+    if (sIds && idAt(sx, sy) != id) return 0;
+    const QRgb p = reinterpret_cast<const QRgb*>(snap_.constScanLine(sy))[sx]; const float pa = qAlpha(p) / 255.f; r += qRed(p) * pa; g += qGreen(p) * pa; b += qBlue(p) * pa; a += pa; return 1; };
+  // (30.11 rec: a big dab — the brush sized on the screen, laid in a 4K texture: Shift's blur on the model, 0.5–1 s a move — is laid by
+  //  bands of rows on every core: each row reads the picture as it was and writes only itself)
+  uchar* const tBits = t_->bits(); const qsizetype tBpl = t_->bytesPerLine(); uchar* const cBits = cov_.bits(); const qsizetype cBpl = cov_.bytesPerLine();   // (detached here, once — the threads take the rows from these)
+  // (02.12 rec, "trying to smooth — stripes": the spiral of samples, turned by a hash of each texel, showed its pattern with a big brush.
+  //  The blur is the picture as it was averaged over the disc now — in cells, the cells' sums of the texel's own island, interpolated)
+  const bool cellBlur = soften && b_.mode == BrushMode::Blur && !along && !oil;
+  if (cellBlur) { const float rad = std::max(1.f, size * 0.14f);
+    if (!bc_) { bc_ = std::max(1, int(rad / 3)); bcR_ = std::max(1, int(std::lround(rad / bc_))); bcw_ = (t_->width() + bc_ - 1) / bc_; bch_ = (t_->height() + bc_ - 1) / bc_; const size_t nc = size_t(bcw_) * size_t(bch_);
+      bcS_.assign(nc * 4, 0.f); bcB_.assign(nc * 4, 0.f); bcN_.assign(nc, 0); bcId_.assign(nc, 0); bcHas_.assign(nc, 0); bcBHas_.assign(nc, 0); }
+    blurCells(x0, y0, x1, y1, sIds); }
+  auto cellAt = [&](int x, int y, float& r, float& g, float& b, float& a, quint32 id) -> int {
+    const float fx = (x + 0.5f) / bc_ - 0.5f, fy = (y + 0.5f) / bc_ - 0.5f; const int ix = int(std::floor(fx)), iy = int(std::floor(fy)); const float ux = fx - ix, uy = fy - iy;
+    float wsum = 0; for (int j = 0; j < 4; j++) { const int qx = ix + (j & 1), qy = iy + (j >> 1); if (qx < 0 || qy < 0 || qx >= bcw_ || qy >= bch_) continue; const size_t q = size_t(qy) * size_t(bcw_) + size_t(qx);
+      if (bcBHas_[q] != 1 || (sIds && bcId_[q] != id)) continue; const float w = ((j & 1) ? ux : 1 - ux) * ((j >> 1) ? uy : 1 - uy); if (w <= 0) continue;
+      r += bcB_[q * 4] * w; g += bcB_[q * 4 + 1] * w; b += bcB_[q * 4 + 2] * w; a += bcB_[q * 4 + 3] * w; wsum += w; }
+    if (wsum <= 1e-6f) return 0; r /= wsum; g /= wsum; b /= wsum; a /= wsum; return 1; };
+  auto rows = [&](int ya, int yb) {
+  for (int y = ya; y <= yb; y++) {
+    uchar* cv = cBits + cBpl * y;
     const uchar* srow = snap_.constScanLine(y); uchar* drow = nullptr;   // (the rows once — not asked of the image at every pixel; the target's only when this row is written)
     for (int x = x0; x <= x1; x++) {
       const float dx = x + 0.5f - float(at.x()), dy = y + 0.5f - float(at.y());
@@ -280,7 +327,7 @@ void Stroke::dabAt(const QPointF& at, float size, float ang, float pressure, con
       const float c1 = c0 + (m - c0) * flow; cv[x] = uchar(c1 * 255 + 0.5f);
       if (patch) continue;                                       // (Patch: only marked — filled by the owner from round the mark)
       const float k = clamp01(c1 * b_.opacity) * (soften ? clamp01(softenK) : 1.f);
-      if (!drow) drow = t_->scanLine(y);
+      if (!drow) drow = tBits + tBpl * y;
       if (tgt == 0) { const QRgb s = reinterpret_cast<const QRgb*>(srow)[x]; QRgb& d = reinterpret_cast<QRgb*>(drow)[x];
         if (b_.mode == BrushMode::Erase) d = qRgba(qRed(s), qGreen(s), qBlue(s), int(qAlpha(s) * (1 - k) + 0.5f));
         else if (clone) {                                         // (the Stamp: the source's texel at this one's place, mixed in as the stroke covers it)
@@ -289,15 +336,19 @@ void Stroke::dabAt(const QPointF& at, float size, float ang, float pressure, con
           auto mix = [&](int sc, float ink) { return int(clamp01((sc * sa0 * (1 - k) + ink * k) / std::max(pa, 1e-5f) / 255.f) * 255 + 0.5f); };
           d = (na <= 0.002f || pa <= 0.002f) ? (lockAlpha ? s : qRgba(qRed(s), qGreen(s), qBlue(s), 0)) : qRgba(mix(qRed(s), r), mix(qGreen(s), g), mix(qBlue(s), bl), int(na * 255 + 0.5f)); }
         else if (soften) {                                       // (the picture as it was: around this pixel — Blur; behind it along the stroke — Smudge)
-          float r = 0, g = 0, bl = 0, a = 0; int n = 0;
+          float r = 0, g = 0, bl = 0, a = 0; int n = 0; const quint32 id = idAt(x, y);
           if (oil) { if (!loaded_) { r = qRed(s) * (qAlpha(s) / 255.f); g = qGreen(s) * (qAlpha(s) / 255.f); bl = qBlue(s) * (qAlpha(s) / 255.f); a = qAlpha(s) / 255.f; } else { r = load_[0]; g = load_[1]; bl = load_[2]; a = load_[3]; } n = 1; }
-          else if (b_.mode == BrushMode::Blur && along) { const float L = size * 0.5f; for (int t = -6; t <= 6; t++) { was(int(std::lround(x + alX * L * t / 6)), int(std::lround(y + alY * L * t / 6)), r, g, bl, a); n++; } }
-          else if (b_.mode == BrushMode::Blur) { const int rad = std::max(1, int(size * 0.14f)); for (int oy = -1; oy <= 1; oy++) for (int ox = -1; ox <= 1; ox++) { was(x + ox * rad, y + oy * rad, r, g, bl, a); was(x + ox * rad / 2, y + oy * rad / 2, r, g, bl, a); n += 2; } }
-          else { const float L = size * 0.4f * std::max(0.1f, b_.strength * 2); for (int t = 1; t <= 5; t++) { was(int(x - dir_.x() * L * t / 5), int(y - dir_.y() * L * t / 5), r, g, bl, a); n++; } }
+          else if (b_.mode == BrushMode::Blur && along) { const float L = size * 0.5f; for (int t = -6; t <= 6; t++) n += was(int(std::lround(x + alX * L * t / 6)), int(std::lround(y + alY * L * t / 6)), r, g, bl, a, id); }
+          else if (b_.mode == BrushMode::Blur) { n = cellAt(x, y, r, g, bl, a, id); if (!n) n = was(x, y, r, g, bl, a, id); }   // (the disc's mean, by the cells; at an island's thin edge — itself)
+          else { const float L = size * 0.4f * std::max(0.1f, b_.strength * 2); for (int t = 1; t <= 5; t++) n += was(int(x - dir_.x() * L * t / 5), int(y - dir_.y() * L * t / 5), r, g, bl, a, id); }
+          if (n == 0) continue;   // (nothing of its own island round it: left as it was)
           r /= n; g /= n; bl /= n; a /= n;
           const float sa0 = qAlpha(s) / 255.f, pa = sa0 * (1 - k) + a * k, na = lockAlpha ? sa0 : pa;   // (mixed premultiplied: an empty texel brings no colour)
-          auto mix = [&](int sc, float ink) { return int(clamp01((sc * sa0 * (1 - k) + ink * k) / std::max(pa, 1e-5f) / 255.f) * 255 + 0.5f); };
-          d = (na <= 0.002f || pa <= 0.002f) ? s : qRgba(mix(qRed(s), r), mix(qGreen(s), g), mix(qBlue(s), bl), int(na * 255 + 0.5f)); }
+          // (02.12 rec, "trying to smooth — stripes": a gentle gradient blurred again and again in 8 bits rounded into terraces. The rounding
+          //  is dithered — a texel's own threshold from its place: the steps go as a fine grain the eye does not see)
+          const float dith = float((quint32(x) * 2654435761u ^ quint32(y) * 2246822519u) >> 8 & 0xFFFFu) / 65536.f;
+          auto mix = [&](int sc, float ink) { return std::min(255, int(clamp01((sc * sa0 * (1 - k) + ink * k) / std::max(pa, 1e-5f) / 255.f) * 255 + dith)); };
+          d = (na <= 0.002f || pa <= 0.002f) ? s : qRgba(mix(qRed(s), r), mix(qGreen(s), g), mix(qBlue(s), bl), std::min(255, int(na * 255 + dith))); }
         else if (lockAlpha) { const int sa = qAlpha(s); if (sa > 0) d = qRgba(int(qRed(s) + (col.red() - qRed(s)) * k + 0.5f), int(qGreen(s) + (col.green() - qGreen(s)) * k + 0.5f), int(qBlue(s) + (col.blue() - qBlue(s)) * k + 0.5f), sa); }
         else { const float sa0 = qAlpha(s) / 255.f, na = sa0 + (1 - sa0) * k;
           auto ch = [&](int sc, int cc) { return int(clamp01((sc * sa0 * (1 - k) + cc * k) / std::max(na, 1e-5f) / 255.f) * 255 + 0.5f); };
@@ -305,12 +356,23 @@ void Stroke::dabAt(const QPointF& at, float size, float ang, float pressure, con
       else if (tgt == 1) { const float s = reinterpret_cast<const quint16*>(srow)[x] / 65535.f; float n;
         if (b_.mode == BrushMode::Raise) n = s + k * b_.strength * 0.5f; else if (b_.mode == BrushMode::Lower) n = s - k * b_.strength * 0.5f; else n = s + (0.5f - s) * k;
         reinterpret_cast<quint16*>(drow)[x] = quint16(clamp01(n) * 65535 + 0.5f); }
+      else if (tgt == 2 && flowErase) { const uchar* s = srow + x * 4; uchar* d = drow + x * 4; d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = uchar(clamp01(s[3] / 255.f * (1 - k)) * 255 + 0.5f); }
       else if (tgt == 2) { const uchar* s = srow + x * 4; uchar* d = drow + x * 4;
-        d[0] = uchar(clamp01(s[0] / 255.f + (fx - s[0] / 255.f) * k) * 255 + 0.5f); d[1] = uchar(clamp01(s[1] / 255.f + (fy - s[1] / 255.f) * k) * 255 + 0.5f); d[2] = 128;
+        // (01.12 rec: strokes back and forth wrote opposite directions — mixed at their edges they cancelled into blotches. A line has no side:
+        //  the stroke's direction turned to agree with what is painted under it)
+        float gx = fx, gy = fy; if (s[3] > 24 && (s[0] / 127.5f - 1.f) * (fx * 2 - 1) + (s[1] / 127.5f - 1.f) * (fy * 2 - 1) < 0) { gx = 1 - fx; gy = 1 - fy; }
+        d[0] = uchar(clamp01(s[0] / 255.f + (gx - s[0] / 255.f) * k) * 255 + 0.5f); d[1] = uchar(clamp01(s[1] / 255.f + (gy - s[1] / 255.f) * k) * 255 + 0.5f); d[2] = 128;
         d[3] = uchar(clamp01(s[3] / 255.f + (1 - s[3] / 255.f) * k) * 255 + 0.5f); }
       else { const float s = srow[x] / 255.f, g = maskInk ? qGray(color_.rgb()) / 255.f : 1.f; drow[x] = uchar(clamp01(b_.mode == BrushMode::MaskReveal ? s + (g - s) * k : s * (1 - k)) * 255 + 0.5f); }
     }
   }
+  };
+  const qint64 area = qint64(x1 - x0 + 1) * qint64(y1 - y0 + 1);
+  static const int ntEnv = qEnvironmentVariableIntValue("HM_DABTHREADS");   // (checks: the threads forced — 1, the old way)
+  const int nt = area < 120000 ? 1 : std::clamp(ntEnv > 0 ? ntEnv : int(std::thread::hardware_concurrency()), 1, 12);
+  if (nt <= 1) rows(y0, y1);
+  else { const int band = (y1 - y0 + nt) / nt; std::vector<std::thread> ts; for (int k = 1; k < nt; k++) { const int a = y0 + k * band; if (a > y1) break; ts.emplace_back(rows, a, std::min(y1, a + band - 1)); }
+    rows(y0, std::min(y1, y0 + band - 1)); for (auto& t : ts) t.join(); }
   dirty_ = dirty_.united(QRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1));
 }
 

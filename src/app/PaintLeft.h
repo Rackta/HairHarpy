@@ -7,6 +7,7 @@
 // shown / only that one paintable. The room's visibility and polygon selection have their own undo history (VisHistory): Ctrl+Z with
 // the pointer over the manager window (not over the texture painted in it) takes back the hiding, not the stroke.
 #pragma once
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QPointer>
 #include <QRect>
@@ -30,6 +31,7 @@ class Viewport;
 class VisList;
 
 class PaintLeft : public QWidget {
+  Q_DECLARE_TR_FUNCTIONS(hm::PaintLeft)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   void freezeSelection(bool rest);                       // (the select tool: the selected polygons frozen — or everything but them)
   PaintLeft(PaintSession* s, Viewport* vp, Scene* sc, QWidget* parent = nullptr);
@@ -39,6 +41,7 @@ public:
   bool full() const { return full_; }
   void refresh();                             // (the lists made anew)
   void setTool(const QString& t);
+  void syncSoloTools();   // (the tools that do not fit the map painted alone: off)
   class PaintTools* tools() const { return tools_; }
   void setProj(class PaintProj* p) { proj_ = p; syncOpts(); }
   // the drawing modes' menu (as 3DCoat's E panel): under its button in the tool's settings (atPointer — under the pointer: checks).

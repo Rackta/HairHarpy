@@ -8,6 +8,7 @@
 #include "scene/Walls.h"
 #include <QString>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace hm { class CocoonSystem; }
@@ -40,7 +41,11 @@ bool twoTrunks(const Scene& sc, const CurveCache& samples, const std::vector<int
 // new logic: the paths through the forks
 struct Step { int c, from; };
 using Path = std::vector<Step>;
-std::vector<Path> pathsFor(Scene& sc, const CurveCache& samples, const std::vector<int>& sel, bool all = false);
+std::vector<Path> pathsFor(Scene& sc, const CurveCache& samples, const std::vector<int>& sel, bool all = false, const std::set<int>* only = nullptr, const std::set<int>* skip = nullptr);   // only: through these curves alone; skip: never through these
+// service curves that are shown but are no lock's: connectors (the crown's parting line and lower connector, a braid's end
+// connectors, a pose lock's core — conn), a braid's own curve (its core), a crown's curves (lower connector → parting line).
+// Cocoons never use them: not in a lock, not in its strands' paths (the author, 05.12)
+std::set<int> cocoonServiceCurves(const Scene& sc);
 std::optional<std::vector<Path>> pathCover(Scene& sc, const CurveCache& samples, const std::vector<int>& sel, bool loose = false);
 // (closeRing: the paths go round a tube — the last one lying by the first as the neighbours lie — the wall between them too)
 std::vector<int> wallsAlongPaths(Scene& sc, const CurveCache& samples, const std::vector<Path>& paths, QString* msg, bool closeRing = false);
@@ -54,6 +59,7 @@ bool segNetCurve(const Item& c);
 // ---- ◒ caps: a lock's cut tip — curve ends that count as one common anchor of its curves (its strands end at one tip
 // for the cocoon), closed by one polygon (an n-gon) on conversion. An item 'cap' with raw.ends — the anchors ----
 std::vector<int> capAnchors(const Scene& sc, const Item& cap);      // (its anchors still there; a cap of an older file — none)
+std::map<int, int> tipGroups(const Scene& sc);                      // capTips, and the ends on one braid connector: one tip too (the strands of a lock standing on a braid, 28.11)
 std::map<int, int> capTips(const Scene& sc);                        // anchor → its cap's first anchor (every cap of ≥ 2)
 int capOfAnchor(const Scene& sc, int anchor);                       // the cap holding it (-1: none)
 // the selected anchors that are curve ends → a cap (into the group of the first curve ending there; an anchor already in

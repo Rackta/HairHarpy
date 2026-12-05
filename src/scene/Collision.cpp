@@ -62,10 +62,19 @@ int addObject(Scene& sc, const QString& name, const PolyMesh& m, const QJsonObje
   return id;
 }
 
-int addPrimitive(Scene& sc, const QString& type, const Vec3& c, double u) {
+QJsonObject capsuleParams() { QJsonObject p = prim::defaults(QStringLiteral("psphere")); p.insert("st", 1.0); p.insert("stseg", 2); return p; }
+
+int addPrimitive(Scene& sc, const QString& type0, const Vec3& c, double u) {
+  const bool cap = type0 == QLatin1String("capsule"); const QString type = cap ? QStringLiteral("psphere") : type0;
   if (prim::params(type).empty()) return -1;
-  const QJsonObject p = prim::defaults(type);
-  return addObject(sc, prim::label(type), prim::build(type, p, c, u), QJsonObject{{"prim", QJsonObject{{"type", type}, {"p", p}, {"c", QJsonArray{c.x, c.y, c.z}}, {"u", u}}}});
+  const QJsonObject p = cap ? capsuleParams() : prim::defaults(type);
+  return addObject(sc, cap ? shapeLabel(type0) : type == QLatin1String("psphere") ? shapeLabel(type) : prim::label(type), prim::build(type, p, c, u), QJsonObject{{"prim", QJsonObject{{"type", type}, {"p", p}, {"c", QJsonArray{c.x, c.y, c.z}}, {"u", u}}}});
+}
+
+
+QString shapeLabel(const QString& k) {
+  return k == QLatin1String("psphere") || k == QLatin1String("sphere") ? QStringLiteral("Sphere") : k == QLatin1String("capsule") ? QStringLiteral("Capsule")
+       : k.startsWith(QLatin1String("preset:")) ? presetLabel(k.mid(7)) : prim::label(k);
 }
 
 const std::vector<QString>& presets() { static const std::vector<QString> P{QStringLiteral("head")}; return P; }

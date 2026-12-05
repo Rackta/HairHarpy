@@ -27,12 +27,13 @@ public:
   void setReset(double v);                        // double-click on the slider — back to v (changed + released)
   void setLog(bool on);                           // (the slider's way on a log scale — a value of many sizes, as a weld distance)
   void setTip(const QString& t);
+  void setCompact();                              // (in a bar: the name as wide as its text, the slider may shrink — the row never runs over its neighbours)
   double value() const;
 signals:
   void changed(double v);
   void released(double v);
 private:
-  QSlider* s_;
+  QSlider* s_; QLabel* l_ = nullptr;
   QLineEdit* v_;
   double lo_, hi_, step_;
   std::function<QString(double)> fmt_;

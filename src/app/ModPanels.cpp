@@ -1,4 +1,5 @@
 #include "app/ModPanels.h"
+#include "app/GraphBlock.h"
 #include "app/MeshPanels.h"
 #include "app/ToolPanels.h"
 #include "ui/Pie.h"
@@ -330,7 +331,7 @@ void tubeProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
     slider(sv, QObject::tr("Radius"), 0, rmax, rs, QString("r%1").arg(k), fmtLen);
     slider(sv, QObject::tr("Rotation"), -180, 180, 1, QString("rot%1").arg(k), deg);
     bool open = secOpen.count(k);
-    auto* tg = new QPushButton((open ? "▾ " : "▸ ") + QObject::tr("Profile")); tg->setFlat(true); tg->setStyleSheet("color:#b9a3ff;text-align:left;padding:0");
+    auto* tg = new QPushButton((open ? "▾ " : "▸ ") + QObject::tr("Profile")); tg->setFlat(true); tg->setProperty("hhSection", true);
     tg->setToolTip(QObject::tr("Show / hide the profile of this part of the lock"));
     QObject::connect(tg, &QPushButton::clicked, vp, [vp, k, open] { if (open) secOpen.erase(k); else secOpen.insert(k); emit vp->brushChanged(); });
     sv->addWidget(tg, 0, Qt::AlignLeft);
@@ -354,6 +355,7 @@ void tubeProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
     v->addWidget(sec);
   }
   v->addWidget(muted(QObject::tr("Profile: RMB — add a point (it goes into the next profiles too, and glued into the earlier ones), double click — delete it (from all three). Bring a point onto its neighbour — they glue; Ctrl + drag — pull them apart. Where glued points come apart along the lock, Convert makes a Y fork.")));
+  { static QString cur = "g_r"; addGraphBlock(v, vp, sc, id, {gk(QObject::tr("Radius"), "r"), gk(QObject::tr("Rotation"), "rot")}, cur, [vp] { vp->commitLive(); }); }
   auto* cb = new QCheckBox(QObject::tr("Collapse the tip")); cb->setChecked(p.value("collapse").toBool()); cb->setToolTip(QObject::tr("The end of the lock narrows to one point (on by default)"));
   QObject::connect(cb, &QCheckBox::toggled, vp, [vp, id](bool x) { vp->runEdit([id, x](Scene& s, Selection&, const CurveCache&) { setP(s, id, "collapse", x); return QString(); }, false); vp->liveTubes(); });
   v->addWidget(cb);
@@ -473,6 +475,9 @@ void xmodProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
     row(QObject::tr("Rotation: start"), -180, 180, 1, "rot0", deg, QObject::tr("Turns the noise directions at the root"));
     row(QObject::tr("Rotation: middle"), -180, 180, 1, "rot1", deg); row(QObject::tr("Rotation: end"), -180, 180, 1, "rot2", deg);
     row(QObject::tr("Seed"), 1, 50, 1, "seed", [](double s) { return QString::number(int(s)); }, QObject::tr("Another variant of the noise"));
+    static QString cur = "g_amp";
+    addGraphBlock(v, vp, sc, id, {gk(QObject::tr("Amplitude"), "amp"), gk(QObject::tr("Frequency"), "freq"), gk(QObject::tr("Pure sine"), "pure"), gk(QObject::tr("Spread ↔"), "sx"), gk(QObject::tr("Spread ↕"), "sy"), gk(QObject::tr("Rotation"), "rot")},
+                  cur, [vp] { vp->commitLive(); });
   } else if (kind == "curl") {
     QJsonObject p = P(*x); double ref = p.value("radRef").toDouble(); if (!ref) ref = p.value("radius").toDouble(); if (!ref) ref = p.value("r0").toDouble(); if (!ref) ref = 0.01;
     for (int k = 0; k < 4; k++) setDefault(qPrintable(QString("r%1").arg(k)), p.value("radius").isDouble() ? p.value("radius").toDouble() : ref * 1.5);   // (older saves: one radius)
@@ -528,6 +533,8 @@ void xmodProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
     row(QObject::tr("Smooth the path"), 0, 1, 0.01, "smooth", pct, QObject::tr("The spiral winds around a smoothed path, so on bends of a curved lock the coils don't cut into each other (the lock shape gets softer)"));
     row(QObject::tr("Shrink on bends"), 0, 1, 0.01, "shrink", pct, QObject::tr("Where the lock bends tighter than the coil, the coil radius smoothly gets smaller (moves the path — the lock may turn)"));
     row(QObject::tr("Thin where crowded"), 0, 1, 0.01, "thin", pct, QObject::tr("Where coils or bends of the lock come closer than its thickness, the lock gets thinner there so the surfaces don't cut into each other. Only the thickness changes — the lock doesn't turn"));
+    { static QString cur = "g_r";
+      addGraphBlock(v, vp, sc, id, {gk(QObject::tr("Coil radius"), "r"), gk(QObject::tr("Turns"), "d"), gk(QObject::tr("Thickness"), "thick"), gk(QObject::tr("Rotation in spiral"), "spin")}, cur, [vp] { vp->commitLive(); }); }
   }
 }
 

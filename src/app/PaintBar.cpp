@@ -1,7 +1,12 @@
+#include <QStandardItemModel>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QWheelEvent>
 // The Paint room's bars. The top one: Symmetry and its settings, how the model is shown (Standard — 1, Flat with no light — 2, the
 // normal map — 3) and the map being painted (the room's mode). The second one: the brush's quick settings and what the map itself has
 // (the bump's strength in the normal map).
 #include "app/PaintBar.h"
+#include "app/PaintMapIcons.h"
 #include "app/PaintSession.h"
 #include "app/SymPanel.h"
 #include "app/ToolPanels.h"
@@ -27,11 +32,23 @@ QLabel* dim(const QString& t) { auto* l = new QLabel(t); l->setProperty("mut", t
 
 // (19.11: "Standard + wireframe" and the material builder's display taken out — the first is of no use (W shows the wire), the second
 // was slow and there is no engine material to set up yet)
-QStringList paintDisplayModes() { return {"std", "flat", "normal"}; }
+QStringList paintDisplayModes() { return {"std", "flat", "normal", "hair", "hairgrid"}; }
 QString paintDisplayName(const QString& k) {
-  return k == "flat" ? QObject::tr("Flat — no light") : k == "normal" ? QObject::tr("Normal map") : k == "wire" ? QObject::tr("Standard + wireframe") : k == "material" ? QObject::tr("Material (the builder's)") : QObject::tr("Standard");
+  return k == "hair" ? QObject::tr("Hair highlight — no textures") : k == "hairgrid" ? QObject::tr("Hair highlight + flow grid") : k == "flat" ? QObject::tr("Flat — no light") : k == "normal" ? QObject::tr("Normal map") : k == "wire" ? QObject::tr("Standard + wireframe") : k == "material" ? QObject::tr("Material (the builder's)") : QObject::tr("Standard");
 }
 
+void fillMapList(QComboBox* c, bool result) {
+  auto* model = qobject_cast<QStandardItemModel*>(c->model()); QString group;
+  for (const MapInfo& m : maps()) {
+    if (const QString g = QObject::tr(m.group); !g.isEmpty() && g != group) { group = g; c->addItem(g.toUpper(), QString());
+      if (model) if (QStandardItem* it = model->item(c->count() - 1)) { it->setFlags(it->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsEnabled)); QFont f = it->font(); f.setBold(true); f.setPointSizeF(std::max(6.0, f.pointSizeF() * 0.85)); it->setFont(f); it->setForeground(QColor(0x8a, 0x8f, 0x9c)); } }
+    // (30.11: one Normal — the bump and the partial bake painted inside its mode, the normal map shown; the Bake mask is no map of its own)
+    if (m.ch == Channel::BakeMask) continue;
+    if (m.ch == Channel::Height) { c->addItem("   " + QObject::tr("Normal"), "normalBump");
+      c->setItemData(c->count() - 1, QObject::tr("The normal map as it will be written and worn as the SmartTexture: the bump painted, the bake from the high-poly where its mask is painted (the switch beside: Bump / Partial bake)"), Qt::ToolTipRole); continue; }
+    c->addItem("   " + QObject::tr(m.name), QString::fromLatin1(m.key)); c->setItemData(c->count() - 1, QObject::tr(m.about), Qt::ToolTipRole); }
+  (void)result;
+}
 QWidget* makePaintTopBar(PaintSession* s, Viewport* vp, std::function<void()> openMaterial) {
   Q_UNUSED(openMaterial);   // (the material builder's button taken out, 19.11)
   auto* w = new QWidget; auto* h = new QHBoxLayout(w); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(6);
@@ -61,21 +78,26 @@ QWidget* makePaintTopBar(PaintSession* s, Viewport* vp, std::function<void()> op
   auto syncDisp = [vp, disp] { QSignalBlocker b(disp); disp->setCurrentIndex(std::max(0, disp->findData(vp->paintDisp))); };
   QObject::connect(vp, &Viewport::paintVisChanged, w, syncDisp); syncDisp();
   // the map being painted
-  auto* map = new QComboBox; map->setFocusPolicy(Qt::NoFocus);
-  for (const MapInfo& m : maps()) { map->addItem(QObject::tr(m.name), QString::fromLatin1(m.key)); map->setItemData(map->count() - 1, QObject::tr(m.about), Qt::ToolTipRole);
-    if (m.ch == Channel::Height) { map->addItem(QObject::tr("Normal map (the result)"), "normalBump"); map->setItemData(map->count() - 1, QObject::tr("The normal map as it will be written: the baked normals where the Bake mask is painted, the painted bump over them. Painting here goes into the bump"), Qt::ToolTipRole); } }
-  map->setToolTip(QObject::tr("The map being painted — the room's mode: each map has its own layers, and the brush writes what that map holds (colour, a gray mask, the bump's relief, the flow's direction)"));
+  auto* map = new QComboBox; map->setFocusPolicy(Qt::NoFocus); fillMapList(map);
+  map->setToolTip(QObject::tr("The map shown on the model and in the canvas — grouped as the toon shader's blocks. What a stroke writes is the brush's maps beside it; the flow is combed in its own mode"));
   QObject::connect(map, &QComboBox::activated, s, [s, map](int) { s->setView(map->currentData().toString()); });
   auto syncMap = [s, map] { QSignalBlocker b(map); const int i = map->findData(s->view); if (i >= 0) map->setCurrentIndex(i); };
   QObject::connect(s, &PaintSession::viewChanged, w, syncMap); syncMap();
-  h->addWidget(sym); h->addWidget(symS); h->addSpacing(8); h->addWidget(thr); h->addWidget(str); h->addSpacing(8); h->addWidget(dim(QObject::tr("Display"))); h->addWidget(disp); h->addSpacing(8); h->addWidget(dim(QObject::tr("Map"))); h->addWidget(map);
+  // (the Normal mode: what the brush paints in it — the bump, or where the bake is taken (its mask); shown only in that mode)
+  auto* nw = new QComboBox; nw->setFocusPolicy(Qt::NoFocus); nw->addItem(QObject::tr("Bump"), 0); nw->addItem(QObject::tr("Partial bake"), 1);
+  nw->setToolTip(QObject::tr("The Normal mode paints: Bump — the relief (Ctrl lowers); Partial bake — where the normals baked from the high-poly are used (Ctrl takes them off). The map is one: the result is the normal map"));
+  QObject::connect(nw, &QComboBox::activated, s, [s, nw](int) { s->normalBake = nw->currentData().toInt() == 1; emit s->brushChanged(); });
+  auto syncNw = [s, nw] { QSignalBlocker b(nw); nw->setCurrentIndex(s->normalBake ? 1 : 0); nw->setVisible(s->modeChannel() == Channel::Height); };
+  QObject::connect(s, &PaintSession::viewChanged, w, syncNw); QObject::connect(s, &PaintSession::brushChanged, w, syncNw); syncNw();
+  h->addWidget(sym); h->addWidget(symS); h->addSpacing(8); h->addWidget(thr); h->addWidget(str); h->addSpacing(8); h->addWidget(dim(QObject::tr("Display"))); h->addWidget(disp); h->addSpacing(8); h->addWidget(dim(QObject::tr("Map"))); map->setParent(w); map->hide(); h->addWidget(makeMapPicker(s));   // (30.11: the double list — maps and the brush's boxes) h->addWidget(nw);   // (the brush's maps: what a stroke writes — 29.11)
   return w;
 }
 
 QWidget* makePaintModeBar(PaintSession* s, Viewport* vp, std::function<void(bool)> setProj) {
   auto* w = new QWidget; auto* h = new QHBoxLayout(w); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(10);
   auto row = [&](const QString& label, double lo, double hi, double step, double val, std::function<QString(double)> fmt, const QString& tip, int width = 200) {
-    auto* r = new SliderRow(label, lo, hi, step, val, fmt); r->setTip(tip); r->setFixedWidth(width); h->addWidget(r); return r; };
+    // (compact: the name as wide as its text; the rows give way together when the window is narrow — they used to run over one another)
+    auto* r = new SliderRow(label, lo, hi, step, val, fmt); r->setTip(tip); r->setCompact(); r->setMaximumWidth(width); h->addWidget(r, 1); return r; };
   vp->paintSizeScreen = QSettings().value("paint/sizeScreen", true).toBool();
   auto* size = row(QObject::tr("Size"), 1, 512, 1, s->brush.size, [](double x) { return QString::number(int(x)) + " px"; }, QObject::tr("The brush's size: screen pixels on the model (Size on screen), texture pixels on the texture ([ ] · Alt + RMB drag)"), 210);
   auto* opac = row(QObject::tr("Opacity"), 0, 1, 0.01, s->brush.opacity, pct, QObject::tr("The most a stroke can lay down"));
@@ -91,9 +113,15 @@ QWidget* makePaintModeBar(PaintSession* s, Viewport* vp, std::function<void(bool
   auto* prj = new QCheckBox(QObject::tr("Projection")); prj->setFocusPolicy(Qt::NoFocus); prj->setChecked(QSettings().value("paint/projection", true).toBool());
   prj->setToolTip(QObject::tr("On — a stroke on the model is laid on the screen and carried into the texture: round and even, whole across the UV seams, its size in screen pixels; the stencil and the strip need it. Off — the dabs are laid in the texture itself (the bump, the flow and the masks are always painted so)"));
   QObject::connect(prj, &QCheckBox::toggled, w, [setProj](bool on) { QSettings().setValue("paint/projection", on); if (setProj) setProj(on); }); h->addWidget(prj);
-  auto* isl = new QCheckBox(QObject::tr("Stay in the island")); isl->setFocusPolicy(Qt::NoFocus); isl->setChecked(s->islandLock);
-  isl->setToolTip(QObject::tr("On — a stroke paints only the UV island it began on (and its padding): the inner side of a lock without touching its neighbours — on the model and on the texture (3D-Coat's Connective painting)"));
+  auto* isl = new QCheckBox(QObject::tr("Stay in")); isl->setFocusPolicy(Qt::NoFocus); isl->setChecked(s->islandLock);
+  isl->setToolTip(QObject::tr("On — a stroke paints only the detail it began on (the list beside: the piece of the mesh, the UV island or the object) and its padding: a highlight on a narrow rim that does not run onto the next face, the inner side of a lock without its neighbours — on the model and on the texture (3D-Coat's Connective painting)"));
   QObject::connect(isl, &QCheckBox::toggled, w, [s](bool on) { s->islandLock = on; QSettings().setValue("paint/islandLock", on); }); h->addWidget(isl);
+  auto* lockC = new QComboBox; lockC->setFocusPolicy(Qt::NoFocus);
+  lockC->addItem(QObject::tr("facet"), "facet"); lockC->addItem(QObject::tr("piece"), "piece"); lockC->addItem(QObject::tr("island"), "island"); lockC->addItem(QObject::tr("object"), "object");
+  lockC->setCurrentIndex(std::max(0, lockC->findData(s->lockBy)));
+  lockC->setToolTip(QObject::tr("What a stroke stays in when Stay in is on: facet — the flat face it began on (a gem's facet: a soft gradient inside, its edges stay crisp — nothing to freeze); piece — the polygons joined to where it began (a ring, a frame, a chain link); island — its UV island; object — its mesh"));
+  QObject::connect(lockC, &QComboBox::currentIndexChanged, w, [s, lockC, isl](int) { s->lockBy = lockC->currentData().toString(); QSettings().setValue("paint/lockBy", s->lockBy); if (!isl->isChecked()) isl->setChecked(true); });
+  h->addWidget(lockC);
   auto* cavC = new QComboBox; cavC->setFocusPolicy(Qt::NoFocus); cavC->addItems({QObject::tr("Relief: off"), QObject::tr("Hollows only"), QObject::tr("Ridges only"), QObject::tr("Near the scalp only"), QObject::tr("Shine (from the view)")}); cavC->setCurrentIndex(s->cavity);
   cavC->setToolTip(QObject::tr("The brush held back: by the baked curvature (Bake → Curvature) — in the hollows only or on the ridges only, dirt in the folds, wear on the edges; or near the scalp only — the roots of the locks darkened where they leave the cap, fading with the distance (mark the scalp: Select tool → Freeze menu → Mark as the scalp); or Shine — only where the light catches the surface as the model is seen when the stroke begins, as strongly as the highlight is there: metal drawn by hand in its own colour, the light set round the view (Light side / height), Shine width — the roughness"));
   h->addWidget(cavC);
@@ -118,4 +146,16 @@ QWidget* makePaintModeBar(PaintSession* s, Viewport* vp, std::function<void(bool
   return w;
 }
 
+
+// a bar that keeps its widgets whole in a narrow window: scrolled sideways (the wheel) instead of laid one over another
+QWidget* scrollableBar(QWidget* inner) {
+  struct S : QScrollArea { using QScrollArea::QScrollArea;
+    QSize sizeHint() const override { return widget() ? widget()->sizeHint() : QScrollArea::sizeHint(); }   // (asks for the whole bar; given less — scrolls)
+    QSize minimumSizeHint() const override { return QSize(120, widget() ? widget()->sizeHint().height() : 24); }
+    void wheelEvent(QWheelEvent* e) override { auto* b = horizontalScrollBar(); const int d = e->angleDelta().y() ? e->angleDelta().y() : e->angleDelta().x(); b->setValue(b->value() - d); e->accept(); } };
+  auto* sa = new S; sa->setFrameShape(QFrame::NoFrame); sa->setWidgetResizable(true); sa->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); sa->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  sa->setStyleSheet("QScrollArea{background:transparent;border:none}"); sa->viewport()->setAutoFillBackground(false); inner->setAutoFillBackground(false);
+  sa->setWidget(inner); sa->setFixedHeight(inner->sizeHint().height()); sa->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  return sa;
+}
 }  // namespace hm

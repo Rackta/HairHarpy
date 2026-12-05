@@ -4,6 +4,7 @@
 // user makes on one lobe (in any tool) shown on the other lobes — each laid onto a square (scene/Lobes.cpp) — and made
 // real there on Apply
 #include "scene/Lobes.h"
+#include "core/Plural.h"
 #include "scene/MeshMods.h"
 #include "scene/TopoEdit.h"
 #include "ui/Pie.h"
@@ -303,7 +304,7 @@ QString Viewport::lobeApply() {
       std::set<int> u(vs.begin(), vs.end()); if (vs.size() >= 3 && u.size() == vs.size()) made.push_back(E.addFace(vs)); }
     lobesDone++; }
   if (made.empty()) return "!";
-  const QString msg = tr("The retopology carried onto %1 lobe%2: %3 polygons").arg(lobesDone).arg(lobesDone == 1 ? "" : "s").arg(made.size());
+  const QString msg = tr("The retopology carried onto %1 lobe%2: %3 polygons").arg(lobesDone).arg(lobesDone == 1 ? "" : hm::pl("s")).arg(made.size());
   return ttDone(s, E, B, msg, 'f', made);
 }
 QString Viewport::lobeGhostInfo() {
@@ -311,7 +312,7 @@ QString Viewport::lobeGhostInfo() {
   if (lobeSource() < 0) return tr("Pick the mesh you build (not the high-poly) — retopologize one lobe on it");
   if (!lb_.ghTemplate) return tr("Retopologize one lobe (PolyPen, PatchTool …) — it shows on the other lobes");
   const auto names = lobeNames(m); const QString tn = lb_.ghTemplate - 1 < int(names.size()) ? names[size_t(lb_.ghTemplate - 1)] : QString::number(lb_.ghTemplate);
-  return tr("Template: %1 — %2 polygons → %3 lobe%4").arg(tn).arg(lb_.ghFaces).arg(lb_.gh.size()).arg(lb_.gh.size() == 1 ? "" : "s");
+  return tr("Template: %1 — %2 polygons → %3 lobe%4").arg(tn).arg(lb_.ghFaces).arg(lb_.gh.size()).arg(lb_.gh.size() == 1 ? "" : hm::pl("s"));
 }
 }  // namespace hm
 

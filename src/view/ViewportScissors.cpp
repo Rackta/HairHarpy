@@ -5,6 +5,7 @@
 // radius, back at the loop where it starts not at all (the branches grow out of the lock smoothly). A chain with the lock
 // on both of its ends (a stretch in the middle) opens as an eye: widest in its middle, joined at both ends.
 #include <QJsonArray>
+#include "core/Plural.h"
 #include <QJsonObject>
 #include <functional>
 #include "scene/MeshMods.h"
@@ -348,7 +349,7 @@ QString Viewport::tScissors(bool preview) {
   const int ver = tsel_.ver + 1; tsel_ = {}; tsel_.id = m; tsel_.B = R.get(); tsel_.ver = ver;
   if (topoMode != "poly") { topoMode = "poly"; updateGizmo(); } tsel_.f.insert(picked.begin(), picked.end());   // (both branches stay picked)
   thov_ = {}; tt_.hov = {}; ttTouch(); updateGizmo(); tt_.lastAfter = R; tt_.lastM = m;
-  const QString msg = tr("Split into two branches: %1 loop%2, spread %3 px").arg(K).arg(K == 1 ? "" : "s").arg(int(std::lround(ttools.scisPx)))
+  const QString msg = tr("Split into two branches: %1 loop%2, spread %3 px").arg(K).arg(K == 1 ? "" : hm::pl("s")).arg(int(std::lround(ttools.scisPx)))
                       + (carve ? tr(" — cut out inside, the outline kept") : QString())
                       + (eye ? tr(" — joined at both ends") : QString()) + (walls ? tr(" · %1 wall polygons close the halves").arg(walls) : QString());
   scene_->revision++; commit(true); emit topoState(); ui::toast(msg); return msg;

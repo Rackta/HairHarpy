@@ -58,14 +58,14 @@ QColor rgbF(double r, double g, double b, bool linear) { if (linear) { r = toSrg
 
 // ---- a material read from a file: this program's / another's ----
 const char* FORMATS =
-    "Imported (the colour, roughness, metalness and specular are read — texture maps are not):\n"
+    QT_TRANSLATE_NOOP("QObject", "Imported (the colour, roughness, metalness and specular are read — texture maps are not):\n"
     "• This program's presets — .hmmat\n"
     "• Wavefront .mtl — with an OBJ from Maya, Blender, 3ds Max, Cinema 4D, Substance Painter… (Kd, Ns, Ks; Pr / Pm if there)\n"
     "• glTF .gltf — Blender, Substance, Sketchfab, three.js… (pbrMetallicRoughness, KHR_materials_specular)\n"
     "• Unity .mat — Standard / URP / HDRP (_Color / _BaseColor, _Metallic, _Glossiness / _Smoothness)\n"
     "• Godot .tres / .material — StandardMaterial3D (albedo_color, metallic, roughness, metallic_specular)\n"
     "• three.js material .json (color, roughness, metalness)\n"
-    "A file with several materials: the first one.";
+    "A file with several materials: the first one.");
 std::optional<Mat> importFile(const QString& path, QString* err) {
   QFile f(path); if (!f.open(QIODevice::ReadOnly)) { *err = QObject::tr("Can't read the file"); return std::nullopt; }
   const QByteArray bytes = f.readAll(); const QString text = QString::fromUtf8(bytes); const QString ext = QFileInfo(path).suffix().toLower();

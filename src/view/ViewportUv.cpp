@@ -6,6 +6,7 @@
 // Alt+LMB / MMB pan, Alt+RMB / the wheel zoom, F frames. The edits (seams, Unfold, Pack, turns, mirrors, align) are one
 // undo step each, written as the mesh's new source like any edit of the room. Preserve UVs: uvKeep.
 #include "scene/Looks.h"
+#include "core/Plural.h"
 #include "scene/MeshMods.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
@@ -354,7 +355,7 @@ bool Viewport::uvToolPress(const QPointF& mp, bool ctrl, bool shift) {
         else if (key == 'e') { const auto L = topo::edgeLoop(T, el); tselApply(am, L, "add", 'e'); ui::hud(tr("Edge loop: %1").arg(L.size()), 1000); }
         else { const int f0 = key == 'f' ? el : T.cf[size_t(c->P.list[size_t(c->P.off[size_t(el)])])]; const auto fs = uvShellOf(f0);
           if (key == 'f') uvApplyFaces(fs, "add"); else { std::set<int> ps = uvPoints(); for (int k : uv::faceCorners(T, fs)) ps.insert(c->P.of[size_t(k)]); uvApplyList({ps.begin(), ps.end()}, "set"); }
-          ui::hud(tr("Shell: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s"), 1000); }
+          ui::hud(tr("Shell: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")), 1000); }
         uvd_.type = 14; drag_ = Drag::Uv; return true; }
       if (key == 'f') uvApplyFaces({el}, mode);
       else if (key == 'e') { tselApply(am, {el}, mode, 'e'); if (pk.ek >= 0) { uvEdgeSideTmp_.clear(); uvEdgeSideTmp_[el].insert(T.cf[size_t(pk.ek)]); uvNoteSides({el}, mode); } }
@@ -364,7 +365,7 @@ bool Viewport::uvToolPress(const QPointF& mp, bool ctrl, bool shift) {
     uvd_.type = 12; uvd_.mode = el >= 0 && mode == "set" ? QString("add") : mode; drag_ = Drag::Uv; if (el < 0) uvPaintAt(mp);   /* (a click picks the element under it alone; only a drag paints — the dab at the press took everything near and wiped the side of the pick) */ if (el >= 0) { if (key == 'v') uvLastPt_ = el; else tsel_.last = el; } return true; }
   if (st == "fill") {
     const int f = uvFaceAt(mp);
-    if (f >= 0) { const auto fs = (!fillHas("hard") && !fillHas("crease") && !fillHas("group")) ? uvShellOf(f) : fillRegion(am, f); uvApplyFaces(fs, mode); ui::hud(tr("Shell: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s"), 1000); uvd_.type = 14; drag_ = Drag::Uv; return true; }
+    if (f >= 0) { const auto fs = (!fillHas("hard") && !fillHas("crease") && !fillHas("group")) ? uvShellOf(f) : fillRegion(am, f); uvApplyFaces(fs, mode); ui::hud(tr("Shell: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")), 1000); uvd_.type = 14; drag_ = Drag::Uv; return true; }
     return false; }
   if (st == "loop" || st == "ring") {
     int e = -1, eK = -1; double bd = 10; const PolyMesh& B = *baseOf(*scene_->item(am));   // (the edge nearest the pointer, whatever the mode)
@@ -491,10 +492,10 @@ void Viewport::uvPress(QMouseEvent* e) {
   if (const int gid = uvGroupAt(mp); gid > 0) {                    // (a click on a group's plate: every shell of the group — Shift adds, Ctrl takes off)
     const auto attrs = uvShellAttrs(am); std::vector<int> fs; for (size_t f = 0; f < attrs.size(); f++) if (attrs[f].group == gid) fs.push_back(int(f));
     if (topoMode != "poly") setTopoMode("poly", true);
-    tselApply(am, fs, ctrl ? "remove" : shift ? "add" : "set", 'f'); ui::hud(tr("Group %1: %2 polygon%3").arg(gid).arg(fs.size()).arg(fs.size() == 1 ? "" : "s"), 1200); uvRev_++; requestUpdate(); return; }
+    tselApply(am, fs, ctrl ? "remove" : shift ? "add" : "set", 'f'); ui::hud(tr("Group %1: %2 polygon%3").arg(gid).arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")), 1200); uvRev_++; requestUpdate(); return; }
   if (uvGizmoOn() && key == 'f' && !ctrl) if (const int gf = uvFaceAt(mp); gf >= 0) {   // (a double click with the gizmo on: the whole shell)
     const qint64 now = QDateTime::currentMSecsSinceEpoch(); const bool dbl = uvGzClick_.first == gf && now - uvGzClick_.second < 400; uvGzClick_ = dbl ? std::pair<int, qint64>{-1, 0} : std::pair<int, qint64>{gf, now};
-    if (dbl) { const auto fs = uvShellOf(gf); uvApplyFaces(fs, shift ? "add" : "set"); ui::hud(tr("Shell: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s"), 1000); requestUpdate(); return; } }
+    if (dbl) { const auto fs = uvShellOf(gf); uvApplyFaces(fs, shift ? "add" : "set"); ui::hud(tr("Shell: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")), 1000); requestUpdate(); return; } }
   // the gizmo (Move / Rotate / Scale): a handle pressed — that operation, along its axis, about the pivot
   if (uvGizmoOn()) if (const int h = uvGizmoHit(mp)) {
     bool take = true;
@@ -558,7 +559,7 @@ void Viewport::uvPress(QMouseEvent* e) {
     std::vector<int> fs; for (int f = 0; f < T.nf; f++) if (c->S.of[size_t(f)] == s) fs.push_back(f);
     if (key == 'f') tselApply(am, fs, "add");
     else { std::set<int> pts = uvPoints(); for (int k : uv::faceCorners(T, fs)) pts.insert(c->P.of[size_t(k)]); pickPts(pts); }
-    ui::hud(tr("Shell: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s"), 1000); return;
+    ui::hud(tr("Shell: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")), 1000); return;
   }
   if (ctrl && shift) {                                         // the shortest path from the last picked (as in 3D)
     if (key == 'v') { auto pts = uvPoints(); const int last = uvLastPt_; pts.insert(el);
@@ -692,7 +693,7 @@ void Viewport::uvRelease(QMouseEvent* e) {
     std::set<int> sh; if (const UvCache* c = uvCache()) for (int f : hit) sh.insert(c->S.of[size_t(f)]);
     std::vector<int> fs; if (const UvCache* c = uvCache()) for (int f = 0; f < c->T->nf; f++) if (sh.count(c->S.of[size_t(f)])) fs.push_back(f);
     if (d.mode == "set") tselClear();
-    uvApplyFaces(fs, d.mode == "set" ? "add" : d.mode); ui::hud(tr("%1 shell%2").arg(sh.size()).arg(sh.size() == 1 ? "" : "s"), 900);
+    uvApplyFaces(fs, d.mode == "set" ? "add" : d.mode); ui::hud(tr("%1 shell%2").arg(sh.size()).arg(sh.size() == 1 ? "" : hm::pl("s")), 900);
     requestUpdate(); return; }
   if (d.type == 3) {
     lasso_.clear(); overlayRev_++;
@@ -1085,7 +1086,7 @@ QString Viewport::uvStatus() {
   if (!uv::has(B)) return tr("No UV yet — mark seams (Edge mode), then Unfold");
   const UvCache* c = uvCache(); if (!c) return {};
   int fl = int(uv::flipped(B, *c->T, c->S).size()); double cov = 0; { std::vector<uv::Covered> cs; std::vector<int> ids = uvMeshes(); if (std::find(ids.begin(), ids.end(), am) == ids.end()) ids.push_back(am); for (int id : ids) if (const Item* oi = scene_->item(id); oi && oi->poly) { const PolyMesh& OB = *baseOf(*oi); if (!uv::has(OB)) continue; const auto hid = uvHidden(*oi, OB); cs.push_back({&OB, hid}); } cov = uv::tileCoverage(cs); }   /* (all the meshes in the tile — only what is shown: the set worked in) */
-  return tr("%1 shell%2 · %3 seam%4 · the tile %5% filled%6").arg(c->S.count).arg(c->S.count == 1 ? "" : "s").arg(B.seams.size()).arg(B.seams.size() == 1 ? "" : "s")
+  return tr("%1 shell%2 · %3 seam%4 · the tile %5% filled%6").arg(c->S.count).arg(c->S.count == 1 ? "" : hm::pl("s")).arg(B.seams.size()).arg(B.seams.size() == 1 ? "" : hm::pl("s"))
          .arg(int(std::lround(cov * 100))).arg(fl ? tr(" · %1 turned over (red)").arg(fl) : QString());
 }
 
@@ -1183,7 +1184,7 @@ QString Viewport::uvMarkSeams(bool on) {
           if (L < 1e-9) { dx = 1; dy = 0; } else { dx /= L; dy /= L; }
           const double gap = 0.03 * std::max(b[2] - b[0], b[3] - b[1]) + 0.004;
           uv::transform(m, ks, [&](const uv::UV& p) { return uv::UV{float(p[0] + dx * gap), float(p[1] + dy * gap)}; }); parted++; } } }
-    return on ? (parted ? tr("%1 seam%2 marked — %3 shell%4 parted").arg(n).arg(n == 1 ? "" : "s").arg(parted).arg(parted == 1 ? "" : "s") : tr("%1 seam%2 marked").arg(n).arg(n == 1 ? "" : "s")) : tr("%1 seam%2 cleared").arg(n).arg(n == 1 ? "" : "s");
+    return on ? (parted ? tr("%1 seam%2 marked — %3 shell%4 parted").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(parted).arg(parted == 1 ? "" : hm::pl("s")) : tr("%1 seam%2 marked").arg(n).arg(n == 1 ? "" : hm::pl("s"))) : tr("%1 seam%2 cleared").arg(n).arg(n == 1 ? "" : hm::pl("s"));
   });
 }
 // the seams between the two pieces of the given polygon counts taken off and the joined shell unfolded again (a clean-up of a piece a fold cut made)
@@ -1206,7 +1207,7 @@ QString Viewport::uvSew() {
   if (am >= 0 && (topoMode == "object" || tsel_.id != am || (tsel_.f.empty() && tsel_.e.empty() && tsel_.v.empty()))) {
     std::vector<int> shown; if (const Item* it = scene_->item(am)) { const PolyMesh& B = *baseOf(*it); const auto h = uvHidden(*it, B); for (int f = 0; f < B.faceCount(); f++) if (h.empty() || size_t(f) >= h.size() || !h[size_t(f)]) shown.push_back(f); }
     return uvEdit([shown](PolyMesh& m, const topo::TTopo& T) -> QString { if (!uv::has(m)) return tr("!This mesh has no UV");
-      const int n = uv::healTears(m, T, shown); return n ? tr("%1 torn-off piece%2 sewn back where no seam is — the seams kept").arg(n).arg(n == 1 ? "" : "s") : tr("!No tears — the UV breaks only along the seams. To sew a seam, select its edges (Edge mode)"); }); }
+      const int n = uv::healTears(m, T, shown); return n ? tr("%1 torn-off piece%2 sewn back where no seam is — the seams kept").arg(n).arg(n == 1 ? "" : hm::pl("s")) : tr("!No tears — the UV breaks only along the seams. To sew a seam, select its edges (Edge mode)"); }); }
   if (am < 0 || topoMode == "object" || tsel_.id != am) { ui::toast(tr("Select the edges to sew (Edge mode)")); return "!"; }
   const TSel opS = uvOpSel(); const std::set<int> F = opS.f, E = opS.e, V = opS.v; const uv::Pins pins = uvPinsOf(am); const uv::PackOpts po = uvPackOpts(am); const auto feats = uvFeaturesOf(am);
   return uvEdit([&, key](PolyMesh& m, const topo::TTopo& T) -> QString {
@@ -1260,21 +1261,21 @@ QString Viewport::uvSew() {
     }
     if (!n) return tr("!Nothing to sew — the UV is joined along these edges already");
     uv::setSeams(m, T, fl);
-    return tr("%1 edge%2 sewn").arg(n).arg(n == 1 ? "" : "s");
+    return tr("%1 edge%2 sewn").arg(n).arg(n == 1 ? "" : hm::pl("s"));
   });
 }
 QString Viewport::uvSeamsByAngle(double deg) {
   return uvEdit([deg](PolyMesh& m, const topo::TTopo& T) -> QString {
     auto es = uv::seamsByAngle(m, T, deg); auto fl = uv::seamFlags(m, T); int n = 0; for (int e : es) if (!fl[size_t(e)]) { fl[size_t(e)] = 1; n++; }
     if (!n) return QObject::tr("!No edge is sharper than %1° (or they are seams already)").arg(deg);
-    uv::setSeams(m, T, fl); return QObject::tr("%1 seam%2 where the polygons meet at more than %3°").arg(n).arg(n == 1 ? "" : "s").arg(deg);
+    uv::setSeams(m, T, fl); return QObject::tr("%1 seam%2 where the polygons meet at more than %3°").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(deg);
   });
 }
 QString Viewport::uvSeamsFromBorders() {
   return uvEdit([](PolyMesh& m, const topo::TTopo& T) -> QString {
     if (!uv::has(m)) return QObject::tr("!This mesh has no UV");
     auto P = uv::points(m, T); auto es = uv::borderEdges(m, T, P); std::vector<char> fl(size_t(T.ne), 0); for (int e : es) fl[size_t(e)] = 1;
-    uv::setSeams(m, T, fl); return QObject::tr("Seams = the UV shells' borders: %1 edge%2").arg(es.size()).arg(es.size() == 1 ? "" : "s");
+    uv::setSeams(m, T, fl); return QObject::tr("Seams = the UV shells' borders: %1 edge%2").arg(es.size()).arg(es.size() == 1 ? "" : hm::pl("s"));
   });
 }
 // every seam of the set worked in cleared (the shells go back to the projection, the polygons stay in the set); no set lit — every seam of the mesh.
@@ -1288,11 +1289,11 @@ QString Viewport::uvClearSeams() {
   return uvEdit([want](PolyMesh& m, const topo::TTopo& T) -> QString {
     if (m.seams.empty()) return QObject::tr("!No seams");
     int si = -1; if (!want.isEmpty() && topo::hasUvSets(m)) for (size_t s = 0; s < m.uvSetNames.size(); s++) if (m.uvSetNames[s] == want) { si = int(s); break; }
-    if (want.isEmpty() || si < 0) { int n = int(m.seams.size()); m.seams.clear(); return QObject::tr("%1 seam%2 cleared").arg(n).arg(n == 1 ? "" : "s"); }
+    if (want.isEmpty() || si < 0) { int n = int(m.seams.size()); m.seams.clear(); return QObject::tr("%1 seam%2 cleared").arg(n).arg(n == 1 ? "" : hm::pl("s")); }
     auto fl = uv::seamFlags(m, T); int n = 0; auto inSet = [&](int f) { return f >= 0 && size_t(f) < m.faceSets.size() && (m.faceSets[size_t(f)] >> si & 1u); };
     for (int e = 0; e < T.ne; e++) if (fl[size_t(e)] && (inSet(T.ef0[size_t(e)]) || inSet(T.ef1[size_t(e)]))) { fl[size_t(e)] = 0; n++; }
     if (!n) return QObject::tr("!No seams in this set"); uv::setSeams(m, T, fl);
-    return QObject::tr("%1 seam%2 of the set cleared — the rest (other sets) stay").arg(n).arg(n == 1 ? "" : "s"); });
+    return QObject::tr("%1 seam%2 of the set cleared — the rest (other sets) stay").arg(n).arg(n == 1 ? "" : hm::pl("s")); });
 }// Auto seams: the selection's closed shells (none selected — every shown one) — seams to open each into one piece
 QString Viewport::uvAutoSeams() {
   if (!eachBusy_ && uvMulti()) return tEachMesh([&] { return uvAutoSeams(); }, true);   // (several objects picked: the same done on each — its own selection, or the whole of it)
@@ -1310,7 +1311,7 @@ QString Viewport::uvAutoSeams() {
       ns++; if (!open) { closed.insert(closed.end(), cf.begin(), cf.end()); nClosed++; } }
     if (closed.empty()) return tr("!No closed shell here — each has a border Unfold opens it by");
     int n = 0; for (int e : uv::autoSeams(m, T, closed)) if (!fl[size_t(e)]) { fl[size_t(e)] = 1; n++; }
-    uv::setSeams(m, T, fl); return tr("Auto seams: %1 closed shell%2 opened — %3 edge%4 (at the back, below, on the sharp edges)").arg(nClosed).arg(nClosed == 1 ? "" : "s").arg(n).arg(n == 1 ? "" : "s");
+    uv::setSeams(m, T, fl); return tr("Auto seams: %1 closed shell%2 opened — %3 edge%4 (at the back, below, on the sharp edges)").arg(nClosed).arg(nClosed == 1 ? "" : hm::pl("s")).arg(n).arg(n == 1 ? "" : hm::pl("s"));
   });
 }
 // the UV Mats' polygons regrouped by shell: a shell with polygons in two mats packed once — with the mat most of it is in
@@ -1354,19 +1355,19 @@ QString Viewport::uvUnfold(bool all, bool symPairs) {
     const int autoN = 0;   // (closed shells: left as they are — seams are only ever put by the user (Mark seam, Auto seams); Unfold never cuts by itself)
     if (repack) for (auto& g : groupsByShell(m, T, G)) { uv::PackOpts o = po2; o.rotate = o.rotate && !r.pinned; o.freeTurn = o.freeTurn && !r.pinned; if (symOn && pairsOn) { o.mc = &su.mc; o.axis = axis; } if (!uv::packShapes(m, T, g, o).ok) uv::pack(m, T, g, pad, rot && !r.pinned); }   // (each UV Mat into the tile of its own — they overlap)
     if (!r.done) return r.closed ? tr("!Closed — no border to open it: mark a seam on it (Edge mode → Mark seam)") : tr("!Nothing to unfold");
-    QString s = tr("%1 shell%2 unfolded").arg(r.done).arg(r.done == 1 ? "" : "s");
-    if (r.mended) s += tr(" · %1 shell%2 folded over itself — unbent until nothing lies on itself").arg(r.mended).arg(r.mended == 1 ? "" : "s");
-{ uv::CheckOpts co; co.w = po.w; co.h = po.h; co.pad = 0; const auto rep = uv::check(m, T, fs, co); const size_t nbad = rep.overlap.size() + rep.flipped.size(); if (nbad) s += tr(" · %1 polygon%2 lie over others or are turned over (pink / red) — a seam there, then Unfold again").arg(nbad).arg(nbad == 1 ? "" : "s"); }   // (an unfolded shell that folds over itself is told, not left unseen)
-    if (autoN) s += tr(" · closed ones opened by Auto seams (%1 edge%2 — see them, move them, Unfold again)").arg(autoN).arg(autoN == 1 ? "" : "s");
-    if (r.closed) s += tr(" · %1 closed shell%2 left as %3 — no border to open %4: mark a seam on %4 (Edge mode → Mark seam, or Auto seams)").arg(r.closed).arg(r.closed == 1 ? "" : "s").arg(r.closed == 1 ? tr("it was") : tr("they were")).arg(r.closed == 1 ? tr("it") : tr("them"));
+    QString s = tr("%1 shell%2 unfolded").arg(r.done).arg(r.done == 1 ? "" : hm::pl("s"));
+    if (r.mended) s += tr(" · %1 shell%2 folded over itself — unbent until nothing lies on itself").arg(r.mended).arg(r.mended == 1 ? "" : hm::pl("s"));
+{ uv::CheckOpts co; co.w = po.w; co.h = po.h; co.pad = 0; const auto rep = uv::check(m, T, fs, co); const size_t nbad = rep.overlap.size() + rep.flipped.size(); if (nbad) s += tr(" · %1 polygon%2 lie over others or are turned over (pink / red) — a seam there, then Unfold again").arg(nbad).arg(nbad == 1 ? "" : hm::pl("s")); }   // (an unfolded shell that folds over itself is told, not left unseen)
+    if (autoN) s += tr(" · closed ones opened by Auto seams (%1 edge%2 — see them, move them, Unfold again)").arg(autoN).arg(autoN == 1 ? "" : hm::pl("s"));
+    if (r.closed) s += tr(" · %1 closed shell%2 left as %3 — no border to open %4: mark a seam on %4 (Edge mode → Mark seam, or Auto seams)").arg(r.closed).arg(r.closed == 1 ? "" : hm::pl("s")).arg(r.closed == 1 ? tr("it was") : tr("they were")).arg(r.closed == 1 ? tr("it") : tr("them"));
     if (r.symmetric) s += tr(" · %1 symmetric").arg(r.symmetric) + (r.selfSym ? tr(" (%1 of them symmetric in itself, off the axis)").arg(r.selfSym) : QString());
     if (r.mirrored) s += tr(" · %1 mirrored from %2 other side").arg(r.mirrored).arg(r.mirrored == 1 ? tr("its") : tr("their"));
     if (r.asym) s += tr(" · %1 across the middle, seams not symmetric — unfolded as %2 %3").arg(r.asym).arg(r.asym == 1 ? tr("it") : tr("they")).arg(r.asym == 1 ? tr("is") : tr("are"));
-    if (r.closed) s += tr(" · %1 closed one%2 left — mark a seam on %3").arg(r.closed).arg(r.closed == 1 ? "" : "s").arg(r.closed == 1 ? tr("it") : tr("them"));
+    if (r.closed) s += tr(" · %1 closed one%2 left — mark a seam on %3").arg(r.closed).arg(r.closed == 1 ? "" : hm::pl("s")).arg(r.closed == 1 ? tr("it") : tr("them"));
     if (r.holes) s += tr(" · %1 with holes or handles — more seams make %2 flatter").arg(r.holes).arg(r.holes == 1 ? tr("it") : tr("them"));
-    if (r.asymPair) s += tr(" · %1 mirror pair%2 cut differently on the two sides — each unfolded on its own, not mirrored: mark the same seams on both").arg(r.asymPair).arg(r.asymPair == 1 ? "" : "s");
-    if (r.collapsed) s += tr(" · %1 ring%2 left as %3 — no seam across: mark one across it, then Unfold").arg(r.collapsed).arg(r.collapsed == 1 ? "" : "s").arg(r.collapsed == 1 ? tr("it was") : tr("they were"));
-    if (r.blown) s += tr(" · %1 shell%2 came out far past the tile — left as %3; check its constraints and seams").arg(r.blown).arg(r.blown == 1 ? "" : "s").arg(r.blown == 1 ? tr("it was") : tr("they were"));
+    if (r.asymPair) s += tr(" · %1 mirror pair%2 cut differently on the two sides — each unfolded on its own, not mirrored: mark the same seams on both").arg(r.asymPair).arg(r.asymPair == 1 ? "" : hm::pl("s"));
+    if (r.collapsed) s += tr(" · %1 ring%2 left as %3 — no seam across: mark one across it, then Unfold").arg(r.collapsed).arg(r.collapsed == 1 ? "" : hm::pl("s")).arg(r.collapsed == 1 ? tr("it was") : tr("they were"));
+    if (r.blown) s += tr(" · %1 shell%2 came out far past the tile — left as %3; check its constraints and seams").arg(r.blown).arg(r.blown == 1 ? "" : hm::pl("s")).arg(r.blown == 1 ? tr("it was") : tr("they were"));
     return s;
   });
 }
@@ -1399,7 +1400,7 @@ QString Viewport::uvOptimize() {
     if (comp && key == 'v' && !V.empty()) for (int f : fs) for (int k = T.fo[size_t(f)]; k < T.fo[size_t(f) + 1]; k++) { const int v = T.fv[size_t(k)]; if (!V.count(v)) held.insert({v, v}); }
     const int n = uv::optimize(m, T, fs, &held, 60, &po, &feats); const int mendedO = n && held.empty() ? uv::mendSelfOverlap(m, T, fs, &po) : 0;   // (a shell that still folds over itself: unbent step by step)
     if (!n) return tr("!Nothing to optimize");
-    return tr("%1 shell%2 optimized — less stretch").arg(n).arg(n == 1 ? "" : "s") + (mendedO ? tr(" · %1 folded shell%2 unbent").arg(mendedO).arg(mendedO == 1 ? "" : "s") : QString());
+    return tr("%1 shell%2 optimized — less stretch").arg(n).arg(n == 1 ? "" : hm::pl("s")) + (mendedO ? tr(" · %1 folded shell%2 unbent").arg(mendedO).arg(mendedO == 1 ? "" : hm::pl("s")) : QString());
   });
 }
 // Symmetrize (Maya's): the selected side's UV put on the other — the side the selection mostly lies on in 3D (the mesh's
@@ -1418,7 +1419,7 @@ QString Viewport::uvSymmetrize() {
     int none = 0; for (int k : from) if (mc[size_t(k)] < 0) none++;
     const int n = uv::symmetrize(m, T, mc, from, axis);
     if (!n) return tr("!No mirror found for the selection — is the mesh symmetric across its X = 0?");
-    QString s = tr("Symmetrized: %1 UV corner%2 from the %3 side").arg(n).arg(n == 1 ? "" : "s").arg(side > 0 ? tr("+X") : tr("−X"));
+    QString s = tr("Symmetrized: %1 UV corner%2 from the %3 side").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(side > 0 ? tr("+X") : tr("−X"));
     if (none) s += tr(" · %1 without a mirror").arg(none);
     return s;
   });
@@ -1517,11 +1518,11 @@ QString Viewport::uvPack(bool all) {
     s += tr(" · %1 × %2, padding %3 px").arg(po.w).arg(po.h).arg(po.pad);
     { double au = 0, a3 = 0; for (const auto& g : groups) for (int f : g) { au += std::abs(uv::faceArea(m, f)); a3 += uv::faceArea3(m, f); }   // (the real texel density the pack came to, against the wanted one)
       if (au > 0 && a3 > 0) { const double real = std::sqrt(au * po.w * po.h / a3), want = uvTex(am).td; s += want > 0 ? tr(" · density %1 px/cm (wanted %2, %3%)").arg(real, 0, 'f', 1).arg(want, 0, 'f', 1).arg(int(std::lround(real / want * 100))) : tr(" · density %1 px/cm").arg(real, 0, 'f', 1); } }
-    if (straddle) s += tr(" · %1 shell%2 in two UV Mats — packed with the mat most of it is in").arg(straddle).arg(straddle == 1 ? "" : "s");
+    if (straddle) s += tr(" · %1 shell%2 in two UV Mats — packed with the mat most of it is in").arg(straddle).arg(straddle == 1 ? "" : hm::pl("s"));
     if (tot.locked) s += tr(" · %1 locked left in place").arg(tot.locked); if (tot.stacked) s += tr(" · %1 stacked kept on their twins").arg(tot.stacked);
-    if (sym || tagSym) { s += tr(" · symmetric: %1 on the axis, %2 pair%3 mirrored").arg(tot.centred - tot.offAxis).arg(tot.pairs - tot.split).arg(tot.pairs - tot.split == 1 ? "" : "s");
+    if (sym || tagSym) { s += tr(" · symmetric: %1 on the axis, %2 pair%3 mirrored").arg(tot.centred - tot.offAxis).arg(tot.pairs - tot.split).arg(tot.pairs - tot.split == 1 ? "" : hm::pl("s"));
       if (tot.offAxis) s += tr(" · %1 across the middle with no room on the axis — upright beside it").arg(tot.offAxis);
-      if (tot.split) s += tr(" · %1 pair%2 too wide for a half — laid apart").arg(tot.split).arg(tot.split == 1 ? "" : "s"); }
+      if (tot.split) s += tr(" · %1 pair%2 too wide for a half — laid apart").arg(tot.split).arg(tot.split == 1 ? "" : hm::pl("s")); }
     return s;
   });
 }
@@ -1563,7 +1564,7 @@ QString Viewport::uvSelectShells() {
   auto fs = selFaces(T, tKey(), tsel_.f, tsel_.e, tsel_.v); if (fs.empty()) { ui::toast(tr("Select polygons, edges or vertices of the shells")); return "!"; }
   std::set<int> sh; for (int f : fs) sh.insert(c->S.of[size_t(f)]);
   std::vector<int> all; for (int f = 0; f < T.nf; f++) if (sh.count(c->S.of[size_t(f)])) all.push_back(f);
-  const bool wasP = uvPicking_; uvPicking_ = true; int n = tSelectFaces(am, all); uvPicking_ = wasP; ui::toast(tr("%1 shell%2 selected (%3)").arg(sh.size()).arg(sh.size() == 1 ? "" : "s").arg(n));
+  const bool wasP = uvPicking_; uvPicking_ = true; int n = tSelectFaces(am, all); uvPicking_ = wasP; ui::toast(tr("%1 shell%2 selected (%3)").arg(sh.size()).arg(sh.size() == 1 ? "" : hm::pl("s")).arg(n));
   return {};
 }
 
@@ -1602,7 +1603,7 @@ QString Viewport::uvStraightenStrands(bool all) {
     for (auto& [sh, fl] : shFaces) { if (badOf(fl) <= bad0[sh]) continue; size_t i = 0; for (int f : fl) for (int c = T.fo[size_t(f)]; c < T.fo[size_t(f) + 1]; c++) m.cornerUV[size_t(c)] = saved[sh][i++]; skipped++; }
     if (skipped >= int(shFaces.size())) return tr("!Straighten would fold this strand over itself — not applied (a seam across its bend, then again)");
     if (spread) uv::pack(m, T, fs, pad, false);              // (laid apart in the tile, as they stand: none over another. Off by default: a shell is not moved)
-    return tr("%1 strand%2 straightened by %3%").arg(n).arg(n == 1 ? "" : "s").arg(int(std::lround(amt * 100)));
+    return tr("%1 strand%2 straightened by %3%").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(int(std::lround(amt * 100)));
   });
 }
 
@@ -1619,7 +1620,7 @@ QString Viewport::uvRectangleStrands(bool all) {
     ui::BusyScope bz(tr("Laying out strips"));
     const int n = uv::rectangle(m, T, fs, rmode); if (!n) return tr("!Nothing laid out — a shell with no UV yet (or one squeezed to a point): Unfold it first");
     if (spread) uv::pack(m, T, fs, pad, false);
-    return (rmode == uv::RectGrid ? tr("%1 strand%2 laid out as even grids") : tr("%1 strand%2 laid out as strips — the inside relaxed")).arg(n).arg(n == 1 ? "" : "s");
+    return (rmode == uv::RectGrid ? tr("%1 strand%2 laid out as even grids") : tr("%1 strand%2 laid out as strips — the inside relaxed")).arg(n).arg(n == 1 ? "" : hm::pl("s"));
   });
 }
 

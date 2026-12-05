@@ -36,7 +36,11 @@ MeshDraw buildMeshDraw(const PolyMesh& m, bool withWire, bool flat = false, cons
 std::vector<Vec3> hardCornerNormals(const PolyMesh& m);
 // an imported mesh's textured copy: a vertex per polygon corner (its UV — in the image's orientation: the file's flipY
 // applied), the triangles by texture set (sets: texSets — a polygon of another material goes to the first)
-struct TexVertex { float p[3]; float n[3]; float uv[2]; };
+// (t: the UV's U direction on the surface, smoothed over the polygons round a vertex as the normal is, and in w the side V lies on —
+//  ±1; 0 — none: the shader takes it from the derivatives, a polygon at a time. 30.11: the toon hair highlight came out in triangles)
+// o: the outline's normal (02.12) — the normals of every polygon at this spot summed, by area, across hard edges and split vertices
+// alike: the inverted hull pushed along it stays whole where the shading normals part (the moon's rim tore the line apart)
+struct TexVertex { float p[3]; float n[3]; float uv[2]; float t[4] = {0, 0, 0, 0}; float o[3] = {0, 0, 0}; };
 struct TexDraw { std::vector<TexVertex> verts; std::vector<std::vector<uint32_t>> bySet; };
 TexDraw buildTexDraw(const PolyMesh& m, const std::vector<TexSet>& sets, bool flat);
 LineBatch buildFloor(double scale, const Vec3& center, double floorY, double opacity = 1);

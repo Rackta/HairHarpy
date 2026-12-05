@@ -1,4 +1,5 @@
 #include "scene/WallTools.h"
+#include "core/Plural.h"
 #include "scene/Edit.h"
 #include <QJsonObject>
 #include <QObject>
@@ -17,17 +18,19 @@ template <class T> bool has(const std::vector<T>& v, const T& x) { return std::f
 // ✂ Width segments → curves: column ends meeting a driver curve's end (a pointed tip, a shared root) are welded to that
 // anchor; a second surface becomes a wall of its own
 QString segmentsToCurves(Scene& sc, const CurveCache& cc, const std::map<int, WallMesh>& walls, Selection& sel, const std::vector<int>& list0) {
-  std::vector<int> list; for (int w : list0) if (const Item* s = sc.item(w); s && s->type == ItemType::Surface && s->raw.value("p").toObject().value("segs").toInt(1) >= 2) list.push_back(w);
+  // (the segments as the wall is built — on a braid connector (◌) the connector sets them, not p.segs: the session of 28.11)
+  auto builtSegs = [&](int w) { auto f = walls.find(w); return f == walls.end() || f->second.grids.empty() ? 1 : f->second.grids[0].M - 1; };
+  std::vector<int> list; for (int w : list0) if (const Item* s = sc.item(w); s && s->type == ItemType::Surface && builtSegs(w) >= 2) list.push_back(w);
   if (list.empty()) return QObject::tr("!Select a NURBS surface with width segments (Width segments ≥ 1)");
   double scale = 0; { Box3 b = sc.bounds(); Vec3 s = b.size(); scale = std::max({s.x, s.y, s.z}); }
   std::vector<int> madeC, madeS; Selection del;
   for (int wid : list) {
     auto wm = walls.find(wid); if (wm == walls.end() || wm->second.grids.empty()) continue;
     const Item w = *sc.item(wid); const Item *A = sc.item(w.a), *B = sc.item(w.b); if (!A || !B) continue;
-    QJsonObject p = w.raw.value("p").toObject(); const int segs = p.value("segs").toInt(1), M = segs + 1;
-    const auto& G = wm->second.grids[0]; if (G.M != M) continue;
+    QJsonObject p = w.raw.value("p").toObject(); const auto& G = wm->second.grids[0]; const int M = G.M, segs = M - 1; const bool broot = p.value("broot").toBool();
     const int R = G.R, K = std::max({int(A->anchors.size()), int(B->anchors.size()), 3});
-    const std::vector<int> ends{A->anchors.front(), B->anchors.front(), A->anchors.back(), B->anchors.back()}; const double tol = 1e-4 * scale;
+    std::vector<int> ends{A->anchors.front(), B->anchors.front(), A->anchors.back(), B->anchors.back()}; const double tol = 1e-4 * scale;
+    if (broot) for (auto& [kid, k] : sc.items) if (k.type == ItemType::Curve && k.conn == "braid") ends.insert(ends.end(), k.anchors.begin(), k.anchors.end());   // (the new curves end on the connector's points themselves)
     std::vector<int> chain{A->id};
     for (int j = 1; j < segs; j++) {
       std::vector<Vec3> col; for (int k = 0; k < R; k++) col.push_back(wm->second.pos[size_t(G.start + k * M + j)]);
@@ -49,12 +52,14 @@ QString segmentsToCurves(Scene& sc, const CurveCache& cc, const std::map<int, Wa
       Item& s = sc.addItem(ItemType::Surface, w.parent, QString("Surface %1").arg(n)); s.a = a; s.b = b; s.raw.insert("p", pp); madeS.push_back(s.id);
     };
     for (size_t i = 0; i + 1 < chain.size(); i++) {
-      QJsonObject pp{{"segs", 1}, {"bulge", 0}, {"flip", p.value("flip").toBool()}}; if (p.contains("bfade") && !p.value("bfade").isNull()) pp.insert("bfade", p.value("bfade"));
+      QJsonObject pp{{"segs", 1}, {"bulge", 0}, {"flip", broot ? false : p.value("flip").toBool()}}; if (p.contains("bfade") && !p.value("bfade").isNull()) pp.insert("bfade", p.value("bfade"));
+      if (broot) { pp.insert("broot", true); pp.insert("brule", 2); }   // (between two neighbouring points of the connector: stuck to it, one segment)
       addWall(chain[i], chain[i + 1], pp);
     }
     if (p.value("b2on").toBool() && p.value("bulge").toDouble() != 0) {         // (the twin: a wall of its own)
       QJsonObject tp{{"segs", std::max(1, p.value("b2segs").toInt(1))}, {"bulge", p.value("b2bulge").isDouble() ? p.value("b2bulge") : p.value("bulge")},
                      {"flip", p.value("b2flip").isBool() ? p.value("b2flip").toBool() : !p.value("flip").toBool()}, {"bfade", p.value("bfade")}};
+      if (broot) { tp.insert("broot", true); tp.insert("brule", p.value("brule")); tp.insert("flip", !p.value("flip").toBool()); }   // (on the connector: the other way round it than the wall took)
       addWall(w.b, w.a, tp);
     }
     del.items.push_back(wid);
@@ -62,7 +67,7 @@ QString segmentsToCurves(Scene& sc, const CurveCache& cc, const std::map<int, Wa
   sc.reindex();
   if (!del.items.empty()) edit::deleteItems(sc, cc, del);
   sel.anchors.clear(); sel.items = madeC; sc.reindex();
-  return QObject::tr("%1 curve%2 and %3 wall%4 made from the segments").arg(madeC.size()).arg(madeC.size() == 1 ? "" : "s").arg(madeS.size()).arg(madeS.size() == 1 ? "" : "s");
+  return QObject::tr("%1 curve%2 and %3 wall%4 made from the segments").arg(madeC.size()).arg(madeC.size() == 1 ? "" : hm::pl("s")).arg(madeS.size()).arg(madeS.size() == 1 ? "" : hm::pl("s"));
 }
 
 namespace {

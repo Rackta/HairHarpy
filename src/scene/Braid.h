@@ -9,11 +9,13 @@
 // it a mesh of its own (welded to nothing); Convert to locks — each strand a curve with a Tube modifier (the usual
 // pipeline).
 #pragma once
+#include "scene/ParamGraph.h"
 #include "scene/Scene.h"
 #include "scene/Tubes.h"
 #include "scene/Walls.h"
 #include <array>
 #include <optional>
+#include <QHash>
 #include <vector>
 
 namespace hm::braid {
@@ -32,15 +34,20 @@ struct Params {
   int prev = 10;                                         // rings per crossing
   bool caps = false, shared = true;                      // tubes' cut ends closed; one profile for every strand
   int lockAnchors = 3; bool lockTip = true; double lockR = 1;   // Convert to locks: anchors per crossing, the point ends collapsed, radius ×
+  bool loop = false;                                     // its curve closed into a ring: no ends, no connectors — the end stitched to the start
+  bool mirror = false;                                   // (05.12) mirrored along its curve: the across axis turned over — the weave crosses the other way (a symmetric pair's other braid)
+  pgraph::G gw, gt, gd, gsh;                             // width, thickness, weave density, Sharpen × their graphs along the braid (28.11)
 };
 Params paramsOf(const Item& b);
 std::vector<tube::Profile> profilesOf(const Item& b, int n);   // one per strand (shared — the same one)
 std::vector<int> braids(const Scene& sc);
-int braidOfCurve(const Scene& sc, int curve);              // −1
+int braidOfCurve(const Scene& sc, int curve);
+bool onBraidCurve(const Scene& sc, int anchor);              // an anchor of a braid's own curve: never welded to / attached to other curves (the author, 29.11)              // −1
 int braidOfItem(const Scene& sc, int id);                  // a braid, its folder, its curve or connector → the braid (−1)
 
 struct Built {
   struct Strand { std::vector<std::vector<Vec3>> rings; std::vector<double> r; std::vector<Vec3> mid; };   // rings[i][j]: profile point j, ring i; mid — its centre line
+  bool loop = false; std::vector<int> next;             // (a ring: strand i's last ring is strand next[i]'s first)
   std::vector<Strand> strands;
   struct Level { Vec3 p, N, B, T; double r; };          // (a shared cocoon's level: its plane — centre, depth, across, along — and how far the strands reach)
   std::vector<Level> lv;
@@ -54,38 +61,104 @@ QString makeMesh(Scene& sc, const CurveCache& cc, Selection& sel, int id, const 
 // each strand a curve along its middle with a Tube modifier of its profile and thickness, in a group of its own; the
 // braid hidden
 QString toLocks(Scene& sc, const CurveCache& cc, Selection& sel, int id, const Vec3& center);
-// ---- Segments (p.mode "segments"): a fake braid made of segments in a row along the curve, built as in the
-// "2 types of Fake braid" video — Type 1 "chevron": a segment is a band of each strand round its side, the other its
-// mirror at the same height: on the front each is half a diamond, from the side down to the middle — together a V-shape;
-// the back the same, half a segment lower; laid as roof tiles (the steps between the V-shapes); Type 2 "twist": a segment is a lemon —
-// two cylinders joined into a figure eight across, closed to a point at both ends — stacked point to point, each
-// twisted along itself. At a connector end the pieces shrink into a short core collar that opens onto the connector's
-// ring — a lock attached there is stitched to that ring on Convert (its end loop becomes the braid's last ring: one
-// mesh, all quads). The topology is procedural: rings along × points round each piece. The extra modifiers of the
-// Modifier tool (Mask, Thickness, Twist, Noise — item 'xmod' with `tube` = the braid) work along it.
+// ---- Segments (p.mode "segments"): a fake braid made of segments — each a surface of its own (the approved exemplar,
+// BraidSegTemplate.inc: 42 quads), the two strands mirrors of each other, joined in a herringbone: a strand's next
+// segment one module up, the other strand's segment half a module up (BraidSeg.cpp). The segments are welded where they
+// meet, so a segment brushed (its own offsets) never comes off its neighbours; they share the mesh density (subdivided
+// together, Edge Flow — the seams between the lobes stay straight). Both ends are open rings — the connectors; a lock's
+// curve attaches only at their points (the braid's future vertices) and is stitched there on Convert.
 struct SegParams {
-  QString type = "chevron";                              // chevron (Type 1) / twist (Type 2)
-  int segs = 0, lobes = 2, around = 8, along = 8;        // segments (0 — by the length: a segment as long as the braid is wide); cylinders per segment (twist); points round; rings along
-  double depth = 0.75, span = 1.4, bulge = 0.5, sharp = 0.3, flat = 0.3, crease = 0.8;   // depth ×width; a piece's length (in segments); fatness; pointed ends; flattened (chevron); the dent of the figure eight (twist)
-  double wrap = 95, stagger = 0.5, tw = 0, spin = 0, core = 0.5, tie = 0.55, lean = 0;   // chevron: how far round a leaf goes (°), the right side's offset; turn per segment (°); a lobe's own spiral (°); core ×; a connector end's ring ×; lobes standing out
-  double shingle = 0.8;                                  // chevron: the bands laid as roof tiles — each one's lower side out, its upper side under the one above
-  bool flip = false, coreOn = false, back = true;        // chevron: the V's point up; a core the whole length (off — only a collar at a connector end); leaves on the back too
+  QString preset = "herring";                            // herring — the herringbone exemplar; stylized — the video "How to Model a Stylize Braid"; drops — a segment of two drops (BraidSegDrops.inc); lobes — one lobe of braid 2 (BraidSegLobes.inc)
+  int pairs = 6, density = 0;                            // pairs of segments along it; subdivisions (0 — the exemplar's own)
+  int sna = 4, snl = 10;                                 // stylized: quads across × along a part (4 × 10 — the master itself; rebuilt, not subdivided)
+  int ddens = 0;                                         // drops, lobes: the density 0, 1, 2 — the author's retopologies low / medium / high
+  int cset = -1;                                         // custom (an own type, p.cseg): its baked set's number (≥ 2), registered when read
+  double radius = 0.1;                                  // the braid's half-width
+  pgraph::G graph{pgraph::Pts{{0, 1}, {1, 1}}};           // the radius × along it (t 0…1, ×; its smoothing and mode — "graphSm", "graphMode")
+  double slen = 1;                                       // a segment's length × (the author, 28.11: "fewer and longer, or more and flatter") — with Fit, the pairs the radius wants ÷ it
+  double fit = 0;                                         // the weave fitted to the radius 0…1: a segment's length follows the radius there (none stretched)
+  int cring = 1;                                         // the connectors' points: 1 — all, 2 — every second (evened), 3 — every third (the corners kept), 4 — gathered into a point (no connector)
+  int cring0 = 1, cring1 = 1;                            // the same for the start's / the end's connector apart ("cring0" / "cring1"; an old braid's "cring" for both); 5 — Straight
+  int cut0 = 1, cut1 = 1;                                // Straight: cut along the n-th transverse loop from that end
+  double flat = 0, inflate = 0, sharp = 0, rot = 0;       // front–back flattened 0…0.9; the segments puffed up (−0.5…1.5); their bulge pointed 0…1; turn round the curve (°)
+  bool loop = false;                                     // a ring: the last pair stitched to the first
+  bool mirror = false;                                   // (05.12) mirrored along its curve, as the woven braid's
+  // graphs along the braid (the author, 28.11): the radius graph's smoothing (0 — straight lines between its points, 1 — a
+  // smooth curve), and the shape's own graphs — Flatten, Inflate, Pointed, Rotation × the graph at that place (empty — ×1)
+  pgraph::G gflat, ginfl, gsharp, grot;                  // (empty — ×1)
 };
 bool segMode(const Item& b);
 SegParams segParamsOf(const Item& b);
-QString endKindOf(const Item& b, int e);                 // the end's kind as the mode takes it: segments — shared (a connector) / point
+// ---- own braid types (the author, 29.11): a short braid modelled by the user — a polygroup per segment, 6 single
+// segments (each next one the previous mirrored) or 3 paired ones (repeated by a move) — baked into a segment template
+// the braid of segments then builds as it builds Bubble / Rope. Kept in a library for every project
+// (Documents/HairHarpy Presets/braid_types.json) and copied into each braid that uses it (p.cseg) — the project opens
+// anywhere. No connector density, no mesh density: the user's own mesh as it is
+struct CustomBake { QJsonObject type; QString error, report; };
+CustomBake bakeCustomType(const Scene& sc, int meshId, const QString& name);
+CustomBake bakeCustomFromArray(const Scene& sc, int groupId, const QString& name);   // (from an Array group: its step, mirror / turn as set)
+QJsonArray builtinCustomTypes();                     // the presets shipped as own types (Leaf, Beads — resources/braids): never renamed or deleted
+QString customTypesFile();
+QJsonArray loadCustomTypes();
+bool saveCustomTypes(const QJsonArray& a);
+QString customTypeName(const Item& b);                   // the braid's own type's name (empty — a built-in preset)
+bool writeCustomTestObj(int set, int segs, const QString& path, bool plain = false);   // (checks; segs < 0 — that many pairs, a polygroup per pair) a built-in baked set (0 drops, 1 lobes) as a short braid, a polygroup per segment, turned in the world
+QJsonObject segDefaults(double len, double radius);       // a new braid of segments' settings: pairs so a segment is about as long as the braid is wide
+QString endKindOf(const Item& b, int e);                 // the end's kind: segments — always "shared" (a connector)
+double graphAt(const std::vector<std::array<double, 2>>& g, double t, double smooth = 1);   // (smooth: 0 — straight lines between the points, 1 — the monotone cubic; an empty graph — 1)   // the radius graph at t (monotone cubic through its points)
+struct GraphPreset { QString name; std::vector<std::array<double, 2>> pts; };
+const std::vector<GraphPreset>& graphPresets();
 struct SegBuilt {
-  PolyMesh mesh;                                         // (polygroups: Core, Strand 1…)
-  std::vector<float> t;                                  // each vertex's place along the braid 0…1 (the painted weights)
-  std::vector<int> endRing[2];                           // a connector end's last ring (open — what a lock is stitched to), its vertices in order
-  int segs = 0, lobes = 0; double width = 0, len = 0;
+  int autoPairs = 0;                                    // the pairs the radius wants along the whole length (a segment in its own proportion)
+  PolyMesh mesh;                                         // (polygroups: Strand 1, Strand 2)
+  std::vector<int> faceSeg;                              // each polygon's segment: pair × 2 + strand
+  std::vector<float> t;                                  // each vertex's place along the braid 0…1
+  std::vector<int> endRing[2];                           // the open rings at the start / end (the connectors' points), in order
+  std::vector<std::vector<std::pair<int, int>>> keys;    // each vertex: (segment, its own point number in that segment) — shared ones several
+  std::vector<Vec3> tpos, toff;                          // each vertex in the exemplar's space before its offset; the offset (brushed)
+  std::vector<std::array<Vec3, 3>> inv;                  // a move in the world → in the exemplar's space: (d·inv[0], d·inv[1], d·inv[2])
+  std::vector<Vec3> nrm;                                 // the normals in the exemplar's space (for inflate strokes)
+  std::vector<float> rim;                                // each vertex: 0 on a segment's rim (shared with a neighbour) up to 1 in its middle — the brush on a selected segment fades to its rim
+  int straightLines = 0;                                 // transverse loops the braid has (Straight ends cut along them; 0 — no Straight for this preset)
+  int pairs = 0, level = 0; double radius = 0, len = 0;
+  int segs = 0;                                          // segments in all (pairs × 2; an own type repeated by a move: one a pair)
 };
-// endLoop[e]: a lock's end loop to end the core on (its points, in order round it — the ring is made of them, in that
-// order); null — the connector's own outline
-std::optional<SegBuilt> buildSegments(const Scene& sc, const CurveCache& cc, const Item& b, const Vec3& center, const std::vector<Vec3>* endLoop0 = nullptr, const std::vector<Vec3>* endLoop1 = nullptr);
-// a connector end's frame (its centre, along, across, in depth), as the end ring is made in
+std::optional<SegBuilt> buildSegments(const Scene& sc, const CurveCache& cc, const Item& b, const Vec3& center);
+const QString& segProf();   // (checks: the last build's stages, timed)
+// the segments' offsets (raw "soff": {lvl, v: {"seg:point": [x, y, z]}}): read as a map at a density level; written
+QHash<QString, Vec3> segOffsets(const Item& b, int level);
+void setSegOffsets(Item& b, int level, const QHash<QString, Vec3>& m);
+QString resetSegment(Scene& sc, const CurveCache& cc, int braid, int seg, const Vec3& center);   // seg < 0 — every segment
+QString resetSegments(Scene& sc, const CurveCache& cc, int braid, const std::vector<int>& segs, const Vec3& center);   // their offsets and their own meshes
+QString segCopyShape(Scene& sc, const CurveCache& cc, int braid, int from, const std::vector<int>& to, const Vec3& center);
+// a segment's shape as a preset (the author, 28.11: cards of shapes, kept by the program for any project): {"L" — the
+// template level it was made at, "kind" — the braid's preset, "off" — its inner points' offsets in the template's own
+// space, "mesh" — its own mesh (edited in the Topology room), or none}. Put on segments as Copy shape does (a mirrored
+// strand — mirrored); another density of the same kind — the offsets carried over as the density slider does (an own mesh
+// only at its own density); {} — the standard shape (the segments reset)
+QJsonObject segShape(const Scene& sc, const CurveCache& cc, const Item& b, int seg, const Vec3& center);
+QString segApplyShape(Scene& sc, const CurveCache& cc, int braid, const QJsonObject& shape, const std::vector<int>& to, const Vec3& center);
+bool segShapeFits(const QJsonObject& shape, int level);   // (the same kind of template: the shape can go on it)
+PolyMesh segShapeMesh(const QJsonObject& shape, int level);   // the template's segment with the shape on it, in its own space (previews; {} — the standard at level)
+// a segment as a mesh in the world (to edit it in the Topology room): per point — the braid's vertex, its number in the
+// segment's template (−1 none), its place in the template's space and its offset, the move world → template there, on the rim
+struct SegPiece { PolyMesh mesh; std::vector<int> src, local; std::vector<Vec3> q0, toff0; std::vector<std::array<Vec3, 3>> inv; std::vector<char> rim; };
+std::optional<SegPiece> segExtract(const SegBuilt& B, int seg);
+// the piece edited, back: E — what segExtract gave, kept on the edited mesh (raw "segEdit"); M — the mesh now (world)
+QString segApplyEdit(Scene& sc, const CurveCache& cc, int braid, const QJsonObject& E, const PolyMesh& M, const Vec3& center);
+int pickSegment(const SegBuilt& B, const Vec3& from, const Vec3& dir, double* tHit = nullptr);   // the segment the ray hits first (−1)
+// a connector end's frame (as before: its centre, along, across, in depth)
 struct EndFrame { bool on = false; Vec3 p, T, N, B; double width = 0; int conn = -1; };
 std::array<EndFrame, 2> segEnds(const Scene& sc, const CurveCache& cc, const Item& b, const Vec3& center);
+QString segUpdateConnectors(Scene& sc, const CurveCache& cc, int id, const Vec3& center);
+std::vector<int> segSyncConnectors(Scene& sc, const CurveCache& cc, int id, const Vec3& center);
+bool slotConnector(const Item& k);                       // a connector whose points are a braid's future vertices: attach only at them
+// frames along a curve as the Tube modifier makes them (p, T, N, B), `samples` evenly by length
+struct CFrame { Vec3 p, T, N, B; };
+std::vector<CFrame> framesOnCurve(const std::vector<Vec3>& pts, int samples, const Vec3& center, double rot, bool loop = false, bool mirror = false);   // (loop: the frames' twist spread so the end's is the start's)
+bool loopOf(const Item& b);                              // the braid closed into a ring
+// a braid closed into a ring / opened: its curve closed / opened with it; its connectors gone / made again
+QString setLoop(Scene& sc, const CurveCache& cc, int id, bool on, const Vec3& center);
 
 // every frame: the end connectors carried along with the braid's ends → the anchors moved
 std::vector<int> syncConnectors(Scene& sc, const CurveCache& cc, const Vec3& center);

@@ -1,7 +1,13 @@
 #include "ui/Theme.h"
 #include <QApplication>
 #include <QFile>
+#include "ui/LineIcons.h"
 #include <QFont>
+#include <cmath>
+#include <algorithm>
+#include <QWidget>
+#include <QEvent>
+#include <QRegularExpression>
 #include <QHash>
 #include <QPainter>
 #include <QPainterPath>
@@ -24,10 +30,10 @@ QDockWidget { color: #d8d8dc; titlebar-close-icon: none; }
 QDockWidget::title { background: #2b2b2e; padding: 3px 6px; border-bottom: 1px solid #3a3a3a; text-align: left; }
 QDockWidget > QWidget { background: #262626; }
 QMainWindow::separator { background: #333336; width: 4px; height: 4px; }
-QMainWindow::separator:hover { background: #9466be; }
+QMainWindow::separator:hover { background: #4f7fd0; }
 QToolBar#barTop, QToolBar#bar2Tb { border: none; padding: 0; spacing: 0; background: #262626; }
 QTabBar::tab { background: #2b2b2e; color: #b8b8be; padding: 3px 10px; border: 1px solid #3a3a3a; }
-QTabBar::tab:selected { background: #3d2f52; color: #fff; border-color: #9466be; }
+QTabBar::tab:selected { background: #2c3a55; color: #fff; border-color: #4f7fd0; }
 
 QPushButton, QToolButton {
   background: #2e2e2e; color: #cfcfcf; border: 1px solid #444; border-radius: 4px; padding: 3px 8px;
@@ -84,12 +90,51 @@ QProgressBar::chunk { background: #3ec6f2; border-radius: 2px; }
 
 QFrame[sep="true"] { background: #3a3a3a; }
 QLabel[mut="true"] { color: #8a8a8a; }
-QLabel[h4="true"] { color: #fff; font-weight: 600; }
+QLabel[h4="true"] { color: #e2e2e2; font-weight: 600; }
+QPushButton[hhSection="true"], QToolButton[hhSection="true"] { text-align: left; font-weight: 600; color: #dcdcdc; background: #2a2a2a; border: none; border-bottom: 1px solid #383838; border-radius: 3px; padding: 4px 6px; margin-top: 4px; }
+QPushButton[hhSection="true"]:hover, QToolButton[hhSection="true"]:hover { background: #323232; color: #fff; }
+QToolButton[hhSection="true"]:checked { background: #2a2a2a; }
+QWidget#hhSectionBar { background: #2a2a2a; border-bottom: 1px solid #383838; border-radius: 3px; }
 QSplitter::handle { background: #3a3a3a; }
 QSplitter::handle:hover { background: #6f9fe8; }
 )QSS";
 }  // namespace
 
+// ---- the palette's ramp and accents; a sheet's colours taken to them
+namespace {
+QColor snapColour(const QColor& c) {
+  static const int ramp[] = {0x11, 0x16, 0x1b, 0x1e, 0x23, 0x26, 0x2a, 0x2e, 0x33, 0x3a, 0x44, 0x55, 0x66, 0x77, 0x8a, 0x9a, 0xaa, 0xbb, 0xcf, 0xdd, 0xee, 0xff};
+  const int r = c.red(), g = c.green(), b = c.blue(), mx = std::max({r, g, b}), mn = std::min({r, g, b});
+  if (mx - mn <= 14) {                                         // (a grey — slightly tinted ones too: the nearest step of the ramp)
+    const int l = (r * 299 + g * 587 + b * 114) / 1000; int best = ramp[0]; for (int v : ramp) if (std::abs(v - l) < std::abs(best - l)) best = v; return QColor(best, best, best); }
+  static const QColor fam[] = {pal::accent, pal::accentHi, pal::accentBg, pal::accentDeep, pal::accentText, QColor(0x94, 0x66, 0xbe), QColor(0x3d, 0x2f, 0x52)};
+  static const QColor to[] = {pal::accent, pal::accentHi, pal::accentBg, pal::accentDeep, pal::accentText, pal::accent, pal::accentDeep};   // (the old lilac accent — the blue's)
+  int bi = -1; double bd = 46; for (int i = 0; i < 7; i++) { const double d = std::sqrt(double((r - fam[i].red()) * (r - fam[i].red()) + (g - fam[i].green()) * (g - fam[i].green()) + (b - fam[i].blue()) * (b - fam[i].blue()))); if (d < bd) { bd = d; bi = i; } }
+  return bi >= 0 ? to[bi] : c;
+}
+// (a panel's own sheet set: taken to the palette once — the result remembered, so setting it again ends the loop)
+class StyleSnap : public QObject {
+public:
+  using QObject::QObject;
+  bool eventFilter(QObject* o, QEvent* e) override {
+    if (e->type() != QEvent::Polish && e->type() != QEvent::StyleChange) return false;
+    auto* w = qobject_cast<QWidget*>(o); if (!w) return false;
+    const QString s = w->styleSheet(); if (s.isEmpty() || w->property("hhCss").toString() == s) return false;
+    const QString n = css(s); w->setProperty("hhCss", n); if (n != s) w->setStyleSheet(n);
+    return false;
+  }
+};
+}  // namespace
+
+QString css(const QString& sheet) {
+  // (#rgb / #rrggbb — not an object's name in a selector: "#dhead {", "#blk[float]")
+  static const QRegularExpression re("#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})(?![0-9a-zA-Z_-])(?!\\s*[\\{\\[:,])");
+  QString out; out.reserve(sheet.size()); int last = 0;
+  for (auto it = re.globalMatch(sheet); it.hasNext();) { const auto m = it.next(); out += sheet.mid(last, m.capturedStart() - last);
+    QString h = m.captured(1); if (h.size() == 3) h = QString("%1%1%2%2%3%3").arg(h[0]).arg(h[1]).arg(h[2]);
+    out += snapColour(QColor("#" + h)).name(); last = int(m.capturedEnd()); }
+  out += sheet.mid(last); return out;
+}
 void applyTheme(QApplication& app) {
   app.setStyle(QStyleFactory::create("Fusion"));
   QPalette p;
@@ -101,8 +146,12 @@ void applyTheme(QApplication& app) {
   p.setColor(QPalette::PlaceholderText, col::mut);
   p.setColor(QPalette::Disabled, QPalette::Text, QColor(0x66, 0x66, 0x66)); p.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x66, 0x66, 0x66));
   app.setPalette(p);
-  QFont f("Segoe UI"); f.setPixelSize(12); app.setFont(f);
-  app.setStyleSheet(QString::fromUtf8(QSS));
+  // (the interface is scaled by QT_SCALE_FACTOR — 0.9 by default: hinted to whole pixels at 12 px and then scaled, the letters' widths came out
+  //  uneven — "Cam era", "geom etry". Hinted only vertically, their advances keep the font's own proportions at any scale)
+  QFont f("Segoe UI"); f.setPixelSize(12); f.setHintingPreference(QFont::PreferVerticalHinting); f.setStyleStrategy(QFont::PreferAntialias); app.setFont(f);
+  app.setStyleSheet(css(QString::fromUtf8(QSS)));
+  app.installEventFilter(new StyleSnap(&app));                  // (the panels' own sheets: their colours to the palette)
+  installGlyphIcons(app);                                       // (the buttons' typed signs — ＋ ✕ ⧉ ▾ 📁 … — drawn as one set of line icons)
 }
 
 QPixmap image(const QString& name) {

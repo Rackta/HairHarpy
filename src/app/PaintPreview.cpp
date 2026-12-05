@@ -1,4 +1,6 @@
 #include "app/PaintPreview.h"
+#include "ui/Keymap.h"
+#include <QGuiApplication>
 #include "scene/Scene.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
@@ -195,7 +197,7 @@ void PaintPreview::raster() {
 
 void PaintPreview::compose() {
   const int W = W_, H = H_; if (img_.size() != QSize(W, H)) img_ = QImage(W, H, QImage::Format_RGB32);
-  const QColor hc = kind == "fill" ? kHoverFill : kHoverPart;
+  const QColor hc = kind == "fill" ? kHoverFill : kind == "shell" ? QColor(0x5a, 0x9c, 0xff) : kHoverPart;   // (the shell fill: blue, as its button)
   for (int y = 0; y < H; y++) { QRgb* o = reinterpret_cast<QRgb*>(img_.scanLine(y));
     for (int x = 0; x < W; x++) { const size_t i = size_t(y) * W + x; QRgb c = kBg.rgb(); const int id = iv_[i];
       if (id >= 0) { const QRgb base = col_.size() > size_t(id) && col_[size_t(id)] ? col_[size_t(id)] : qRgb(0x9c, 0x9c, 0xa2); const float s = shade_[size_t(id)];
@@ -225,7 +227,7 @@ void PaintPreview::paintEvent(QPaintEvent*) {
   int nh = 0, ns = 0; for (char c : hid_) nh += c; for (char c : sel_) ns += c;
   QString t = nh ? QObject::tr("%1 of %2 hidden").arg(nh).arg(hid_.size()) : QObject::tr("%1 polygons, none hidden").arg(hid_.size());
   if (ns) t += QObject::tr(" · %1 selected").arg(ns);
-  QFont f = font(); f.setPointSizeF(f.pointSizeF() * 0.85); p.setFont(f); p.setPen(QColor(0x9a, 0xa0, 0xa8)); p.drawText(rect().adjusted(6, 0, -6, -4), Qt::AlignLeft | Qt::AlignBottom, t);
+  QFont f = font(); if (f.pointSizeF() > 0) f.setPointSizeF(f.pointSizeF() * 0.85); else f.setPixelSize(std::max(1, int(std::lround(f.pixelSize() * 0.85)))); p.setFont(f); p.setPen(QColor(0x9a, 0xa0, 0xa8)); p.drawText(rect().adjusted(6, 0, -6, -4), Qt::AlignLeft | Qt::AlignBottom, t);
   if (follow) { p.setPen(QColor(0x7f, 0xb0, 0xff)); p.drawText(rect().adjusted(6, 4, -6, 0), Qt::AlignRight | Qt::AlignTop, QObject::tr("follows the view")); }
 }
 void PaintPreview::resizeEvent(QResizeEvent*) {
@@ -263,11 +265,9 @@ std::vector<int> PaintPreview::walkAt(const QPointF& w, int g, const QString& kd
   if (kd == "loop" || kd == "ring") {                            // (across the side of the polygon nearest the pointer — this view's camera)
     const int s = fStart_[size_t(g)], e = fStart_[size_t(g) + 1], n = e - s; const double k = double(W_) / std::max(1, width()); const QPointF p = w * k;
     std::vector<double> d(static_cast<size_t>(n)); for (int c = 0; c < n; c++) { const auto& a = scr_[size_t(fVerts_[size_t(s + c)])]; const auto& b = scr_[size_t(fVerts_[size_t(s + (c + 1) % n)])]; d[size_t(c)] = segDist2(p, QPointF(a[0], a[1]), QPointF(b[0], b[1])); }
-    int best = 0; for (int c = 1; c < n; c++) if (d[size_t(c)] < d[size_t(best)]) best = c;
-    if (n == 4) { for (double& x : d) x = std::sqrt(x); const double wa = d[0] + d[2], wb = d[1] + d[3], ra = std::min(d[0], d[2]) / std::max(1e-9, wa), rb = std::min(d[1], d[3]) / std::max(1e-9, wb);
-      const bool pairA = std::abs(ra - rb) < 0.12 ? wa > wb : ra < rb; best = pairA ? (d[0] <= d[2] ? 0 : 2) : (d[1] <= d[3] ? 1 : 3); }
-    local = vp_->pvLoopAt(m.id, bf, best, kd == "ring"); }
-  else if (kd == "fill" || kd == "part" || kd == "group") local = vp_->pvWalkAt(QPointF(), m.id, bf, kd);
+    int best = 0; for (int c = 1; c < n; c++) if (d[size_t(c)] < d[size_t(best)]) best = c;   // (01.12: across the side nearest the pointer, as the 3D Coat plugin's Loop — round the lock, not along it)
+    local = vp_->pvSameSide(m.id, bf, vp_->pvLoopAt(m.id, bf, best, kd == "ring"), true); }   // (01.12: it stops where the hidden begin)
+  else if (kd == "fill" || kd == "shell" || kd == "lock" || kd == "part" || kd == "group") local = vp_->pvWalkAt(QPointF(), m.id, bf, kd);
   else local = {bf};
   std::vector<int> out; out.reserve(local.size()); for (int f : local) if (f >= 0 && f < m.nf) out.push_back(m.faceOff + f); return out;
 }
@@ -288,6 +288,13 @@ void PaintPreview::press(const QPointF& w, Qt::MouseButton b, Qt::KeyboardModifi
   ensureGeometry(); ensureFlags(); if (rasterDirty_) raster();
   press_ = last_ = w; pressMods_ = mods; moved_ = false; lastPick_ = -1;
   if (const auto p = pointAt(w)) cam_.pivot = *p;               // (the view turns round the point under the pointer — as the main view, any press)
+  // (01.12 rec, the author's note at the preview: "the controls did not change" — the main view went by the ZBrush-like scheme, Alt + the
+  //  pen moved it, and here Alt + the pen still turned. The camera's buttons as the scheme says — Space + drag moves, Ctrl + Space zooms,
+  //  the ZBrush-like Alt let go while dragging zooms; where the scheme says nothing, as before)
+  const auto& nav = ui::Keymap::get().nav(); cam_.trackball = nav.freeTurn(true); zbAlt_ = false;
+  if (vp_->keySpace && b == Qt::LeftButton) { drag_ = (mods & Qt::ControlModifier) ? 5 : 2; return; }
+  if (const int nk = ui::Keymap::get().navFor(ui::Keymap::buttonOf(b), ui::Keymap::modsOf(mods))) {
+    drag_ = nk == 1 ? 1 : nk == 2 ? 2 : 5; zbAlt_ = nk == 2 && (mods & Qt::AltModifier) && b == Qt::LeftButton && nav.preset == "zbrush"; return; }
   if (b == Qt::MiddleButton) { drag_ = 2; return; }
   if (b == Qt::RightButton) { drag_ = (mods & Qt::AltModifier) ? 5 : 1; return; }
   if (b != Qt::LeftButton) return;
@@ -295,17 +302,21 @@ void PaintPreview::press(const QPointF& w, Qt::MouseButton b, Qt::KeyboardModifi
   selOp_ = (mods & Qt::ControlModifier) ? 2 : (mods & Qt::ShiftModifier) ? 1 : 0;
   if (kind == "rect" || kind == "lasso") { drag_ = 4; shape_.clear(); shape_ << w; return; }
   bool gh = false; const int g = pickAt(w, &gh);
-  if (g < 0) { drag_ = 1; return; }                              // (the empty ground: the view turned)
+  // (01.12, the author: "the selection tools work on the hidden parts too": a ghost is not selected — the press turns the view as on the
+  //  empty ground; H over a ghost still brings it back)
+  if (g < 0 || gh) { drag_ = 1; return; }                        // (the empty ground: the view turned)
   drag_ = 3; hist_->begin(); lastPick_ = g;
   vp_->pvSelSet(toMeshes(walkAt(w, g, kind)), selOp_);
 }
-void PaintPreview::move(const QPointF& w, Qt::MouseButtons, Qt::KeyboardModifiers) {
-  const QPointF d = w - last_; if (!moved_ && std::hypot(w.x() - press_.x(), w.y() - press_.y()) > 3) moved_ = true;
+void PaintPreview::move(const QPointF& w, Qt::MouseButtons, Qt::KeyboardModifiers mods) {
+  const QPointF d = w - last_;
+  if (zbAlt_ && drag_ == 2 && !(QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier) && !(mods & Qt::AltModifier)) { zbAlt_ = false; drag_ = 6; }   // (Alt let go: it zooms) if (!moved_ && std::hypot(w.x() - press_.x(), w.y() - press_.y()) > 3) moved_ = true;
   const double k = double(W_) / std::max(1, width());
   if (drag_ == 1) { cam_.orbit(d.x() * 1.4, d.y() * 1.4); rasterDirty_ = true; if (follow) { follow = false; if (stateChanged) stateChanged(); } update(); }
   else if (drag_ == 2) { cam_.pan(d.x() * k, d.y() * k); rasterDirty_ = true; update(); }
   else if (drag_ == 5) { cam_.dolly(-d.y() * 2); rasterDirty_ = true; update(); }
-  else if (drag_ == 3) { const int g = pickAt(w); if (g >= 0 && g != lastPick_) { lastPick_ = g; ensureFlags();   // (painted over: each polygon passed takes the tool's walk — not again for one already so)
+  else if (drag_ == 6) { cam_.dolly((d.x() - d.y()) * 2); rasterDirty_ = true; update(); }
+  else if (drag_ == 3) { bool gh = false; const int g = pickAt(w, &gh); if (g >= 0 && !gh && g != lastPick_) { lastPick_ = g; ensureFlags();   // (painted over: each polygon passed takes the tool's walk — not again for one already so)
       const bool isSel = size_t(g) < sel_.size() && sel_[size_t(g)];
       if (selOp_ == 2 ? isSel : !isSel) vp_->pvSelSet(toMeshes(walkAt(w, g, kind)), selOp_ == 2 ? 2 : 1); } }
   else if (drag_ == 4) { if (kind == "lasso") shape_ << w; update(); }
@@ -314,7 +325,7 @@ void PaintPreview::move(const QPointF& w, Qt::MouseButtons, Qt::KeyboardModifier
 void PaintPreview::release(const QPointF& w, Qt::MouseButton) {
   const int was = drag_; drag_ = 0;
   if (was == 3) hist_->end();
-  else if (was == 1 && !moved_ && !(pressMods_ & (Qt::AltModifier | Qt::ShiftModifier | Qt::ControlModifier)) && QApplication::mouseButtons() == Qt::NoButton && pickAt(w) < 0) vp_->pvSelClear();   // (a click on the empty ground: nothing selected)
+  else if (was == 1 && !moved_ && !(pressMods_ & (Qt::AltModifier | Qt::ShiftModifier | Qt::ControlModifier)) && QApplication::mouseButtons() == Qt::NoButton && [&] { bool g2 = false; const int p = pickAt(w, &g2); return p < 0 || g2; }()) vp_->pvSelClear();   // (a ghost too)   // (a click on the empty ground: nothing selected)
   else if (was == 4) {                                           // (what is seen inside the outline)
     QPolygonF poly = kind == "rect" ? QPolygonF(QRectF(press_, w).normalized()) : shape_; const double k = double(W_) / std::max(1, width());
     QTransform T; T.scale(k, k); poly = T.map(poly); const QRect bb = poly.boundingRect().toAlignedRect().intersected(QRect(0, 0, W_, H_));
@@ -349,7 +360,7 @@ bool PaintPreview::keyAt(const QString& op, const QPointF& w) {
   const Mesh& m = meshes_[size_t(fMesh_[size_t(g)])];
   std::vector<int> part; QString o = op;
   if (op == "hideObj" || op == "onlyObj") { for (int f = 0; f < m.nf; f++) part.push_back(m.faceOff + f); o = op == "hideObj" ? "hideObj" : "onlyObj"; }
-  else part = walkAt(w, g, kind == "loop" || kind == "ring" || kind == "fill" ? kind : QString("part"));
+  else part = walkAt(w, g, kind == "loop" || kind == "ring" || kind == "fill" || kind == "lock" ? kind : QString("part"));
   if (gh && op == "hide") o = "show";                            // (a ghost under the pointer: H brings it back)
   hist_->begin(); vp_->pvSelSet(toMeshes(part), 0); vp_->pvKey(o); hist_->end();
   return true;

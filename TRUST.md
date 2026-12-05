@@ -66,11 +66,18 @@ Your build is a program you made yourself from code you can read. You don't have
 - `Uninstall.exe` removes the folder, the shortcuts and the keys above. It warns you first if your projects are inside.
 
 **The program**
-- **Doesn't connect to the internet.** No telemetry, no statistics, no update checks, no accounts.
-- Its only network use is **Bridge → Send**: when you press it, the meshes go over HTTP to `127.0.0.1` — your own
+- **Doesn't connect to the internet by itself.** No telemetry, no statistics, no accounts.
+- **The update check** is the one exception, and it is yours to start: **Check for updates** in the start screen's
+  bottom left corner, or **Check for updates automatically** beside it (off by default; then at most once a day, at the
+  start). It is one HTTPS request to `api.github.com/repos/Rackta/HairHarpy/releases/latest` that reads the number and
+  the notes of the latest release. It sends nothing about you or your work: GitHub sees only what any request carries —
+  your IP address and `HairHarpy/<version>` as the program's name. Nothing is downloaded or installed: a newer version
+  is shown with a link to its page, which opens in your browser only when you click it.
+- Its only other network use is **Bridge → Send**: when you press it, the meshes go over HTTP to `127.0.0.1` — your own
   computer — where the Blender or Maya bridge add-on receives them. Nothing leaves your computer.
-- The links "About the author", "Support the author" and the links in the FAQ open in your browser **only when you
-  click them**.
+- The chimera button in the viewport's corner (the author's site), "Join them" under the list of supporters (the support
+  page), the art in the start screen's corner (its artist's page on X) and the links in the FAQ open in your browser **only when you click them**. The list of
+  supporters is built into the program and updated with each release: nothing is downloaded to show it.
 - It starts other programs only when you ask it to: RizomUV (UV editing, the path you set), itself (Reload) and, in
   the Paint room, the editor you send a layer, the view or a mesh to with the Bridge panel's buttons — Photoshop, Krita,
   PaintTool SAI, 3D-Coat or another program whose path you set. Unless you set the path, it looks for these editors by
@@ -84,6 +91,10 @@ Your build is a program you made yourself from code you can read. You don't have
 - It writes:
   - the files you save or export, where you save them. Two folders can appear next to a saved project file: the Paint
     room's layers in `<project file>.paint`, and meshes kept as files of their own in `<project name>_files`;
+  - **only when you press "Unload to files…" in a group's settings**: that group's meshes as `.pmesh` files in a folder
+    `<group name>_meshes`, made in the place you pick. They are written again only when you answer "Write the files" on
+    saving, or choose "Write the changes into the files" or "Unload the new meshes too". "Load back into the project"
+    doesn't delete them;
   - autosaves, presets and projects into `System\` in the program folder (the portable version:
     `%APPDATA%\Catarackta\HairHarpy`);
   - a copy of unsaved work, so that it can be restored after a crash: `recovery.hairmesh` in
@@ -95,6 +106,8 @@ Your build is a program you made yourself from code you can read. You don't have
     `Documents\HairHarpy Brushes\Alphas` (the program also reads a brush preset pack from `Documents\HairHarpy Brushes`,
     if you put one there, and never changes it);
   - a picture you paste or drop into the Paint room's Reference panel: `Documents\HairHarpy References\pasted_<time>.png`;
+  - the braid presets you make yourself, when you save one: the segments' shapes in
+    `Documents\HairHarpy Presets\braid_segments.json`, your own braid presets in `Documents\HairHarpy Presets\braid_types.json`;
   - exchange files for RizomUV into `%TEMP%\HairHarpy`, when you send a mesh there;
   - exchange files of the Paint room's Bridge into `%TEMP%\HairHarpyBridge`, when you send something to Photoshop,
     Krita, SAI or 3D-Coat: the layer or the view as a PNG or PSD, the UV islands' map, for 3D-Coat the mesh as an OBJ
@@ -105,7 +118,16 @@ Your build is a program you made yourself from code you can read. You don't have
     written at the moment that program asks for them; the program that takes them in deletes the file once it has read it;
   - **only while Bridge → ZBrush → "Receive from ZBrush" is on**: the folder `%LOCALAPPDATA%\HairHarpy\ZBrush` with
     `running_<process id>.pid` (the ZBrush plugin's sign that the program is open; removed when it closes) and `inbox\`,
-    where the plugin puts the SubTools you send from ZBrush — each is loaded into the open scene and its file deleted;
+    where the plugin puts the SubTools you send from ZBrush — each is loaded into the open scene and its file deleted
+    (with GoZ: a copy of GoZ's object list, `goz_list_*.txt`, whose `.GoZ` files are turned into OBJ files there first);
+  - **only when you send to ZBrush by GoZ (ZBrush 2021–2025) or press Bridge → ZBrush → "Register HairHarpy in GoZ"**:
+    GoZ's own files in `C:\Users\Public\Pixologic`, as every GoZ program writes them — `GoZApps\HairHarpy\` with
+    `GoZ_Info.txt`, `GoZ_Config.txt` (the path of `HairHarpy.exe`) and `GoZBrushToHairHarpy.bat`, the command ZBrush
+    runs when its GoZ button sends to HairHarpy (a few lines you can read: it copies GoZ's object list into the `inbox`
+    above and starts HairHarpy if it is not running); on a send, the objects as `.GoZ` files (and empty `.ztn` ones) in
+    GoZ's project folder (`GoZProjects\Default` unless GoZ names another), `GoZBrush\GoZ_ObjectList.txt` and
+    `GoZBrush\GoZ_Application.txt`; then ZBrush is started with GoZ's own script `GoZBrushFromAppScript.zsc` (a ZBrush
+    already running takes it). Remove `GoZApps\HairHarpy` to take HairHarpy out of GoZ;
   - **only when you press Bridge → ZBrush → "Install the plugin in ZBrush"**: the plugin file into
     `%LOCALAPPDATA%\HairHarpy\ZBrush\plugin` and that folder added to the `ZBRUSH_PLUGIN_PATH` variable of your user's
     environment (`HKEY_CURRENT_USER\Environment`), so ZBrush loads the plugin when it starts;
@@ -163,9 +185,9 @@ If you want to see it with your own eyes:
 - [Process Monitor](https://learn.microsoft.com/sysinternals/downloads/procmon) shows every file and registry key the
   installer and the program touch;
 - [TCPView](https://learn.microsoft.com/sysinternals/downloads/tcpview) or Resource Monitor → Network shows that the
-  program makes no internet connections;
+  program makes no internet connections — apart from the update check, when you press it or have ticked it;
 - Windows Firewall can block `HairHarpy.exe` from the network entirely. The program works the same, only Bridge →
-  Send stops (it needs the local connection to Blender or Maya).
+  Send stops (it needs the local connection to Blender or Maya) and the update check says it could not reach GitHub.
 
 ## 7. Linux
 
@@ -175,6 +197,9 @@ GitHub from this repository by [`.github/workflows/linux.yml`](.github/workflows
 with `sha256sum -c SHA256SUMS-linux.txt`.
 
 - Neither needs root. The **AppImage** is the program in one file: run it, delete it to remove it.
+- The AppImage carries update information (`gh-releases-zsync|Rackta|HairHarpy|latest|…`), and each release has its
+  `.AppImage.zsync` next to it. HairHarpy itself never reads it: only an updater you run yourself (AppImageUpdate,
+  Gear Lever and the like) uses it, to download the newest release from this repository's Releases page.
 - The **tar.gz** is the same program as a folder. Its `install.sh` (a short shell script, read it first) writes only:
   the program folder (by default `~/.local/share/HairHarpy`), a menu entry `~/.local/share/applications/hairharpy.desktop`,
   its icon `~/.local/share/icons/hicolor/256x256/apps/hairharpy.png` and, for opening `.hairmesh` files,
@@ -183,8 +208,8 @@ with `sha256sum -c SHA256SUMS-linux.txt`.
   projects, presets, autosaves, the recovery copy and your brushes in `~/.local/share/Catarackta/HairHarpy`; exchange
   files in `/tmp/HairHarpy`, `/tmp/HairHarpyBridge` and `/tmp/HairHarpyAlphas`; the ZBrush bridge's folder, if you
   switch it on, is `~/HairHarpy/ZBrush`, and no environment variable is set; session recordings in `~/Documents/HairHarpy Sessions` (in `~/HairHarpy Sessions` where there is no Documents folder). The Linux build writes no crash dumps.
-- To see it yourself: `strace -f -e trace=network` or `ss -tp` show that its only connection is the bridge's
-  `127.0.0.1`.
+- To see it yourself: `strace -f -e trace=network` or `ss -tp` show that its only connections are the bridge's
+  `127.0.0.1` and the update check to `api.github.com` (only when you press it or have ticked it).
 
 ## Questions
 

@@ -1,4 +1,4 @@
-﻿#include "app/ConvertPanel.h"
+#include "app/ConvertPanel.h"
 #include "scene/Braid.h"
 #include "scene/Convert.h"
 #include "ui/Pie.h"
@@ -146,7 +146,7 @@ void ConvertPanel::sync() {
 void ConvertPanel::rebuildList(const std::vector<int>& ks, const std::vector<int>& bs) {
   while (QLayoutItem* it = listLay_->takeAt(0)) { if (it->widget()) { it->widget()->hide(); it->widget()->deleteLater(); } delete it; }
   for (int b : bs) {   // (a braid: its tubes a mesh of their own, welded to nothing)
-    auto* l = new QPushButton(QString::fromUtf8("⌇ ") + sc_->item(b)->name + tr(" — separate tubes, not welded")); l->setFlat(true);
+    auto* l = new QPushButton(QString::fromUtf8("⌇ ") + sc_->item(b)->name + (braid::segMode(*sc_->item(b)) ? tr(" — segments, one mesh with the locks attached to its ends") : tr(" — separate tubes, not welded"))); l->setFlat(true);
     l->setStyleSheet("QPushButton{text-align:left;border:none;background:none;color:#dcf;padding:2px 4px}QPushButton:hover{background:#2a2a2a}");
     connect(l, &QPushButton::clicked, this, [this, b] { vp_->setSelectedItems({b}); }); listLay_->addWidget(l); }
   if (ks.empty() && bs.empty()) {

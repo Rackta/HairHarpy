@@ -401,6 +401,32 @@ int main(int argc, char** argv) {
     tm.restart(); const auto F2 = shadowFrame(P2.data(), N2.data(), B, B); const QImage big = castShadow(*F2, card, L, 3, 16);
     std::printf("      2048²: step %d, %lld ms · middle %d, outside %d\n", F2->step, tm.elapsed(), at(big, B / 2, B / 2), at(big, B / 8, B / 8));
     CHECK(F2->step == 2 && at(big, B / 2, B / 2) > 240 && at(big, B / 8, B / 8) == 0); }
+  { std::printf("bake light (Staf 25.11): one colour layer lit by its own light; copy to all the same\n");
+    // (a flat grey picture over a sphere-like field of normals: lit toward the light, darker away, a highlight where it faces it)
+    const int w = 64, h = 64; QImage base(w, h, QImage::Format_ARGB32); base.fill(qRgba(128, 128, 128, 255)); base.setPixel(0, 0, 0);
+    std::vector<float> N(size_t(w) * h * 3, 0.f);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { const float nx = (x - 31.5f) / 32, ny = (31.5f - y) / 32, r2 = nx * nx + ny * ny; if (r2 >= 1) continue;
+      const size_t i = (size_t(y) * w + x) * 3; N[i] = nx; N[i + 1] = ny; N[i + 2] = std::sqrt(1 - r2); }
+    LightBake o; o.az = 0; o.el = 0; o.shade = 0.6f; o.soft = 0; o.spec = 0.6f; o.rough = 0.3f; o.metal = 0;   // (from the front)
+    const QImage lit = bakeLight(base, N.data(), o);
+    auto g = [&](const QImage& im, int x, int y) { return qRed(im.pixel(x, y)); };
+    std::printf("      front-facing %d, edge %d, outside (no surface) %d, empty texel alpha %d\n", g(lit, 32, 32), g(lit, 2, 32), g(lit, 63, 63), qAlpha(lit.pixel(0, 0)));
+    CHECK(g(lit, 32, 32) > 200 && g(lit, 2, 32) < 90 && g(lit, 63, 63) == 128 && qAlpha(lit.pixel(0, 0)) == 0);
+    o.az = 90; const QImage side = bakeLight(base, N.data(), o);   // (the light from the model's left: x+ in the field)
+    std::printf("      light from the side: lit side %d, far side %d\n", g(side, 58, 32), g(side, 5, 32));
+    CHECK(g(side, 58, 32) > g(side, 5, 32) + 40);
+    QImage sh(w, h, QImage::Format_Grayscale8); sh.fill(255); o.az = 0; const QImage shaded = bakeLight(base, N.data(), o, sh);
+    std::printf("      in a cast shadow: %d\n", g(shaded, 32, 32));
+    CHECK(g(shaded, 32, 32) < 70);   // (in a cast shadow: no light, no highlight)
+    // copy: a 2-colour square in the top-left quarter carried onto a copy turned 180° in the bottom-right
+    QImage img(64, 64, QImage::Format_ARGB32); img.fill(0);
+    for (int y = 4; y < 28; y++) for (int x = 4; x < 28; x++) img.setPixel(x, y, x < 16 ? qRgba(255, 0, 0, 255) : qRgba(0, 0, 255, 255));
+    std::vector<TriPair> tp(2);
+    const QPointF s0(4, 4), s1(28, 4), s2(28, 28), s3(4, 28), d0(60, 60), d1(36, 60), d2(36, 36), d3(60, 36);
+    tp[0] = {{s0, s1, s2}, {d0, d1, d2}}; tp[1] = {{s0, s2, s3}, {d0, d2, d3}};
+    QRect box; const int n = copyTriangles(img, QImage(img), tp, 1.5f, &box);
+    std::printf("      copied %d texels, box %d,%d %dx%d; at 56,48: %08x, at 40,48: %08x\n", n, box.x(), box.y(), box.width(), box.height(), img.pixel(56, 48), img.pixel(40, 48));
+    CHECK(n > 500 && qRed(img.pixel(56, 48)) > 200 && qBlue(img.pixel(40, 48)) > 200 && qAlpha(img.pixel(2, 2)) == 0 && qAlpha(img.pixel(34, 48)) > 0); }
   std::printf(fails ? "%d FAILED\n" : "all ok\n", fails);
   return fails ? 1 : 0;
 }

@@ -13,6 +13,8 @@
 #include <QString>
 #include <functional>
 #include <map>
+#include <tuple>
+#include <set>
 #include <memory>
 #include <vector>
 
@@ -30,9 +32,18 @@ public:
   QString stat, statAll;                            // (checks: the last step of a stroke; every step since it was last read)
   bool on = true;                                   // strokes on the model are projected (off — the dabs laid in the texture, as before)
   bool input(int phase, const QPointF& m, bool invert);
-  bool would() const;                               // (a press now would begin a projected stroke: it paints into every UV set under it — no set has to be shown for it)
+  bool would() const;
+  bool going() const { return active_; }             // (a stroke on the model being laid)
+  bool would0() const;                               // (a press now would begin a projected stroke: it paints into every UV set under it — no set has to be shown for it)
   // (a UV set that is not the one shown: its locked, hidden and frozen texels put back as they were — the owner's)
   std::function<void(const QString& set, QImage& target, const QImage& before, const QRect& r)> clipSet;
+  // (30.11, the author: "the brush paints everything on the screen — painting the hair, the colour lands on the head and the body the brush
+  //  touched. Only the hair; the body only when it is painted, or isolated for painting". The objects this stroke may paint: the one it began
+  //  on and its mirror twins; empty — all (objects isolated or picked for painting))
+  std::set<int> meshOnly_;
+  QPointF pressAt_; QElapsedTimer pressT_;              // (the stroke's press: a doubled pen press told from a new one)
+  int partMesh_ = -1; std::vector<int> partOf_; std::set<int> partOk_; std::vector<std::vector<int>> faceNb_; std::vector<int> startFaces_; std::vector<char> lastJoined_;   // (faceNb_: the mesh's polygons' neighbours by edge; startFaces_: the one under the brush and its mirror twins)   // (Through: the joined piece(s) the stroke keeps to — the mesh, its polygons' pieces, the allowed ones)
+  std::set<quint64> took_;                              // (the polygons (mesh, face) this stroke has written once: a new one is written whole)
   int lockId_ = 0;                                      // (the island the stroke began on — kept in it; 0 — free)   // 0 press (false: not a stroke this takes — the older way), 1 move, 2 release
   // the stencil
   QString stencilFile, stripFile; double stScale = 1, stAngle = 0, stX = 0, stY = 0; bool stTile = true;
@@ -54,9 +65,16 @@ private:
   PaintSession* s_; Viewport* vp_; PaintCanvas* cv_; QWidget* box_; QWidget* over_ = nullptr;
   QImage scr_, prev_, before_, stencil_, strip_; std::unique_ptr<paint::Stroke> st_; int layer_ = -1; bool erase_ = false, active_ = false; QPointF last_; double arc_ = 0;
   bool thr_ = false; double thrK_ = 0, thrO_ = 0;      // (the stroke paints through: a texel behind the seen surface counts while it lies within the brush's radius of it — reach = thrK_ × depth + thrO_)
-  struct SetSt { QImage before; bool touched = false; };   // (a UV set the stroke passed over: the layer's picture there before the stroke)
+  // (cov: the strength each texel has taken in this stroke, 0–255 — 30.11 rec: with Symmetry a texel is under the stroke through its
+  //  polygon and through the polygon's mirror image; the one written last won, its weaker edge cut into the other — a saw along the
+  //  middle of the face. The stronger of them now, as one stroke laid twice)
+  struct SetSt { QImage before; bool touched = false; std::vector<uchar> cov; };   // (a UV set the stroke passed over: the layer's picture there before the stroke)
   // (prev_: the stroke on the screen as the texture last took it — a texel whose value there has not changed is not written again)
-  std::map<QString, SetSt> sets_; std::vector<int> pick_;
+  bool flow_ = false; QPointF dir_, dirAt_;   // (a flow stroke: its direction on the screen now, where it was last taken)
+  bool sdfOnly_ = false;   // (a stroke of the Face SDF: in the UV set shown only)
+  std::map<QString, SetSt> sets_; std::vector<int> pick_;   // (sets_ / pend_: by "<UV set>\x1e<map>" — every map the brush writes, in every set)
+  std::vector<paint::Channel> chs_; std::vector<QColor> inks_; std::vector<float> depth_;   // (29.11: the brush's maps this stroke writes, their inks; the relief's depth)
+  static QString tkey(const QString& set, paint::Channel ch) { return set + QChar(0x1e) + QString::number(int(ch)); }
   QElapsedTimer strokeT_; int steps_ = 0; qint64 texelsAll_ = 0, stepMax_ = 0; QRect box_s_;   // (the stroke going: its steps, the texels written, its slowest step, where on the screen)
   std::map<QString, TileMask> pend_; class QTimer* flushT_ = nullptr; void flush();   // (what the stroke changed and has not shown yet, by the UV set)
   QImage sent_; Viewport::PvView sentV_; QString sentSet_; std::vector<float> sentEdge_;   // (sentEdge_: per pixel, how far it lies from the edge of the silhouette or of a surface in front)   // (the colour picture sent; what the camera saw then — every polygon, the depth and the polygon at every pixel)

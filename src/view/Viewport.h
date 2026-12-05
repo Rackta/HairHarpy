@@ -10,15 +10,18 @@
 // Every edit is committed as the HTML version does: the network kept up (cut at the forks, merged, joined, named) and a
 // snapshot of the scene for Ctrl+Z / Ctrl+Y.
 #pragma once
+#include <QElapsedTimer>
 #include <array>
 #include <atomic>
 #include <unordered_map>
 #include "scene/AutoFix.h"
+#include "scene/Braid.h"
 #include "scene/Convert.h"
 #include "scene/Collision.h"
 #include "scene/Crown.h"
 #include "scene/Lobes.h"
 #include "scene/LockExtrude.h"
+#include "scene/HairGuide.h"
 #include "scene/MeshCurves.h"
 #include "scene/LockLines.h"
 #include "scene/Rib.h"
@@ -154,6 +157,7 @@ public:
   double gridStepNow(const Camera& cam, double step) const;   // (the grid's step as drawn: an orthographic view zoomed out takes every tenth line)
 
   std::optional<Vec3> esnapHit_;                         // (the element snap's target now — drawn)
+  std::set<int> esnapSkip_;                              // (meshes the element snap looks past: the ones being moved whole)
   void setFloor(const Floor& f);                      // (files dragged over the viewport: the main window's drop boxes)
   HairState& hair() { return hair_; }
   const Selection& selection() const { return sel_; }
@@ -230,14 +234,37 @@ public:
   void primConvert(int id);                              // the primitive a plain polygonal mesh (its settings dropped)
   // Head Collision (the Hair room): a copy of a mesh into the group; a new object there; an object's shape — a primitive
   // ("psphere", "pcube" …) or "mesh:<id>" (a copy of that mesh). Each an undo step; → the object's id
-  int collCreateFrom(int mesh);
-  std::vector<int> collCreateFrom(const std::vector<int>& meshes);   // (several at once: one undo step)
   int collAdd(const QString& shape);
   void collSetShape(int id, const QString& shape);       // (… or "preset:head" — a model kept in the program)
   void collPresetSet(int id, double size, bool commitNow);   // (a preset object's Size: made again)
   const lockex::Params& lockExParams() const { return lx_.P; }
   bool lockExActive() const { return lx_.on; }
   void lockExSet(const lockex::Params& P);               // (the panel's settings: the extrusion made again with them)
+  // the Hair Guide tool (ViewportHairGuide.cpp): a guide surface round the head, a black-and-white mask painted on it, → locks
+  QString hgMode = "marker";                             // shape | marker | eraser
+  double hgBrush = 14;                                   // (the marker's radius, screen px)
+  bool hgSym = true;                                     // (a symmetric guide: points and marker mirrored)
+  double hgSoft = 1;                                     // (Shape: the neighbours that follow a dragged point, grid cells)
+  int hgColour = 1;                                      // (the marker's colour: each colour — a lock of its own)
+  bool hgNewEach = false;                                // (a new colour for every stroke)
+  // (the locks' thickness made with Convert — 0: flat; × each lock's mean width, + away from the head, − toward it; the
+  // thickness narrowing over the tip's share of the length and at the root; previewed on the guide — the author, 29.11)
+  double hgThick = 0, hgTipTaper = 0.3, hgRootTaper = 0;
+  int hgFreeColour();                                    // (the first colour not on the active guide's mask yet)
+  hguide::Params hgNewP;                                 // (a new guide's grid and sizes)
+  int hgActive();                                        // (the guide group worked on, −1 — none)
+  hguide::Guide* hgGuide();                              // (its guide, read from its record)
+  void hgNew(const QString& preset);
+  void hgSetParams(const hguide::Params& P, bool done);
+  void hgSetLift(double lift, bool done);
+  void hgSetCrown(double crown, bool done);   // (the Crown's share of the panel from its top; 0 — none)
+  void hgMask(const QString& op);                        // clear | clearall (every layer) | fill | mirror
+  void hgPick(int gid);                                  // (the panel worked on: its card clicked in the tool's panel)
+  void hgDeletePanel(int gid);                           // (the panel gone: its made locks stay as a plain folder; nothing made — the group goes)
+  void hgConvert();
+  void hgLayer(const QString& op, int i, const QString& arg = {});   // (the panel's layers: add / del / active / vis / igc (ignore the Crown) / rename / sub / subone)
+  void hgPreviewChanged() { topoRev_++; requestUpdate(); }   // (a setting the preview shows changed: drawn again)
+  QString hgTest(const QStringList& w);                   // (check runs: new P / mode M / brush px / stroke u0 v0 u1 v1 [ctrl] / drag i j dx dy / convert / info)
   void syncCursor();                                     // (a painting brush on: the arrow with the brush beside it)
   int cursorKind_ = -1;
   // the gizmo: World / Local, X / Y / Z locked; its lines for the renderer (every frame — they follow the camera)
@@ -247,6 +274,7 @@ public:
   void updateGizmo();
   std::vector<Gizmo::Line> gizmoLines() const;
   std::optional<QPointF> gizmoScreen() const;            // (checks: where the gizmo's centre is on screen)
+  Vec3 gizmoPivotWorld() const { return gz_.pivot; }     // (checks: the gizmo's centre in the world)
   // the brush: radius (px), hardness (0…1), mode (screen / surface — the project's settings.brushMode)
   double brushR = 70, brushHard = 0.3;
   QString brushMode() const;
@@ -281,10 +309,14 @@ public:
   std::vector<std::array<double, 2>> modProfile;          // (empty: the preset's)
   struct WeightBrush { bool on = false; QString kind = "mask", mode = "add"; double strength = 1, intensity = 0, twist = 0.5; } maskBrush;
   bool weightBrushOn() const;                            // the Extra tab's brush paints (something of its kind is there)
-  struct TubeDraw { int n = 0, NR = 0; std::vector<Vec3> pos; std::vector<std::array<float, 3>> col; int item = -1; bool guides = true, wire = false, ringLines = false; QColor color; double opacity = -1; std::shared_ptr<PolyMesh> mesh; };   // (mesh: a surface of its own polygons, not a grid of rings)   // (item: the braid a strand / band is of — its key is its own; guides: the lines along it; color: its own)
+  struct TubeDraw { uint64_t ver = 0; int n = 0, NR = 0; std::vector<Vec3> pos; std::vector<std::array<float, 3>> col; int item = -1; bool guides = true, wire = false, ringLines = false; QColor color; double opacity = -1; bool flip = false; std::shared_ptr<PolyMesh> mesh; };   // (flip: the grid's faces turned — a mirrored braid's rings go round the other way)   // (mesh: a surface of its own polygons, not a grid of rings)   // (item: the braid a strand / band is of — its key is its own; guides: the lines along it; color: its own)
   const std::map<int, TubeDraw>& tubes() const { return tubes_; }
   int tubesRevision() const { return tubesRev_; }
-  void liveTubes() { tubeSig_.clear(); overlayRev_++; requestUpdate(); }   // (a modifier's settings changed: rebuilt)
+  // (each tube / braid keeps its signature — its settings, curve, extras, tint, picked segments: only what changed is built
+  // again; clearing them all rebuilt every braid of the scene on each slider step — 0.6 s with 26 braids, the session of 28.11)
+  void liveTubes() { overlayRev_++; requestUpdate(); }
+  int tubeRebuilds = 0;                                  // (checks: braids rebuilt so far)
+  uint64_t tubeVer_ = 0;                                 // (each TubeDraw made anew gets the next: the renderer uploads only those)   // (a modifier's settings changed: rebuilt)
 
   // Convert window helpers (ViewportRef.cpp): the reference cube — its height becomes the loop step (drag it, its top face
   // — the height); ◎ Pick — a circle at the cursor, a click sets its diameter as the weld distance
@@ -308,6 +340,7 @@ public:
   std::function<void(int, const QPointF&)> paintAdjust;
   std::function<void(double)> paintWheelSize;               // (the wheel over the model: the brush's size by so many notches)
   bool paintAdjHard() const { return paintAdjHard_; }      // (the drag sets the hardness up / down too - the Photoshop / Substance controls)
+  std::function<void(const QPointF&)> paintRmbClick;    // (a short RMB click over the model that did not move — the detail's menu: Copy to all the same)
   std::function<void(const QPointF&)> paintAltPick;                     // (Alt + click over the model - the Photoshop / Substance controls: the colour under the pointer)
   std::function<void(const QPointF&)> paintPickLayer;    // (Ctrl + Shift + click on the model: the layer that has paint there becomes the active one — the texture point, 0…1)
   // Steady Stroke on the model (the brush's, 0…1): the brush follows the pointer on a string that share of the ring's diameter × 2
@@ -348,6 +381,7 @@ public:
   // and the pointer handed to them (phase 0 press, 1 move, 2 release, 4 — the pointer moved with no button; true — taken), the keys
   // (Enter, Esc, Backspace), what they draw over the model; a stroke of the brush laid along a line of the screen
   std::function<bool(int, const QPointF&, Qt::KeyboardModifiers)> paintToolInput;
+  std::function<bool()> paintEmptyOrbits;   // (the Paint tool in hand takes a press on the model only — the fill, the text: LMB on empty space turns the camera)
   std::function<bool(int)> paintToolKey;
   std::function<void(std::vector<Overlay>&)> paintToolOverlay;
   // (width: the brush's size multiplied along the line, by how far along it the point is, 0…1 — a line that narrows towards its ends;
@@ -357,7 +391,7 @@ public:
   // Between two of them the surface is followed — looked for along the normals from the straight line that joins them — so the line goes
   // round a sleeve whatever the camera shows when it is laid
   struct PaintAnchor { Vec3 p, n; int item = -1; };
-  std::optional<PaintAnchor> paintAnchorAt(const QPointF& m) const;
+  std::optional<PaintAnchor> paintAnchorAt(const QPointF& m, bool anySet = false) const;   // (anySet: any mesh surface, not only the UV set painted - a hair flow's curve)
   std::optional<QPointF> paintAnchorScreen(const PaintAnchor& a) const;   // (where it is on the screen now; nullopt — behind the camera)
   void paintStrokeThrough(const std::vector<PaintAnchor>& pts, const std::function<double(double)>& width = {});
   // (a check: a closed line laid by points on the surface round a limb — the vertices whose x lies between a and b of the mesh's x range —
@@ -373,6 +407,8 @@ public:
   // edge the pointer is nearer, or the other way), "fill" (the polygons joined to it up to a UV seam or the selection's border), "part",
   // "group", "face" — the base's polygons. pvHKind — what H hides under the pointer (one of these; "part" by default)
   std::vector<int> pvWalkAt(const QPointF& m, int mesh, int baseFace, const QString& kind) const;
+  std::vector<int> pvWalkRaw(const QPointF& m, int mesh, int baseFace, const QString& kind) const;   // (the walk as it is, hidden polygons and all)
+  std::vector<int> pvSameSide(int mesh, int baseFace, std::vector<int> faces, bool joined) const;   // (only the ones seen as the clicked one is — joined: still joined to it)
   std::map<int, std::vector<int>> pvMirrored(int mesh, const std::vector<int>& baseFaces) const;   // (with the symmetry on: the polygons that mirror these - of any painted mesh)
   // the walk under the pointer shown before the click (the Topology room's colours: Loop / Ring — yellow, Fill — orange)
   void pvHoverAt(const QPointF& m, const QString& kind);
@@ -380,7 +416,18 @@ public:
   // the UV islands of the set painted, at the texture's size (built once per set / size / scene change; the islands of every mesh of the
   // room, hidden ones too)
   const paint::IslandMap& paintIslands(const QString& set, int w, int h) const;
-  const std::vector<QPolygonF>& paintUvWire() const { return islandsWire_; }   // (the polygons in texture px — made with the islands)
+  const std::vector<QPolygonF>& paintUvWire() const { static const std::vector<QPolygonF> none; const auto c = islCache_.find(islLast_); return c == islCache_.end() ? none : c->second.wire; }   // (the polygons in texture px — made with the islands)
+  // the polygons of the set's meshes with their texture polygons (0…1, y down as the texture) — the walk the islands are made by
+  void paintSetFaces(const QString& set, const std::function<void(int mesh, const PolyMesh& B, int face, const std::vector<QPointF>& uv)>& fn) const;
+  // "Stay in" (25.11, Staf: a stroke kept in a detail): the same kind of map as the islands, by "piece" — the polygons joined by their
+  // corners in one mesh (a ring, a frame, a chain link), or "object" — a mesh of the outliner. Built once per set / size / scene change
+  const paint::IslandMap& paintParts(const QString& set, int w, int h, const QString& kind) const;
+  double paintFacetDeg = 20;                             // ("facet": two polygons whose turn across their edge is under this — one flat face)
+  // the pieces of the set (the "piece" map's numbers − 1): the mesh, its polygons in order, a mark of its make (the corners of each
+  // polygon numbered by their first appearance): two pieces with one mark are alike — "Copy to all the same"
+  struct PaintPiece { int mesh = -1; std::vector<int> faces; quint64 sig = 0; };
+  const std::vector<PaintPiece>& paintPieces(const QString& set) const;
+  int paintPieceAt(const QPointF& m, const QString& set) const;   // (the piece under a window point; −1 — none)
   // the link between the model and the texture: the brush's place on the model sent to the texture (paintHoverUv: the texture point, 0…1;
   // nullopt — off the model) and the texture pointer's place shown on the model (paintRemoteAt: a cyan ring there)
   std::function<void(std::optional<QPointF>)> paintHoverUv;
@@ -388,7 +435,12 @@ public:
   bool paintLocateAt(const QPointF& uv);                 // (L over the texture: the camera turned to look at that point of the model)
   bool paintWire = false;                                // (W in the Paint room: the wire over any display)
   QString pvHKind = "part";
-  mutable paint::IslandMap islands_; mutable QString islandsKey_; mutable std::vector<QPolygonF> islandsWire_;
+  // (02.12 rec, "a strong delay when painting a map": one set's islands were kept — the Manager showing one set and the brush in another,
+  //  each asked in turn and every time made anew, 0.2 s. Each set's own now)
+  struct IslCache { QString key; paint::IslandMap map; std::vector<QPolygonF> wire; };
+  mutable std::map<QString, IslCache> islCache_; mutable QString islLast_;
+  mutable std::map<QString, paint::IslandMap> parts_; mutable std::map<QString, QString> partsKey_;
+  mutable std::vector<PaintPiece> pieces_; mutable QString piecesKey_;
   std::optional<QPointF> paintRemote_; double paintRemoteR_ = 8;
   PvFace pvFaceAt(const QPointF& m) const;
   PvFace pvFaceAtUv(const QPointF& uv) const;          // (the polygon a point of the texture lies on — seen or not)
@@ -407,10 +459,13 @@ public:
   std::vector<PvTsPair> pvTsPairs(const QString& set, QString* err) const;
   mutable bool pvTsOdd_ = false; mutable QString pvTsStat_;                              // (checks: how the walk went)
   qint64 pvKeyNow() const { return qint64(pvRev_) * 1000003 + qint64(scene_->revision); }
+  void pvLibTouch() { pvRev_++; }
+  std::function<void(int)> paintUnlinked;               // (the brush pressed on a polygon whose material does not wear its set's SmartTexture: the Inspector says why)                       // (the material library changed: which polygons wear their set's SmartTexture)
   qint64 pvGeomRev() const { return qint64(scene_->revision) * 1000003 + uvRev_; }   // (the scene's shapes and UVs — not the room's hiding: the live gradients' texel maps follow it)
   bool pvFaceBlocked(const Item& it, int polyFace) const;
   std::optional<QPointF> paintUvAt(const QPointF& m) const;
-  std::optional<QPointF> paintUvOfHit(const RayHit& hit, double* texelsPerUnit = nullptr) const;   // (texelsPerUnit: how many texels of the painted texture a scene unit of that triangle holds)
+  std::optional<QPointF> paintUvOfHit(const RayHit& hit, double* texelsPerUnit = nullptr, const QString* inSet = nullptr) const;
+  std::optional<QPointF> paintUvAtSet(const QPointF& m, const QString& set) const;   // (the UV under a window point in that set — the pipette over another set's polygon)   // (texelsPerUnit: how many texels of the painted texture a scene unit of that triangle holds)
   std::vector<QPointF> paintMirrorsUv(const RayHit& hit) const;   // (Symmetry: the same point under each mirror / turn of the symmetry, in the texture)
   std::optional<RayHit> paintHitOfUv(const QPointF& uv) const;    // (a point of the texture → the surface it lies on)
   std::function<void(const std::vector<QPointF>&)> paintMirror;   // (told before each point of a stroke: where its mirrors lie in the texture)
@@ -455,17 +510,22 @@ public:
   // nothing lies in front of it — texel by texel, so a polygon half behind another takes the paint on the half that is seen, and a
   // big polygon only partly under the brush takes it there
   struct PvView {
-    struct F { int mesh = -1, face = -1, mirror = 0, set = -1; std::vector<QPointF> uv, scr; std::vector<float> z; QRectF box; float facing = 1; };   // (facing: |cos| of the angle between the polygon and the line to the eye — 1 head-on, 0 edge-on)
+    struct F { int mesh = -1, face = -1, mirror = 0, set = -1; std::vector<QPointF> uv, scr; std::vector<float> z; std::vector<Vec3> p; QRectF box; float facing = 1; bool front = true; };   // (front: facing the camera by its winding)   // (facing: |cos| of the angle between the polygon and the line to the eye — 1 head-on, 0 edge-on)
     std::vector<F> faces; std::vector<QString> sets;      // (F::set — which of sets; −1 — the project's single texture)
     int W = 0, H = 0, cell = 48, gw = 0, gh = 0; float eps = 0;
+    Vec3 scrX, scrY;                                       // (01.12: the world's directions of a step right and a step down on the screen; F::p — the corners in the world)
     std::vector<float> depth; std::vector<int> id;         // (per window pixel: the distance of the nearest surface, the polygon there — −1: none, −2: one that can't be painted)
+    std::vector<char> side; std::vector<float> exitZ, nextZ;   // (01.12: the nearest wall's facing (1 front, 2 back, 0 none); behind it the nearest wall facing the other way — the ray leaving that lock — and the nearest facing the same way — the next lock)
+    bool through(int face, const QPointF& sp, float z) const;   // (Through: this polygon is the far wall of the lock seen there)
     std::vector<std::vector<int>> grid;
     bool seen(int face, const QPointF& sp, float z) const;
     float frontAt(const QPointF& sp) const;               // (the nearest surface's distance within a pixel round it — 1e30: none)
     void facesIn(const QRect& r, std::vector<int>& out) const;
-    QByteArray key; int ms = 0;                              // (ms: how long it took to make - checks)
+    QByteArray key; int ms = 0; QString why;                              // (ms: how long it took to make - checks)
   };
   const PvView& pvView() const;
+  std::vector<int> pvPartsOfMesh(int mesh) const;          // (per polygon of the mesh: the number of its joined piece)
+  std::vector<std::vector<int>> pvFaceNeighbours(int mesh) const;   // (per polygon: the ones sharing an edge with it)
   QByteArray pvViewKey() const;                            // (what the view is made for: the camera, the window, the scene, the visibility)
   mutable QString pvFacesWhy_;                             // (checks)
   std::function<bool(int, const QPointF&, bool)> paintProj;   // (projection painting: a stroke on the model laid on the screen — phase 0 press → true: taken, 1 move, 2 release)   // the polygons the camera sees with their middle in the rectangle
@@ -474,6 +534,7 @@ public:
   std::vector<PvProj> pvFaceUvs(int mesh, const std::vector<int>& faces, const QString& set) const;
   void paintMirrorAt(const QPointF& m);
   bool paintDragging() const { return paintDrag_; }
+  bool paintStroking() const { return paintDrag_ || paintProjDrag_ || paintToolDrag_; }   // (01.12: any stroke going on the model — projected too)
   QPointF paintTexNow() const { return paintTex_; }       // (the stroke's point being told: 0…1 in the texture)
   std::function<void()> paintStrokeEnd;
   QString paintDisp = "std";                              // how the room shows the model: std | flat (no light) | normal (the normal map)
@@ -528,6 +589,7 @@ public:
   void loadRooms();                                      // (a project opened: Hair shown, the other rooms wait as records)
   QJsonObject roomsJson() const;                         // P.rooms (the rooms other than Hair; Meshes kept once — with Hair)
   void hairItemsFor(Scene& out) const;                   // (saving from another room: the Hair room's items, Meshes as now)
+  void eachRoomItem(const std::function<void(Item&)>& fn);   // every item of every room (the shown one's and those kept for the others) — a record changed outside the history (mesh files)
   QString topoMode = "object";
   QString lastEditMode_ = "vert";                         // (the edit mode last used — PolyPen goes back to it from Object)
   struct TSel { int id = -1; std::set<int> f, e, v; int last = -1; int ver = 0; const PolyMesh* B = nullptr; std::map<int, std::set<int>> eSide; };   // (eSide: an edge picked in the UV Editor → the polygons of the sides it was picked on; no entry — every side)
@@ -629,8 +691,10 @@ public:
     // (Mirror / the virtual symmetry: axis X Y Z, mirror / radial / radialMirror / radialHalf, copies)
     double normLen = 1;                                  // (the Normals tool: the shown normals' length, × a 20th of the mesh's size)
     bool normShow = true; double normOp = 1;             // (the shown normals: on; their opacity)
-    double normSmooth = 0.6; QString normMode = "shape"; bool normHardBorder = true;   // (Smooth: how far the shape is smoothed; shape / sphere / face; the border hard)
+    double normSmooth = 0.6; QString normMode = "shape"; bool normHardBorder = true;
+    std::vector<Vec3> normAxis; int normAxisM = -1;            // (03.12, Tube: the axis drawn by hand — the mesh's own coordinates; empty — found by itself)   // (Smooth: how far the shape is smoothed; shape / sphere / face; the border hard)
     double normNose = 1.0;                                    // (Face: the middle band's share — the nose read; 0 — one ellipsoid)
+    QString shapePlane = "avg";                               // (Edge Shaper's Flat: avg — the plane the edges lie nearest; xy / xz / yz — the scene's plane, through their middle)
     bool nBrush = false; double nBrushVal = 1.0;              // (the normals brush: on; the averaging's share it gives — 0 the standard shading, 1 fully averaged)
   } ttools;
   // the Normals tool's brush (ViewportTopoTools3.cpp): the normals under it given the averaging's share set (0 or Ctrl —
@@ -766,6 +830,8 @@ public:
   int tSelectOpenEdges();                                // (checks: every open edge of the active mesh selected)
   QString tNormalsCopy(int from);                        // the normals copied from another mesh's surface
   int vsymGroupOf(int item) const;                       // (the group with a virtual symmetry holding it — −1)
+  int arrayGroupOf(int item) const;                      // (the Array group holding it — −1)
+  QString arrayCreate();                                 // the selected meshes into a group with an Array (copies a step apart, every second one mirrored)
   // ---- selection sets (an item's raw "selSets": {k: f / e / v, n: the count it was made for, d: the mask, name}) ----
   QString tSelSetCreate();                               // the selection → a new set of the active mesh
   QString histInfo() const { QString s = QString("idx %1 of %2:").arg(histIdx_).arg(history_.size()); for (auto& h : history_) s += QString(" %1/%2").arg(h.tsel.f.size() + h.tsel.e.size() + h.tsel.v.size()).arg(h.tmode); return s; }
@@ -1094,6 +1160,23 @@ public:
   bool uvShowPad = false;                                // (the padding round each shell drawn in the UV Editor)
   // the materials library (the strip's UV Mats): every material of every mesh, by name; one dragged onto an object (all its
   // polygons), the shells picked in the UV Editor, or an outliner row (a group: every mesh in it) is made a mat of that mesh
+  // ▣ the material library (ViewportUvSets.cpp, 27.11): a polygon wears a library material / instance through its mesh's material slot —
+  // named as it, raw "libSlots": { slot name: "m:<id>" | "i:<id>" }. Each edit one undo step over every mesh it touches
+  QString libKeyOf(const Item& it, int slot) const;
+  std::vector<std::pair<int, std::vector<int>>> matLibTargets() const;   // (the selected polygons — Topology, a component mode — else the selected meshes, all of them)
+  QString matLibAssign(const QString& key, const QString& name, const std::vector<std::pair<int, std::vector<int>>>* only = nullptr);
+  QString matLibRemove();                                // (the targets back to Default — the mesh's plain look)
+  std::map<QString, int> matLibCounts() const;           // (polygons per key, every mesh)
+  std::vector<std::pair<int, std::vector<int>>> matLibFaces(const std::set<QString>& keys) const;
+  QString matLibSelect(const std::set<QString>& keys);
+  void matLibRename(const QString& key, const QString& name);
+  void matLibForget(const std::set<QString>& keys);
+  QStringList matLibAutoPaint();     // (the objects with no material: an instance MI_<set> of M_Default on each UV set — its SmartTexture as the base colour; the keys made)
+  QStringList matLibResetToBase();   // (every material gone, then matLibAutoPaint)
+  // (a polygon the brush may not touch for its material: it wears a library material whose base colour is not its UV set's SmartTexture)
+  std::vector<char> matLibUnlinked(const Item& it) const;
+  std::map<std::pair<QString, QString>, int> matLibSetCounts() const;   // ((library key — "" none, UV set shown) → polygons)
+  QStringList matLibAdopt();                             // (every mesh's own material slots not in the library yet → Standard materials M_<slot>, worn as before: their keys)
   struct MatDef { QString name, color; char alpha = 0; std::array<PolyMesh::Map, 2> maps; int faces = 0; };   // (faces: how many polygons use it in all)
   std::vector<MatDef> matLibrary() const;
   // the project's UV Sets (raw "uvSetsFree" in the file: the empty ones that belong to no mesh yet)
@@ -1128,6 +1211,13 @@ public:
   QString uvMatDelete(int m, int mat);                   // its polygons to Default
   QString uvMatToSet(int m, int mat, int set);
   QString uvSetDuplicate(int m, int set);               // a copy of its UV layout (its own from then on), right under it
+  // 3D-Coat's .uv (its Retopo / UV room's mesh with the UV Sets): the UV of every mesh matching a group of the file (by name and polygon
+  // count; its place may differ — matched by shape) brought in — into the sets of the file's names (replacing their layout) or into new
+  // sets; one undo step. Export: the project's UV written over a 3D-Coat .uv of this model (its UV points, polygons and seams anew)
+  QString uvCoatImport(const QString& path, bool asNew, const std::set<int>& only = {});   // (only: these meshes; none — every one matched)
+  struct CoatPreview { int mesh = -1; QString name; int faces = 0, changed = 0, missing = 0; double maxShift = 0; };   // (changed: polygons whose UV in the file differs from the project's)
+  std::vector<CoatPreview> uvCoatPreview(const QString& path, QString* why = nullptr);
+  QString uvCoatExport(const QString& basePath, const QString& outPath);
   QString uvSetMerge(int m, int into, int other, bool otherFirst);   // one layout of both — where they overlap, the UV of the one first (otherFirst: of other)
   QString uvSetMove(int m, int from, int to);            // its place in the list (the one higher wins a merge)
   QString uvSetTakeOut(int m, int set);                  // the selected polygons out of the set's layout
@@ -1165,7 +1255,11 @@ public:
   // (the Paint room: the brush put down on a polygon of another UV set — that set shown and painted. ask: only told whether it would be)
   std::function<bool(const QString& set, bool ask)> paintSetSwitch;
   QString paintSetUnder(const QPointF& m) const;
-  bool keyRoll = false;                                 // (the Paint room, R held: LMB drag rolls the view)
+  bool keyLight = false;                                // (the shader mode, L held: LMB drag turns the sun — lightDrag: 0 press, 1 move by d, 2 release)
+  std::function<void(int, QPointF)> lightDrag;
+  bool keyRoll = false;
+  bool keySpace = false;                             // (the Paint room, Space held: LMB drag pans, Ctrl — zooms; as the texture window and 3D-Coat — 30.11)
+  bool zbAltPan_ = false;                            // (ZBrush-like: a pan begun with Alt — Alt let go during it, it zooms)                              // (the Paint room, R held: LMB drag rolls the view)
   bool keyB = false;                                    // (B held: LMB drag — the selected anchors' smoothness)
   // NURBS surface mode (ViewportSurfCut.cpp): the wall being cut, the cut's ends on its curves and its anchors on it
   bool surfCutting() const { return scut_.has_value(); }
@@ -1257,6 +1351,10 @@ public:
   struct PaneWire { bool only = false, wire = false; bool operator==(const PaneWire& o) const { return only == o.only && wire == o.wire; } };
   std::array<PaneWire, 4> paneWires{};
   PaneWire paneWire(int i) const { return paneWires[size_t(i & 3)]; }
+  // (05.12, GitHub #6: backface culling — the faces turned away from the camera not drawn: each view's own switch (the frame's
+  // icon by the wire's, "paneCull"), or the mesh's own ("cull" — its Display block); either culls it)
+  std::array<bool, 4> paneCulls{};
+  bool backCull(int itemId, int pane) const;
   int framesDrawn = 0, lodFrames = 0;                    // (checks: frames made, of them with a LOD shown)
   // the frame counter (the overlay's, top right): when the last frames were made, how long the last one took
   void noteFrame(double ms) { lastFrameMs = ms; frameAt_[size_t(frameHead_++ % frameAt_.size())] = QDateTime::currentMSecsSinceEpoch(); if (frameHook) frameHook(ms); }
@@ -1312,6 +1410,8 @@ signals:
   void uvPieRequested(const QPoint& global);              // Ctrl+RMB in the UV Editor: what RMB does there
   void uvConstraintPieRequested(const QPoint& global);   // Alt+C in the UV Editor: the pins / constraints pie
   void brushChanged();                                   // radius / hardness changed in the viewport
+  void segSelChanged();                                  // a braid's segments picked / let go
+  void roomRequested(const QString& room);               // (a segment taken to the Topology room and back)
   void toolChanged(const QString& tool);
   void soloChanged(bool on);
   void topoState();                                      // (Topology: the mode, the selection, the picked polygroups changed)
@@ -1352,6 +1452,27 @@ private:
   struct BrushDrag { std::vector<BrushCap> cap; std::vector<std::tuple<int, int, int>> mir; Vec3 n;   // (mir: Symmetry — cap i's mirror k lands on cap j: j moved by the mirrored stroke too)
     QPointF last, start; double dist = 0, r0 = 0, h0 = 0; int sign = 1; bool moved = false; };
   BrushDrag bd_;
+  // a braid of segments under the Brush (its braid or folder selected): its points' offsets moved — never apart, the
+  // segments share their rims (ViewportBrush.cpp); RMB on a segment — its menu (reset its shape)
+  struct SegBrush { int braid = -1, mode = 0; std::shared_ptr<braid::SegBuilt> B; std::vector<int> v; std::vector<double> w; std::vector<Vec3> start, off0; std::vector<std::optional<Vec3>> hit0;
+    std::vector<Vec3> cur; std::vector<std::vector<int>> nb; QHash<QString, Vec3> base; };
+  SegBrush sb_;
+  int segBraidSel() const;                               // the braid of segments whose braid / folder is selected (−1)
+public:
+  std::vector<int> gizmoObjectsForCheck() const;   // (checks: the objects a move of the selection takes)
+  struct SegSel { int braid = -1; std::vector<int> segs; };   // a braid's picked segments (the first — the one a shape is copied from)
+  const SegSel& segSel() const { return segSel_; }
+  void setSegSel(int braid, std::vector<int> segs);     // (the braid selected too)
+  bool segPickMode(int braid) const;                     // its folder in the segments mode: a click in the viewport picks a segment (else its curve)
+  std::array<QColor, 4> braidTones(int braid) const;     // its segments' four tones (its group's colour)
+  QString segEditOpen(int braid, int seg);               // the segment into the Topology room (a mesh of its own, its rim pinned)
+  QString segEditClose(int mesh, bool apply);            // back: applied to the braid / dropped
+  void segEditPin(const Item& it, const PolyMesh& topo, std::vector<Vec3>& pos) const;   // (an edited segment's rim held)
+private:
+  SegSel segSel_;
+  bool segBrushStart(const QPointF& m, int mode);        // mode: 0 move, 1 smooth (Shift), 2 inflate (Ctrl), 3 shrink (Ctrl+Alt)
+  void segBrushMove(const QPointF& m);
+  bool segMenu(const QPointF& m);                        // RMB over a segment: its menu
   QPointF mouse_;
   int hoverGroup_ = -1;
   mutable std::map<int, CapMesh> capCache_;
@@ -1410,7 +1531,7 @@ private:
   bool wfixBusy_ = false;
   void showWeldSpots(const LockWeldResult& lw);         // the places, the fixes under review among them
   void afterSceneSwap();                                 // the scene replaced from outside (a fix shown): drawn anew
-  enum class Drag { None, Orbit, Pan, Dolly, Anchor, Lasso, PaintSel, AnchorLine, Gizmo, Brush, BrushSmooth, Inflate, BrushAdjust, Mask, GuideStroke, CutStroke, Smooth, Slide, CrownPlace, EdgeBox, RefTop, RefMove, RefPlane, Topo, Uv, LockEx };
+  enum class Drag { None, Orbit, Pan, Dolly, Anchor, Lasso, PaintSel, AnchorLine, Gizmo, Brush, BrushSmooth, Inflate, BrushAdjust, Mask, GuideStroke, CutStroke, Smooth, Slide, CrownPlace, EdgeBox, RefTop, RefMove, RefPlane, Topo, Uv, LockEx, HGuide };
   // the Lock Extrude tool (ViewportLockEx.cpp): the flat locks picked, extruded into volumes — editable while the tool and
   // the selection stay
   struct LockExState { bool on = false; std::vector<lockex::Built> built; lockex::Params P; std::vector<int> selKey; } lx_;
@@ -1419,6 +1540,20 @@ private:
   void lockExMove(const QPointF& m);
   void lockExRelease();
   bool lockExBuild();                                    // (the copies made for the selected locks)
+  struct HgState { int gid = -1, loaded = -1; QJsonObject src; std::optional<hguide::Guide> G; std::optional<hguide::Dense> D; bool dirty = false;
+    int dragI = -1, dragJ = -1; std::vector<Vec3> d0; Vec3 p0; bool painting = false, erase = false, moved = false, sizing = false; double size0 = 14;
+    int hovI = -1, hovJ = -1;                            // (Shape: the point under the pointer — Soft's circle round it)
+    std::optional<hguide::UV> last, hover; Vec3 hoverP; QPointF m0, hoverPx; std::vector<hguide::Lock> preview; bool previewOk = false; } hg_;
+  void hgStore(const QString& label);
+  std::optional<std::pair<Vec3, hguide::UV>> hgHit(const QPointF& m);
+  void hgPaintTo(const Vec3& p, const hguide::UV& uv);
+  bool hgPress(QMouseEvent* e);
+  void hgMove(const QPointF& m);
+  void hgRelease();
+  void hgHover(const QPointF& m);
+  void hgSetSoft(double s);                              // (Shape's Soft, 0..4 grid cells: the circle and the panel follow)
+  bool hgResize(double k);                               // ([ / ], Ctrl + wheel in the tool: the marker's size, in Shape — Soft) → handled
+  void hgDraw(TopoDraw& D);
   void lockExUpdate();
   // the Topology room (ViewportTopo.cpp)
   TSel tsel_; int topoRev_ = 1;
@@ -1462,9 +1597,10 @@ private:
     int m = -1; TTPt hov; int hf = -1; bool hovOn = false; QPointF mouse; bool shiftHeld = false;
     std::vector<TTPt> chain; std::vector<Vec3> anchors;
     int drag = 0; QPointF press; bool moved = false, ctrl = false, shift = false; TTPt pressPt; int pressF = -1;
+    std::vector<QPointF> axisScr;                              // (03.12: the Tube's axis being drawn, window px)
     std::vector<int> verts; std::vector<Vec3> base; Vec3 ref, n; std::optional<Vec3> hit0; Vec3 delta; std::shared_ptr<PolyMesh> before;
     qint64 lastClick = 0; QPointF lastClickPos;
-    int le = -1; double lt = 0.5; bool lshift = false, lctrl = false; std::vector<std::vector<Vec3>> loopPrev; bool loopClosed = false;
+    int le = -1; double lt = 0.5; bool lshift = false, lctrl = false; std::vector<std::vector<Vec3>> loopPrev; bool loopClosed = false; bool loopHud = false;   // (loopHud: the Loop's line shown — taken away when no loop is)
     int lpVert = -1; std::pair<int, int> lpEdge{-1, -1}; bool lpCtrl = false;   // (Loop, parallel: the side it keeps to — set when Ctrl goes down, kept till it goes down again)
     bool bevPull = false;                                      // (Shift + drag: the polygons only moved out — no new ones)
     bool bevEdges = false;                                     // (Bevel on edges: a chamfer — new loops either side)
@@ -1548,7 +1684,7 @@ private:
   const PickCache* pickCacheOf(int m) const;
   const topo::Bvh* pickBvhOf(int m) const;                // the shown polygons of the mesh, for "is it hidden by the mesh itself"
   std::optional<TopoPick> tPick(const QPointF& mp, const std::vector<int>& list) const;
-  int loopEdgeAt(int m, int f, const QPointF& mp) const;  // the edge a polygon loop runs across (from where in the polygon the pointer is)
+  int loopEdgeAt(int m, int f, const QPointF& mp, bool nearest = false) const;  // the edge a polygon loop runs across (nearest: the side nearest the pointer, no "long way round" — the Paint room) (from where in the polygon the pointer is)
   std::vector<int> tLoopOf(int m, const TopoPick& r, const QPointF& mp, bool ring, char key0 = 0) const;   // Loop / Ring: the elements (the mode's; key0 — that kind of element instead: the Paint room's polygons)
   std::vector<int> tSymList(int m, const std::vector<int>& list, char key) const;          // the elements' mirrors across X = 0
   struct SymC { const PolyMesh* B = nullptr; std::vector<int> pairs; std::unordered_multimap<quint64, int> faces; }; mutable SymC symC_;   // (faces: by their sorted corners' hash)
@@ -1709,8 +1845,21 @@ private:
   std::vector<double> smoothStart_;
 
   Projector projector() const;
+ public:
+  mutable std::vector<Vec3> tubeAxisShow_; mutable int tubeAxisShowM_ = -1;   // (03.12: the Tube axis last used — the mesh's coordinates, drawn while the Normals tool is on)
+  void tubeAxisFromScreen(int m, const std::vector<QPointF>& scr);
+ private:
   Ray ray(const QPointF& m) const;
   std::optional<RayHit> pickSurface(const QPointF& m) const;
+  std::optional<RayHit> pickSurfaceRaw(const QPointF& m) const;
+  // (05.12: the camera's own — the orbit's point, the wheel's distance: the locked meshes and Head Collision too — a lock
+  //  keeps them from being picked, not from being turned round)
+  std::optional<RayHit> pickSurfaceNav(const QPointF& m) const;
+  mutable bool navPick_ = false;
+  // (30.11 rec 21:14: a pen's move picked the surface at one point 3–4 times — the hover, the stroke, its scale, its mirror; within one
+  //  mouse event the scene and the camera stand still: a point picked once is taken again)
+  mutable bool pickMemoOn_ = false; mutable std::vector<std::pair<QPointF, std::optional<RayHit>>> pickMemo_;
+  struct PickMemo { const Viewport* v; bool was; explicit PickMemo(const Viewport* x) : v(x), was(x->pickMemoOn_) { v->pickMemoOn_ = true; if (!was) v->pickMemo_.clear(); } ~PickMemo() { if (!was) { v->pickMemoOn_ = false; v->pickMemo_.clear(); } } };
   int pickAnchor(const QPointF& m) const;
   struct PickedCurve { int id; int seg; int sample; double t; double d; };
   std::optional<PickedCurve> pickCurve(const QPointF& m, bool hairOnly, bool noService) const;
@@ -1727,6 +1876,10 @@ private:
 
   void reloadHair();                                     // the geometry built anew (the curves came / went)
   void commit(bool topology);                            // the network kept up, a snapshot for undo
+  // (an edit of meshes' materials only — the hair is not built again: the material adoption on opening a project rebuilt every
+  // lock and cocoon once per mesh, 03.12)
+  bool meshOnlyCommit_ = false;
+  void commitMeshOnly() { meshOnlyCommit_ = true; commit(true); meshOnlyCommit_ = false; }
   Snapshot snapshot() const;
   void restore(const Snapshot& s);
   void histMerge(int h0);                                // (the steps after the mark h0 made one — an edit done on several meshes in turn)
@@ -1782,14 +1935,23 @@ private:
   int crownsRev_ = 0, crownsSeen_ = -1;
   std::map<int, std::map<int, Vec3>> crownSymLast_;
   std::map<int, Vec3> attLast_;
-  struct SlideDrag { int a = -1; std::vector<Vec3> poly; bool moved = false; } sl_;
+  // (conn: the connector slid along — the anchor one of its own: kept in its place among the others as it passes them; onto:
+  // another anchor of it the slid one is let go on — the two become one root (05.12))
+  struct SlideDrag { int a = -1; std::vector<Vec3> poly; bool moved = false; int conn = -1; std::map<int, double> at; int onto = -1; } sl_;
   void syncCrowns();
   void crownFrame();                                     // (beforeFrame: symmetric crowns, attached anchors)
+public:
+  // ⟆ Pose lock: the lock's core made (if it has none) and picked; the cores shown only while the tool is on
+  void poseOpen(int lock);
+  void poseSetWidth(int core, const std::vector<int>& anchors, double w, bool done);   // (the lock's thickness at those core anchors)
+  void poseShow(bool on);
+private:
   bool crownPress(QMouseEvent* e, int a);                // Ctrl + drag along a connector, the crown tool's click → handled
   void slideMove(const QPointF& m);
+  void slideRelease();                                   // (on another root — joined; a click — detached; else the slide kept)
   void checkAttach(int a, const QPointF& m);             // an anchor end dropped near a connector: attach it?
   QString autoAttachEnds(int curve);                     // a drawn curve's ends placed on a crown connector: attached to it (on its anchor — that anchor shared)
-  crown::HeadHit headHitFn() const;
+  crown::HeadHit headHitFn(bool shapesOnly = true) const;   // (shapesOnly: Head Collision's sphere / capsule / head only — what the Crown and the Hair Guide are fitted on)
   std::map<int, TubeDraw> tubes_;
   std::map<int, QByteArray> tubeSig_;
   int tubesRev_ = 0, tubesSeen_ = -1;
@@ -1802,12 +1964,13 @@ private:
   int scutDrag_ = -1;
   bool paintProjDrag_ = false; float paintScale_ = 1; QPointF paintTex_, paintLast_; bool paintToolDrag_ = false; int pvSelRev_ = 1; mutable int pvSelSegRev_ = 0; mutable std::vector<std::array<int, 3>> pvSelSeg_;
   bool paintInv_ = false;                                // (the stroke going erases: Ctrl / the pen turned over at its press)
+  bool lightDrag_ = false;
   bool rollDrag_ = false; QPointF rollAt_; double rollRaw_ = 0, rollDone_ = 0;   // (the Paint room: R held + drag rolls the view)
   bool paintDrag_ = false; bool paintPress(QMouseEvent* e); bool paintMove(const QPointF& m); bool paintRelease();
-  bool paintAdj_ = false, paintAdjHard_ = false, altPickArm_ = false; QPointF paintAdjAt_, altPickAt_;           // (an RMB drag setting the brush's size / opacity: where it began)
+  bool paintAdj_ = false, paintAdjHard_ = false, altPickArm_ = false; QPointF paintAdjAt_, altPickAt_; double paintAdjMove_ = 0; QElapsedTimer paintAdjT_;           // (an RMB drag setting the brush's size / opacity: where it began)
   QPointF steady_; bool steadyOn_ = false;               // (Steady Stroke: where the brush is, on its string behind the pointer)
   void paintStrokeTo(const QPointF& m);                  // (the stroke on the model moved on to a screen point — by the projection or the texture point there)
-  float penP_ = 1; qint64 penT_ = -1000000; bool penEraser_ = false, penDown_ = false, penLine_ = false;   // (the last pen event: its pressure, when (ms), its tip, touching; penLine_ — a tool's line being laid: no pressure)
+  float penP_ = 1; qint64 penT_ = -1000000; bool penEraser_ = false, penDown_ = false, penLine_ = false, penUpRecent_ = false;   // (the last pen event: its pressure, when (ms), its tip, touching; penLine_ — a tool's line being laid: no pressure)
   int pvRev_ = 1; struct PvCache { qint64 key = -1; const PolyMesh* poly = nullptr; std::vector<char> blk; }; mutable std::map<int, PvCache> pvCache_;
   std::vector<char> pvVec(const Item& it, const char* all, const char* faces) const; void pvWrite(Item& it, const char* all, const char* faces, const std::vector<char>& v);
   int pvSetFaces(const QString& key, const Item& it, std::vector<char>& flags) const;   // 0 — nothing of the mesh is in the set, 1 — all of it, 2 — the flagged polygons
@@ -1842,6 +2005,7 @@ private:
   std::map<std::string, std::string> netSig_;            // the network names' signatures per group (NET_SIG)
 
   Drag drag_ = Drag::None;
+  QPointF penPressAt_; bool phantom_ = false;              // (where the pen last touched (global); a press the system replayed of the pen after it lifted — swallowed to its release)
   Qt::MouseButtons ignoreUp_;                            // (buttons pressed while another was held: their release ends nothing)
   QPointF last_, start_;
   AnchorDrag ad_;

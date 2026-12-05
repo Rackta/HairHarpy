@@ -3,6 +3,7 @@
 // Guidelines: a line dragged across a cocoon (a ring of it lies in the line's plane; g.on — kept in the cocoon's frame,
 // it follows the cocoon) and NURBS discs (two closed ring curves; on a cocoon, or in the scene through every cocoon).
 #include "scene/Edit.h"
+#include "core/Plural.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
 #include <QDateTime>
@@ -32,7 +33,7 @@ double cmaskAt(const std::vector<double>& M, double f) {
 std::pair<Vec3, Vec3> discBasis(const Vec3& N) {
   Vec3 u = std::abs(N.y) > 0.9 ? Vec3(1, 0, 0) : Vec3(0, 1, 0); u = (u - N * u.dot(N)).normalized(); return {u, N.cross(u)};
 }
-const QString NO_COCOON = QObject::tr("Shell modifiers go on a cocoon: select a cocoon (or its lock) — no cocoon yet? Make one with ◍ Cocoon");
+QString NO_COCOON() { return QObject::tr("Shell modifiers go on a cocoon: select a cocoon (or its lock) — no cocoon yet? Make one with ◍ Cocoon"); }   // (a function: a translation installed in main() is read — a constant was made before it)
 }  // namespace
 
 bool Viewport::shellBrushActive() const {
@@ -70,7 +71,7 @@ void Viewport::touchShellMods(const std::vector<int>& mods) {
 // one Density (or Parent influence) per cocoon: added to the targeted cocoons (one there already — its setting is set
 // again, its mask stays)
 std::vector<int> Viewport::addShellMods(const QString& type, const QJsonObject& def, const QString& name) {
-  auto ks = shellTargets(); if (ks.empty()) { ui::toast(NO_COCOON); return {}; }
+  auto ks = shellTargets(); if (ks.empty()) { ui::toast(NO_COCOON()); return {}; }
   std::vector<int> made; ItemType t = itemTypeFromString(type);
   runEdit([&](Scene& s, Selection& sel, const CurveCache&) {
     for (int kid : ks) {
@@ -216,7 +217,7 @@ void Viewport::createCocoonGuide(const QPointF& A, const QPointF& B) {
   auto ks = shellTargets(); std::vector<std::pair<int, CocoonGeo>> geo;
   for (int k : ks) { CocoonGeo G = cs->geo(k); if (G.N >= 3) geo.push_back({k, G}); }
   if (geo.empty()) { bool any = false; for (auto& [id, it] : scene_->items) if (it.type == ItemType::Cocoon) any = true;
-    ui::toast(any ? tr("Select the cocoon first (in the Cocoons section or in the viewport), then drag the line across it") : NO_COCOON); return; }
+    ui::toast(any ? tr("Select the cocoon first (in the Cocoons section or in the viewport), then drag the line across it") : NO_COCOON()); return; }
   Projector P = projector(); QPointF M = (A + B) / 2;
   struct Pick { int k; double f, z, d; };
   std::vector<std::pair<Pick, CocoonGeo*>> picks;
@@ -261,7 +262,7 @@ void Viewport::createCocoonGuide(const QPointF& A, const QPointF& B) {
     sel.anchors.clear(); sel.items.clear(); for (int k : cks) sel.items.push_back(k); for (int g : made) sel.items.push_back(g);
     QStringList names; for (int k : cks) names << s.item(k)->name;
     return (made.size() > 1 ? tr("%1 linked guide lines — on %2").arg(made.size()).arg(names.join(", ")) : tr("Guide line on %1 — a ring lies in its plane").arg(names[0]))
-         + (ruled.isEmpty() ? QString() : tr(". Where %1 take%2 the loops of a parent / linked cocoon, theirs rule there").arg(ruled.join(", ")).arg(ruled.size() > 1 ? "" : "s"))
+         + (ruled.isEmpty() ? QString() : tr(". Where %1 take%2 the loops of a parent / linked cocoon, theirs rule there").arg(ruled.join(", ")).arg(ruled.size() > 1 ? "" : hm::pl("s")))
          + (along.isEmpty() ? QString() : tr(". Along %1, not across — none there").arg(along.join(", ")));
   }, false);
   if (!made.empty()) touchShellMods(made);
@@ -321,7 +322,7 @@ int Viewport::discOnCocoon(int k, double f) {
 int Viewport::sceneDiscAt(std::optional<double> y) {
   CocoonSystem* cs = hair_.cocoonSystem(); Box3 box; bool any = false;
   if (cs) for (auto& [id, it] : scene_->items) if (it.type == ItemType::Cocoon) { CocoonGeo G = cs->geo(id); if (G.N >= 3) { any = true; for (auto& p : G.c) box.expand(p); } }
-  if (!any) { ui::toast(NO_COCOON); return -1; }
+  if (!any) { ui::toast(NO_COCOON()); return -1; }
   Vec3 c = box.center(), sz = box.size(); double r = 0.6 * std::hypot(sz.x, sz.z) + sceneScale(*scene_) * 0.02;
   if (y) c.y = *y;
   int g = -1;

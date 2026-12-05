@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -260,10 +261,16 @@ Vec3 Network::leaveDir(const Item& c, int a) const {
   return d.lengthSq() > 1e-14 ? d.normalized() : d;
 }
 
-std::vector<NetPath> Network::curvePaths(const std::vector<int>& sel, bool all) const {
-  std::vector<const Item*> net; for (const Item* c : curves()) if (segNet(*c) && c->anchors.size() >= 2 && (all || sc_.isVisible(*c))) net.push_back(c);
-  std::unordered_map<int, std::vector<const Item*>> ends;
-  for (const Item* c : net) for (int a : {c->anchors.front(), c->anchors.back()}) { auto& l = ends[a]; if (std::find(l.begin(), l.end(), c) == l.end()) l.push_back(c); }
+std::vector<NetPath> Network::curvePaths(const std::vector<int>& sel, bool all, const std::set<int>* only, const std::set<int>* skip) const {
+  auto build = [&](std::unordered_map<int, std::vector<const Item*>>& E) {
+    for (const Item* c : curves()) if (segNet(*c) && c->anchors.size() >= 2 && (all || sc_.isVisible(*c)) && (!only || only->count(c->id)) && (!skip || !skip->count(c->id)))
+      for (int a : {c->anchors.front(), c->anchors.back()}) { auto& l = E[a]; if (std::find(l.begin(), l.end(), c) == l.end()) l.push_back(c); }
+  };
+  std::unordered_map<int, std::vector<const Item*>> own;
+  const bool kept = keepEnds_ && !only && !skip;
+  if (kept) { const int k = all ? 1 : 0; if (!endsOk_[k]) { build(endsKept_[k]); endsOk_[k] = true; } }
+  else build(own);
+  const auto& ends = kept ? endsKept_[all ? 1 : 0] : own;
   auto other = [](const Item& c, int a) { return c.anchors.front() == a ? c.anchors.back() : c.anchors.front(); };
   using Walk = std::vector<std::pair<const Item*, int>>;
   std::function<std::vector<Walk>(const Item*, int, std::set<const Item*>&, int)> walk = [&](const Item* c, int a, std::set<const Item*>& used, int depth) {
@@ -550,15 +557,16 @@ int Network::joinThroughNodes() {
 
 // ---------- the network names ----------
 
-std::map<int, QString> Network::netNamePlan(int gid) {
+std::map<int, QString> Network::netNamePlan(int gid, const CurveCache* given) {
   std::map<int, QString> out; std::vector<int> outOrder;
   auto setOut = [&](int id, const QString& nm) { if (!out.count(id)) outOrder.push_back(id); out[id] = nm; };
   std::vector<const Item*> cs;
   for (const Item* c : curves()) if (c->parent == gid && c->seg && segNet(*c) && c->anchors.size() >= 2) cs.push_back(c);
   if (cs.empty() || !isNewLogic(*cs[0])) return out;
   // (the paths go by the curves' shapes as they are now — sampled afresh)
-  CurveCache fresh = sampleAllCurves(sc_);
-  Network fn(sc_, fresh, sel_, asel_);
+  CurveCache own; if (!given) own = sampleAllCurves(sc_);
+  const CurveCache& fresh = given ? *given : own;
+  Network fn(sc_, fresh, sel_, asel_); fn.keepEnds_ = true;
   std::vector<NetPath> strands; std::set<std::string> seenP;
   for (const Item* c : cs) for (auto& p : fn.curvePaths({c->id})) { std::vector<int> k; for (auto& s : p) k.push_back(s.c); if (seenP.insert(joinIds(k)).second) strands.push_back(p); }
   auto other = [&](int cid, int a) { const Item* c = sc_.item(cid); return c->anchors.front() == a ? c->anchors.back() : c->anchors.front(); };
@@ -651,22 +659,32 @@ bool Network::autoNetNames(std::map<std::string, std::string>& netSig) {
   static const QRegularExpression NET_AUTO(
       R"(^((curve|trunk|surface|average curve)\b[\s\d.]*((copy|part|mirror|cut)[\s\d]*)*|C_[\dx,\-]+[a-z]*(\.\d+)*(\s+(copy|part|mirror)[\s\d]*)*|S_[\dxa-z,\-+]+_[\dxa-z,\-+]+(\s+(copy|part|mirror)[\s\d]*)*)$)",
       QRegularExpression::CaseInsensitiveOption);
-  bool ch = false;
+  bool ch = false; std::optional<CurveCache> fresh;
   std::vector<int> gs{-1}; for (auto& [id, it] : sc_.items) if (it.type == ItemType::Group) gs.push_back(id);
   std::sort(gs.begin() + 1, gs.end(), [&](int a, int b) { return sc_.item(a)->order < sc_.item(b)->order; });
+  // (each group's curves and walls, in their order, sorted out once — before, two passes over every curve and one over every wall per
+  // group, on every commit)
+  std::unordered_map<int, std::vector<const Item*>> segBy, pathBy, surfBy;
+  for (const Item* c : curves()) { if (c->seg && !c->junc) segBy[c->parent].push_back(c); if (c->hasPath()) pathBy[c->parent].push_back(c); }
+  for (const Item* s : surfaces()) surfBy[s->parent].push_back(s);
   for (int gid : gs) {
     if (gid >= 0) { const Item* g = sc_.item(gid); if (g->raw.value("guidesGroup").toBool() || g->raw.value("meshesGroup").toBool() || g->raw.value("importGroup").toBool()) continue; }
     std::string key = gid >= 0 ? std::to_string(gid) : "root";
-    std::vector<const Item*> cs; for (const Item* c : curves()) if (c->parent == gid && c->seg && !c->junc) cs.push_back(c);
+    static const std::vector<const Item*> none;
+    auto of = [&](const std::unordered_map<int, std::vector<const Item*>>& m) -> const std::vector<const Item*>& { auto f = m.find(gid); return f == m.end() ? none : f->second; };
+    const auto& cs = of(segBy);
     if (cs.empty()) { netSig.erase(key); continue; }
     std::string sig;
     for (size_t i = 0; i < cs.size(); i++) { if (i) sig += '|'; sig += std::to_string(cs[i]->id) + ':' + std::to_string(cs[i]->anchors.front()) + '-' + std::to_string(cs[i]->anchors.back()); }
     sig += '#'; bool first = true;
-    for (const Item* s : surfaces()) if (s->parent == gid) { if (!first) sig += '|'; first = false; sig += std::to_string(s->id) + ':' + std::to_string(s->a) + '-' + std::to_string(s->b); }
+    for (const Item* s : of(surfBy)) { if (!first) sig += '|'; first = false; sig += std::to_string(s->id) + ':' + std::to_string(s->a) + '-' + std::to_string(s->b); }
     sig += '#'; first = true;
-    for (const Item* c : curves()) if (c->hasPath() && c->parent == gid) { if (!first) sig += '|'; first = false; std::vector<int> r; for (auto& p : c->path) r.push_back(p[0]); sig += std::to_string(c->id) + ':' + joinIds(r); }
+    for (const Item* c : of(pathBy)) { if (!first) sig += '|'; first = false; std::vector<int> r; for (auto& p : c->path) r.push_back(p[0]); sig += std::to_string(c->id) + ':' + joinIds(r); }
     auto f = netSig.find(key); if (f != netSig.end() && f->second == sig) continue;
-    for (auto& [id, nm] : netNamePlan(gid)) { Item* it = sc_.item(id); if (it->name != nm && NET_AUTO.match(it->name.trimmed()).hasMatch()) { it->name = nm; ch = true; } }
+    // (every curve sampled once for all the groups: renames change no shape — before, once per group, a project opened with
+    // 180 groups sampled its 3 000 curves 180 times, 03.12)
+    if (!fresh) fresh = sampleAllCurves(sc_);
+    for (auto& [id, nm] : netNamePlan(gid, &*fresh)) { Item* it = sc_.item(id); if (it->name != nm && NET_AUTO.match(it->name.trimmed()).hasMatch()) { it->name = nm; ch = true; } }
     netSig[key] = sig;
   }
   return ch;

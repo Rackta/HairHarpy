@@ -29,7 +29,7 @@ double segDist(double px, double py, double ax, double ay, double bx, double by)
 // the edge of polygon f a loop crosses: a quad — the pair of opposite sides the pointer is relatively nearer to (about
 // as near to both — the long way round: across the pair further apart, so a thin strip is walked along); else the
 // nearest side
-int Viewport::loopEdgeAt(int m, int f, const QPointF& mp) const {
+int Viewport::loopEdgeAt(int m, int f, const QPointF& mp, bool nearest) const {
   const Item* it = scene_->item(m); if (!it || f < 0) return -1;
   auto T = topo::ttopo(baseSp(*it)); if (f >= T->nf) return -1;
   const auto W = tWorld(m); Projector P = projector();
@@ -37,7 +37,7 @@ int Viewport::loopEdgeAt(int m, int f, const QPointF& mp) const {
   std::vector<double> d(static_cast<size_t>(n));
   for (int k = 0; k < n; k++) { ScreenPt a = P.toScreen(W[size_t(T->fv[size_t(s + k)])]), b = P.toScreen(W[size_t(T->fv[size_t(s + (k + 1) % n)])]); d[size_t(k)] = segDist(mp.x(), mp.y(), a.x, a.y, b.x, b.y); }
   int best = 0; for (int k = 1; k < n; k++) if (d[size_t(k)] < d[size_t(best)]) best = k;
-  if (n == 4) {
+  if (n == 4 && !nearest) {                                      // (nearest: the side the pointer is nearest, as the 3D Coat plugin's Loop — the Paint room)
     const double wa = d[0] + d[2], wb = d[1] + d[3], ra = std::min(d[0], d[2]) / std::max(1e-9, wa), rb = std::min(d[1], d[3]) / std::max(1e-9, wb);
     const bool pairA = std::abs(ra - rb) < 0.12 ? wa > wb : ra < rb;
     best = pairA ? (d[0] <= d[2] ? 0 : 2) : (d[1] <= d[3] ? 1 : 3);
@@ -48,11 +48,15 @@ int Viewport::loopEdgeAt(int m, int f, const QPointF& mp) const {
 // Loop / Ring from the element under the pointer, in the mode's elements
 std::vector<int> Viewport::tLoopOf(int m, const TopoPick& r, const QPointF& mp, bool ring, char key0) const {
   const Item* it = scene_->item(m); if (!it) return {};
-  auto Tp = topo::ttopo(baseSp(*it)); const auto& T = *Tp; const bool givenE = key0 == 'F'; const char key = givenE ? 'f' : key0 ? key0 : tKey();   // ('F': the polygons, across the side r.e given — the Paint room's preview)
-  const bool mine = tsel_.id == m;
-  auto badF = [&](int f) { const int n = T.faceSize(f); return (tset.loopStopTri && n == 3) || (tset.loopStopNgon && n > 4); };
+  auto Tp = topo::ttopo(baseSp(*it)); const auto& T = *Tp; const bool givenE = key0 == 'F'; const char key = givenE || key0 == 'P' ? 'f' : key0 ? key0 : tKey();   // ('F': the polygons, across the side r.e given — the Paint room's preview; 'P': the Paint room's model, by the pointer)
+  // (01.12, the author: "Fill ignores the selection — I picked a loop to take a lock, Fill takes the whole object": the Paint room's loop
+  //  stopped where the Topology room's settings said — Stop before seam cut the loop round a lock unwrapped as several strips after 3
+  //  polygons, and Fill went round the bit. The Paint room's loop is the 3D Coat plugin's: round until a border, the hidden or itself)
+  const bool paintLoop = key0 == 'F' || key0 == 'P';
+  const bool mine = tsel_.id == m && !paintLoop;
+  auto badF = [&](int f) { if (paintLoop) return false; const int n = T.faceSize(f); return (tset.loopStopTri && n == 3) || (tset.loopStopNgon && n > 4); };
   // (Stop at a seam / a crease: the walk ends before an edge that is one — the flags per edge, made once)
-  std::vector<char> blockE; if (tset.loopStopSeam || tset.loopStopCrease) { blockE.assign(size_t(T.ne), 0); const PolyMesh* BM = baseOf(*it);
+  std::vector<char> blockE; if (!paintLoop && (tset.loopStopSeam || tset.loopStopCrease)) { blockE.assign(size_t(T.ne), 0); const PolyMesh* BM = baseOf(*it);
     if (tset.loopStopSeam) { const auto sf = uv::seamFlags(*BM, T); for (int e = 0; e < T.ne; e++) if (sf[size_t(e)]) blockE[size_t(e)] = 1; }
     if (tset.loopStopCrease) for (const auto& c : BM->creases) if (c.w > 0) { const int e = T.edgeOf(c.a, c.b); if (e >= 0) blockE[size_t(e)] = 1; } }
   auto blocked = [&](int e) { return !blockE.empty() && blockE[size_t(e)]; };
@@ -118,7 +122,9 @@ std::vector<int> Viewport::tLoopOf(int m, const TopoPick& r, const QPointF& mp, 
   auto vertsOf = [&](const std::vector<int>& es) { std::set<int> vs; for (int e : es) { vs.insert(T.ea[size_t(e)]); vs.insert(T.eb[size_t(e)]); } return std::vector<int>(vs.begin(), vs.end()); };
   if (key == 'f') {
     if (r.f < 0) return {};
-    int e = givenE ? r.e : loopEdgeAt(m, r.f, mp); if (e < 0) return {r.f};
+    // (the Paint room: across the side nearest the pointer — on a lock's long thin polygons that is a long side, so the loop goes round the
+    //  lock; the Topology room's "the long way round" walked the lock from root to tip — 01.12)
+    int e = givenE ? r.e : loopEdgeAt(m, r.f, mp, paintLoop); if (e < 0) return {r.f};
     if (ring) { const int s = T.fo[size_t(r.f)], n = T.faceSize(r.f); for (int k = 0; k < n; k++) if (T.ce[size_t(s + k)] == e) { e = T.ce[size_t(s + (k + 1) % n)]; break; } }   // (the other way)
     return faceLoop(r.f, e);
   }

@@ -59,9 +59,9 @@ void Viewport::tbPress(const QPointF& mp, bool shift, bool ctrl, int kind, doubl
   }
   if (tb_.meshes.empty()) { ui::hud(tr("Nothing under the brush"), 900); return; }
   td_ = {}; td_.type = 8; drag_ = Drag::Topo;
-  const char* names[] = {"", "Smooth", "Relax", "Inflate", "Shrink", "Pinch", "Along the normals"};
-  if (alongN && tb_.kind != 6) ui::hud(tr("%1 — along the normals").arg(tr(names[tb_.kind]))); else
-  ui::hud(tb_.kind ? tr(names[tb_.kind]) : tset.brushMode == "screen" ? tr("Move (screen)") : tset.brushMode == "surface" ? tr("Move along the surface") : tr("Move along the surface — this mesh only"));
+  const char* names[] = {"", QT_TRANSLATE_NOOP("QObject", "Smooth"), QT_TRANSLATE_NOOP("QObject", "Relax"), QT_TRANSLATE_NOOP("QObject", "Inflate"), QT_TRANSLATE_NOOP("QObject", "Shrink"), QT_TRANSLATE_NOOP("QObject", "Pinch"), QT_TRANSLATE_NOOP("QObject", "Along the normals")};
+  if (alongN && tb_.kind != 6) ui::hud(tr("%1 — along the normals").arg(QObject::tr(names[tb_.kind]))); else
+  ui::hud(tb_.kind ? QObject::tr(names[tb_.kind]) : tset.brushMode == "screen" ? tr("Move (screen)") : tset.brushMode == "surface" ? tr("Move along the surface") : tr("Move along the surface — this mesh only"));
   if (tb_.kind) tbMove(mp);
 }
 

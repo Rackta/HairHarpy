@@ -7,6 +7,9 @@
 #include "ui/Pie.h"
 #include "view/Viewport.h"
 #include "view/Picking.h"
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QTimer>
 #include <QFont>
 #include <QObject>
 #include <QPainter>
@@ -35,6 +38,13 @@ QPointF snap45(const QPointF& a, const QPointF& b) {
   const double ang = std::round(std::atan2(d.y(), d.x()) / (3.14159265358979 / 4)) * (3.14159265358979 / 4); return a + QPointF(std::cos(ang), std::sin(ang)) * L;
 }
 // the active layer to draw into (a paint layer with pixels, not locked), its picture as it was kept for Ctrl+Z
+// (30.11: the map a tool writes into — the one shown, when the layer is a paint layer and that is a colour or mask map; else its own. The
+//  fill, the region, the stamp, the text went into the layer's own map while another was shown: "the fill does not work")
+// (30.11 rec 19:35, the author: "the Shadow mask's mode on, yet the fill filled the colour (whose mode is off)" — a tool writes the map the
+//  palette paints, by the modes' priorities (the base colour when its mode is on, else the map shown if written, else the maps on), not
+//  the map shown)
+Channel toolMap(PaintSession* s, const Layer& l) { const Channel p = s->paletteMap(); return l.kind == LayerKind::Paint && p != Channel::Count && mapInfo(p).storage == Storage::Colour ? p : l.channel; }
+QImage& imgOf(PaintSession* s, Layer* l) { const Channel c = toolMap(s, *l); if (c == l->channel) return l->image; QImage* m = s->doc.ensureMap(l->id, c); return m ? *m : l->image; }
 paint::Layer* layerToEdit(PaintSession* s, QImage* before) {
   Layer* l = s->active();
   if (!l || l->kind != LayerKind::Paint) { ui::toast(QObject::tr("Select a paint layer first")); return nullptr; }
@@ -43,37 +53,52 @@ paint::Layer* layerToEdit(PaintSession* s, QImage* before) {
   if (s->editMask) { ui::toast(QObject::tr("The mask is being painted: this tool works on the layer itself — click the layer's picture in its row first")); return nullptr; }   // (the tool writes the picture, never the mask: refused rather than laid where the user does not look)
   if (l->image.isNull()) s->doc.ensurePixels(l->id);
   if (l->image.isNull()) return nullptr;
-  *before = l->image; PaintSession::Undo u; u.layer = l->id; u.img = *before; s->pushUndo(std::move(u));
+  const Channel c = toolMap(s, *l); *before = imgOf(s, l); PaintSession::Undo u; u.layer = l->id; u.img = *before; u.ch = c != l->channel ? int(c) : -1; s->pushUndo(std::move(u));
   return l;
 }
 }  // namespace
 
 // ---- a filled shape ----
 namespace {
-bool isLinearLive(const paint::Layer* l) { return l && l->kind == paint::LayerKind::Fill && l->gradLive && l->liveKind != QLatin1String("spheres") && l->liveKind != QLatin1String("curve"); }
+bool isLinearLive(const paint::Layer* l) { return l && l->kind == paint::LayerKind::Fill && l->gradLive && l->liveKind != QLatin1String("spheres") && l->liveKind != QLatin1String("curve") && l->liveKind != QLatin1String("strands"); }
 bool isCurveLive(const paint::Layer* l) { return l && l->kind == paint::LayerKind::Fill && l->gradLive && l->liveKind == QLatin1String("curve"); }
 bool isSpheres(const paint::Layer* l) { return l && l->kind == paint::LayerKind::Fill && l->gradLive && l->liveKind == QLatin1String("spheres"); }
-QColor inkOf(PaintSession* s, const paint::Layer& l) { QColor c = s->color; if (mapInfo(l.channel).gray) { const int g = qGray(c.rgb()); c = QColor(g, g, g); } c.setAlphaF(std::clamp(double(s->brush.opacity), 0.0, 1.0)); return c; }
+QColor inkOf(PaintSession* s, const paint::Layer& l) { QColor c = s->color; if (toolMap(s, l) == Channel::FaceSdf) c = s->inkOf(Channel::FaceSdf); /* (the SDF: black shadow on a step, the white face on the base) */ if (mapInfo(toolMap(s, l)).gray) { const int g = qGray(c.rgb()); c = QColor(g, g, g); } c.setAlphaF(std::clamp(double(s->brush.opacity), 0.0, 1.0)); return c; }
 // the polygons' texels as a coverage of the texture (255 — theirs, a texel past their edges too: no gap along a seam); box — their bounds
 QImage facesCoverage(const std::vector<Viewport::PvProj>& faces, int W, int H, QRect* box) {
+  // (30.11 rec 21:58: a part's fill took 1 s — every polygon outlined with a 2 px pen, a path stroked thousands of times. The polygons are
+  //  filled with no pen and the coverage grown by one texel round them — the same texels)
   QImage cov(W, H, QImage::Format_Grayscale8); cov.fill(0); QRectF bb;
-  { QPainter p(&cov); p.setRenderHint(QPainter::Antialiasing, false); p.setPen(QPen(Qt::white, 2)); p.setBrush(Qt::white);
+  { QPainter p(&cov); p.setRenderHint(QPainter::Antialiasing, false); p.setPen(Qt::NoPen); p.setBrush(Qt::white);
     for (const auto& f : faces) { QPolygonF poly; for (const QPointF& q : f.uv) poly << QPointF(q.x() * W, q.y() * H); p.drawPolygon(poly); bb = bb.united(poly.boundingRect()); } }
-  if (box) *box = bb.toAlignedRect().adjusted(-2, -2, 2, 2).intersected(cov.rect());
+  const QRect bx = bb.toAlignedRect().adjusted(-2, -2, 2, 2).intersected(cov.rect());
+  if (!bx.isEmpty()) {                                           // (one texel round: across, then down)
+    const int x0 = bx.left(), x1 = bx.right(), y0 = bx.top(), y1 = bx.bottom(); std::vector<uchar> row(size_t(bx.width()));
+    for (int y = y0; y <= y1; y++) { uchar* r = cov.scanLine(y); for (int x = x0; x <= x1; x++) row[size_t(x - x0)] = r[x];
+      for (int x = x0; x <= x1; x++) { const size_t i = size_t(x - x0); uchar v = row[i]; if (i > 0) v = std::max(v, row[i - 1]); if (i + 1 < row.size()) v = std::max(v, row[i + 1]); r[x] = v; } }
+    std::vector<uchar> prev(size_t(bx.width())), cur(size_t(bx.width()));
+    for (int x = x0; x <= x1; x++) prev[size_t(x - x0)] = 0;
+    for (int y = y0; y <= y1; y++) { uchar* r = cov.scanLine(y); for (int x = x0; x <= x1; x++) cur[size_t(x - x0)] = r[x];
+      const uchar* nx = y < y1 ? cov.constScanLine(y + 1) : nullptr;
+      for (int x = x0; x <= x1; x++) { const size_t i = size_t(x - x0); uchar v = std::max(cur[i], prev[i]); if (nx) v = std::max(v, nx[x]); r[x] = v; }
+      std::swap(prev, cur); } }
+  if (box) *box = bx;
   return cov;
 }
 }
 
 PaintTools::PaintTools(PaintSession* s, Viewport* vp, PaintCanvas* cv) : s_(s), vp_(vp), cv_(cv) {
   vp_->paintToolInput = [this](int ph, const QPointF& m, Qt::KeyboardModifiers md) { return onView(ph, m, md); };
+  vp_->paintEmptyOrbits = [this] { return s_->tool == "fill" || s_->tool == "text" || flowDraw; };   // (01.12: drawing a flow — off the model the camera turns)
   vp_->paintToolKey = [this](int k) { return key(k); };
   vp_->paintToolOverlay = [this](std::vector<Viewport::Overlay>& out) {
     auto add = [&](const std::vector<QPointF>& pts, bool closed, const QColor& c = QColor(0xff, 0xff, 0xff)) { if (pts.size() < 2) return; std::vector<std::pair<double, double>> q; for (const QPointF& p : pts) q.push_back({p.x(), p.y()}); out.push_back({q, c, closed}); };
     const QString g = gesture();
-    if (vdrag_ && (g == "rect" || g == "ellipse")) add(figure(va_, vb_, g), true);
+    if (vdrag_ && s_->ringPlace) add(figure(va_, vb_, "rect"), true, QColor(0xff, 0xe0, 0x80));
+    else if (vdrag_ && (g == "rect" || g == "ellipse")) add(figure(va_, vb_, g), true);
     if (vdrag_ && g == "lasso") add(lasso_, true);
     if (vdrag_ && g == "fill" && fillGradient && !isSpheres(s_->active())) add({va_, vb_}, false);
-    if (vdrag_ && g == "fill" && fillCurve) add(curveScr_, false);
+    if (vdrag_ && ((g == "fill" && fillCurve) || flowDraw)) add(curveScr_, false);
     if (s_->tool == "fill" && isCurveLive(s_->active())) {          // (the active curve gradient's curve on the model: the start ringed)
       std::vector<QPointF> q; for (const auto& c : s_->active()->curve) if (const auto sp = vp_->paintAnchorScreen({Vec3(c[0], c[1], c[2]), {}, -1})) q.push_back(*sp);
       add(q, false, QColor(255, 255, 255, 190));
@@ -134,11 +159,11 @@ void PaintTools::pieceApply() {
   if (pieceNewLayer && src) { s_->layer = s_->doc.addPaint(src->channel, src->name + QObject::tr(" (piece)"), src->id); emit s_->layersChanged(); emit s_->activeChanged(); }
   else s_->setLayer(pc.layer);
   QImage before; Layer* l = layerToEdit(s_, &before); if (!l) { cv_->update(); return; }
-  if (l->image.format() != QImage::Format_ARGB32) { s_->undoStroke(); cv_->update(); return; }
+  if (imgOf(s_, l).format() != QImage::Format_ARGB32) { s_->undoStroke(); cv_->update(); return; }
   if (cv_->strokeBegan) cv_->strokeBegan();
-  { QPainter p(&l->image); p.setRenderHints(QPainter::SmoothPixmapTransform | QPainter::Antialiasing); p.setTransform(T); p.drawImage(0, 0, pc.img); }
-  const QRect box = T.mapRect(QRectF(0, 0, pc.img.width(), pc.img.height())).toAlignedRect().adjusted(-2, -2, 2, 2).intersected(l->image.rect());
-  if (cv_->clip) cv_->clip(l->image, before, box);
+  { QPainter p(&imgOf(s_, l)); p.setRenderHints(QPainter::SmoothPixmapTransform | QPainter::Antialiasing); p.setTransform(T); p.drawImage(0, 0, pc.img); }
+  const QRect box = T.mapRect(QRectF(0, 0, pc.img.width(), pc.img.height())).toAlignedRect().adjusted(-2, -2, 2, 2).intersected(imgOf(s_, l).rect());
+  if (cv_->clip) cv_->clip(imgOf(s_, l), before, box);
   emit s_->pixelsChanged({}); cv_->update();
 }
 
@@ -173,7 +198,17 @@ bool PaintTools::onView(int ph, const QPointF& m, Qt::KeyboardModifiers md) {
   if (s_->gradPick && ph <= 2) {                                 // (a live gradient's point waiting: the click puts it there, whatever the tool)
     if (ph == 2) { const int k = s_->gradPick; s_->gradPick = 0; if (setGradEnd(k, m)) ui::toast(k == 1 ? QObject::tr("The gradient's start is here") : QObject::tr("The gradient's end is here")); else ui::toast(QObject::tr("Click on the model to put the point")); emit s_->layersChanged(); }
     return true; }
-  if (g == "stroke") return false;
+  if (s_->ringPlace && ph <= 2 && !(md & (Qt::AltModifier | Qt::ControlModifier))) {   // (03.12: a piece of the ring — a rectangle over the hair)
+    const Layer* rl = s_->active(); if (!rl || !rl->gradLive || rl->liveKind != QLatin1String("ring")) { s_->ringPlace = false; return false; }
+    if (ph == 0) { va_ = vb_ = m; vdrag_ = true; } else if (ph == 1 && vdrag_) vb_ = m; else if (ph == 2 && vdrag_) { vdrag_ = false; vb_ = m; ringPiece(va_, vb_); }
+    vp_->paintOverlayChanged(); return true; }
+  if (flowDraw && ph <= 2 && !(md & (Qt::AltModifier | Qt::ControlModifier))) {   // (a hair flow's curve: root → tip, on the model)
+    auto take = [&](const QPointF& p) { if (const auto a = vp_->paintAnchorAt(p, true)) { curve3_.push_back(a->p); curveScr_.push_back(p); } };
+    if (ph == 0) { curve3_.clear(); curveScr_.clear(); vdrag_ = true; take(m); }
+    else if (ph == 1 && vdrag_) { if (curveScr_.empty() || std::hypot(m.x() - curveScr_.back().x(), m.y() - curveScr_.back().y()) > 5) take(m); }
+    else if (ph == 2 && vdrag_) { vdrag_ = false; take(m); if (curve3_.size() >= 2 && onFlowCurve) onFlowCurve(curve3_, curveScr_); else ui::toast(QObject::tr("Draw along a strand on the model, from its root to its tip")); curve3_.clear(); curveScr_.clear(); }
+    vp_->paintOverlayChanged(); return true; }
+  if (g == "stroke" && !flowDraw) return false;
   if (ph == 4) { if (g == "polyline" && linePoints() > 0) { vhover_ = m; hoverOn_ = true; vp_->paintOverlayChanged(); }
     vp_->pvHoverAt(m, t == "select" ? selKind : QString()); return false; }   // (Loop / Ring / Fill: what a click takes, shown under the pointer)
   if (g == "rect" || g == "ellipse") {                           // (a shape dragged: what the camera sees inside it takes the tool's effect — or its outline as a stroke)
@@ -245,7 +280,7 @@ bool PaintTools::onView(int ph, const QPointF& m, Qt::KeyboardModifiers md) {
     else if (ph == 1 && vdrag_) { if (curveScr_.empty() || std::hypot(m.x() - curveScr_.back().x(), m.y() - curveScr_.back().y()) > 5) take(m); }
     else if (ph == 2 && vdrag_) { vdrag_ = false; take(m); layCurveGradient(); curve3_.clear(); curveScr_.clear(); }
     vp_->paintOverlayChanged(); return true; }
-  if (t == "fill") { if (ph == 0) { va_ = vb_ = m; vdrag_ = true; } else if (ph == 1) vb_ = m; else if (ph == 2 && vdrag_) { vdrag_ = false; fillAt(va_, m, ctrl); } vp_->paintOverlayChanged(); return true; }
+  if (t == "fill") { if (ph == 0) { va_ = vb_ = m; vdrag_ = true; } else if (ph == 1) vb_ = m; else if (ph == 2 && vdrag_) { vdrag_ = false; fillAt(va_, m, ctrl != fillErase); } vp_->paintOverlayChanged(); return true; }
   if (t == "text") {
     if (ph != 2) return true;
     const auto uv = vp_->paintUvAt(m); if (!uv) { ui::toast(QObject::tr("Click on the model, on a polygon of the UV set painted")); return true; }
@@ -327,8 +362,8 @@ bool PaintTools::onTex(int ph, const QPointF& tp, Qt::KeyboardModifiers md) {
       else if (ph == 1 && tdrag_) { if (std::hypot(tp.x() - lasso_.back().x(), tp.y() - lasso_.back().y()) * cv_->zoom() > 2) lasso_.push_back(tp); }
       else if (ph == 2 && tdrag_) { tdrag_ = false;
         if (lasso_.size() >= 3) { Layer* l = s_->active();
-          if (!l || l->kind != LayerKind::Paint || l->image.isNull() || l->image.format() != QImage::Format_ARGB32) ui::toast(QObject::tr("Select a colour paint layer first — the piece is taken from it"));
-          else { QRect box; const QImage cov = texCoverage(lasso_, &box); QImage img = box.isEmpty() ? QImage() : l->image.copy(box); bool any = false;
+          if (!l || l->kind != LayerKind::Paint || imgOf(s_, l).isNull() || imgOf(s_, l).format() != QImage::Format_ARGB32) ui::toast(QObject::tr("Select a colour paint layer first — the piece is taken from it"));
+          else { QRect box; const QImage cov = texCoverage(lasso_, &box); QImage img = box.isEmpty() ? QImage() : imgOf(s_, l).copy(box); bool any = false;
             for (int y = 0; y < img.height(); y++) { QRgb* p = reinterpret_cast<QRgb*>(img.scanLine(y)); const uchar* c = cov.constScanLine(box.y() + y) + box.x(); for (int x = 0; x < img.width(); x++) { const int a = qAlpha(p[x]) * c[x] / 255; any |= a > 0; p[x] = qRgba(qRed(p[x]), qGreen(p[x]), qBlue(p[x]), a); } }
             if (!any) ui::toast(QObject::tr("The layer has nothing painted inside the outline"));
             else { piece_ = {}; piece_.on = true; piece_.img = img; piece_.cov = cov; piece_.box = box; piece_.layer = l->id; piece_.c = QRectF(box).center();
@@ -398,20 +433,20 @@ void PaintTools::applyCov(const QImage& cov, const QRect& box, bool inv) {
   if (t == "stamp" && s_->stampMode != 2) { ui::toast(QObject::tr("The Stamp's copy goes along a stroke — over a shape only the Patch works")); return; }
   if (t == "stamp") {                                          // (the patch over a shape: all of it filled from round it at once)
     QImage before; Layer* l = layerToEdit(s_, &before); if (!l) return;
-    if (l->image.format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("The Stamp works on a colour layer — not on a mask, the bump or the flow")); s_->undoStroke(); return; }
+    if (imgOf(s_, l).format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("The Stamp works on a colour layer — not on a mask, the bump or the flow")); s_->undoStroke(); return; }
     if (cv_->strokeBegan) cv_->strokeBegan();
     const int pad = std::clamp(std::max(box.width(), box.height()) / 2, 16, 512);
-    if (!paint::healRegion(l->image, before, cov, box, pad, s_->islands ? s_->islands() : nullptr)) ui::toast(QObject::tr("Nothing round the shape to fill it from — the whole island is inside it"));
-    if (cv_->clip) cv_->clip(l->image, before, box);
+    if (!paint::healRegion(imgOf(s_, l), before, cov, box, pad, s_->islands ? s_->islands() : nullptr)) ui::toast(QObject::tr("Nothing round the shape to fill it from — the whole island is inside it"));
+    if (cv_->clip) cv_->clip(imgOf(s_, l), before, box);
     emit s_->pixelsChanged(box); return; }
   QImage before; Layer* l = layerToEdit(s_, &before); if (!l) return;
-  if (l->image.format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("A region is filled in a colour or a mask map's layer — not in the bump or the flow")); s_->undoStroke(); return; }
+  if (imgOf(s_, l).format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("A region is filled in a colour or a mask map's layer — not in the bump or the flow")); s_->undoStroke(); return; }
   if (cv_->strokeBegan) cv_->strokeBegan();
   const float k = std::clamp(s_->brush.opacity, 0.f, 1.f); RegionOp op = inv ? RegionOp::Erase : RegionOp::Paint;
   if (t == "eraser") op = inv ? RegionOp::Paint : RegionOp::Erase; else if (t == "blur") op = RegionOp::Blur; else if (t == "recolor") op = s_->recolorOp;
-  paint::applyRegion(l->image, before, cov, QPoint(0, 0), box, op, inkOf(s_, *l), op == RegionOp::Paint ? 1.f : k);   // (Paint: the opacity is the ink's alpha already)
-  if (l->lockAlpha) for (int y = box.top(); y <= box.bottom(); y++) { QRgb* row = reinterpret_cast<QRgb*>(l->image.scanLine(y)); const QRgb* was = reinterpret_cast<const QRgb*>(before.constScanLine(y)); for (int x = box.left(); x <= box.right(); x++) { const int a0 = qAlpha(was[x]); row[x] = a0 ? qRgba(qRed(row[x]), qGreen(row[x]), qBlue(row[x]), a0) : was[x]; } }   // (the layer's transparency kept)
-  if (cv_->clip) cv_->clip(l->image, before, box);
+  paint::applyRegion(imgOf(s_, l), before, cov, QPoint(0, 0), box, op, inkOf(s_, *l), op == RegionOp::Paint ? 1.f : k);   // (Paint: the opacity is the ink's alpha already)
+  if (l->lockAlpha) for (int y = box.top(); y <= box.bottom(); y++) { QRgb* row = reinterpret_cast<QRgb*>(imgOf(s_, l).scanLine(y)); const QRgb* was = reinterpret_cast<const QRgb*>(before.constScanLine(y)); for (int x = box.left(); x <= box.right(); x++) { const int a0 = qAlpha(was[x]); row[x] = a0 ? qRgba(qRed(row[x]), qGreen(row[x]), qBlue(row[x]), a0) : was[x]; } }   // (the layer's transparency kept)
+  if (cv_->clip) cv_->clip(imgOf(s_, l), before, box);
   emit s_->pixelsChanged(box);
 }
 
@@ -444,6 +479,28 @@ void PaintTools::spheresAt(const QPointF& a, const QPointF& b, bool inv) {
     sp.r = like ? like->r : float(0.08 * vp_->pvSceneSize()); sp.hard = like ? like->hard : 0.3f; sp.col = QColor(s_->color.red(), s_->color.green(), s_->color.blue());
     for (int k = 0; k < 3; k++) sp.c[k] = float(A->p[k]); l->spheres.push_back(sp); s_->sphereSel = int(l->spheres.size()) - 1; }
   s_->edits++; vp_->paintOverlayChanged(); emit s_->layersChanged(); emit s_->pixelsChanged({});
+}
+
+// (03.12) a piece of the ring highlight: what of the hair the rectangle covers, seen from the head's centre — its turn round the head from
+// one side to the other, its top and its foot — one segment of the ring's shape laid there
+void PaintTools::ringPiece(const QPointF& a, const QPointF& b) {
+  Layer* l = s_->active(); if (!l || l->liveKind != QLatin1String("ring")) return;
+  double C[3], U[3], R[3], F[3]; if (!s_->doc.headFrameOf || !s_->doc.headFrameOf(C, U, R, F)) return;
+  const QRectF r = QRectF(a, b).normalized(); if (r.width() < 4 || r.height() < 4) { ui::toast(QObject::tr("Ring: drag a rectangle over the hair — the piece fills it")); return; }
+  std::vector<std::pair<double, double>> ae; double r0 = 1e30, r1 = 0; const double rad = 180.0 / M_PI;
+  for (int j = 0; j <= 10; j++) for (int i = 0; i <= 10; i++) { const QPointF p(r.left() + r.width() * i / 10, r.top() + r.height() * j / 10);
+    const auto A = vp_->paintAnchorAt(p); if (!A) continue; const double dx = A->p.x - C[0], dy = A->p.y - C[1], dz = A->p.z - C[2];
+    const double lx = dx * R[0] + dy * R[1] + dz * R[2], ly = dx * U[0] + dy * U[1] + dz * U[2], lz = dx * F[0] + dy * F[1] + dz * F[2];
+    ae.push_back({std::atan2(lx, lz) * rad, std::atan2(ly, std::hypot(lx, lz)) * rad}); const double dl = std::sqrt(lx * lx + ly * ly + lz * lz); r0 = std::min(r0, dl); r1 = std::max(r1, dl); }
+  if (ae.size() < 3) { ui::toast(QObject::tr("Ring: the rectangle should cover the hair")); return; }
+  const double ref = ae.front().first; double a0 = 1e9, a1 = -1e9, e0 = -1e9, e1 = 1e9;
+  for (auto [az, el] : ae) { az = ref + std::remainder(az - ref, 360.0); a0 = std::min(a0, az); a1 = std::max(a1, az); e0 = std::max(e0, el); e1 = std::min(e1, el); }
+  const QJsonObject P0 = l->ringP.isEmpty() ? Layer::ringDefaults() : l->ringP;
+  if (e0 - e1 < 1) { const double m = (e0 + e1) / 2, h = P0.value("height").toDouble(9); e0 = m + h / 2; e1 = m - h / 2; }
+  if (a1 - a0 < 1) { const double m = (a0 + a1) / 2; a0 = m - 3; a1 = m + 3; }
+  const double width = a1 - a0; a0 = std::remainder(a0, 360.0);
+  QJsonObject P = P0; QJsonArray pcs = P.value("pieces").toArray(); const double rm = 0.08 * r1; pcs.append(QJsonArray{a0, a0 + width, e0, e1, std::max(0.0, r0 - rm), r1 + rm}); P["pieces"] = pcs; l->ringP = P;
+  s_->edits++; emit s_->pixelsChanged({}); QTimer::singleShot(0, s_, [s = s_] { emit s->layersChanged(); });
 }
 
 // the curve drawn: smoothed and spaced evenly; a curve gradient layer made over the selected strands (none selected — the strands the
@@ -484,6 +541,7 @@ void PaintTools::fillAll() {
 }
 void PaintTools::fillAt(const QPointF& a, const QPointF& b, bool inv) {
   live_ = {};
+  if (!s_->freezePaint) if (const Channel so = s_->soloMap(); so != Channel::Count && so != Channel::Flow) { const int id = s_->soloLayer(true); if (id >= 0 && id != s_->layer) { s_->layer = id; emit s_->activeChanged(); } }   // (a map painted alone: its own layer)
   if (fillSpheres && !s_->freezePaint && !isSpheres(s_->active()) && !inv) {   // (the freeze mask painted: no spheres — the click freezes)             // (the Spheres variant on a layer of another kind: a spheres layer made over it first)
     if (mapInfo(s_->modeChannel()).storage != Storage::Colour) { ui::toast(QObject::tr("Colour spheres belong to a colour or a mask map")); return; }
     s_->ensureDoc(); const int id = s_->doc.addFill(s_->modeChannel(), s_->color, s_->doc.freeName("Spheres"), s_->layer);
@@ -499,7 +557,7 @@ void PaintTools::fillAt(const QPointF& a, const QPointF& b, bool inv) {
     else if (fillKind == "colour") {                              // (the texels of a colour like the clicked one: joined to it, or all over the layer — as Photoshop's bucket)
       const auto uv = vp_->paintUvAt(a); if (!uv) { ui::toast(QObject::tr("Click on the model, on a polygon of the UV set painted")); return; }
       const QPoint p(std::clamp(int(uv->x() * W), 0, W - 1), std::clamp(int(uv->y() * H), 0, H - 1));
-      const Layer* al = s_->active(); QImage src = fillAllLayers || !al || al->kind != LayerKind::Paint ? s_->doc.compose(s_->modeChannel()) : al->image;
+      const Layer* al = s_->active(); QImage src = fillAllLayers || !al || al->kind != LayerKind::Paint ? s_->doc.compose(s_->modeChannel()) : (al->mapImg(toolMap(s_, *al)) && !al->mapImg(toolMap(s_, *al))->isNull() ? *al->mapImg(toolMap(s_, *al)) : al->image);
       if (src.isNull()) { src = QImage(W, H, QImage::Format_ARGB32); src.fill(Qt::transparent); }
       src = src.convertToFormat(QImage::Format_ARGB32); if (src.size() != QSize(W, H)) src = src.scaled(W, H);
       const paint::IslandMap* im = s_->islands ? s_->islands() : nullptr; const double kx = im && !im->ids.isNull() ? double(im->ids.width()) / W : 1, ky = im && !im->ids.isNull() ? double(im->ids.height()) / H : 1;
@@ -547,7 +605,8 @@ void PaintTools::fillAt(const QPointF& a, const QPointF& b, bool inv) {
       cov = full; box = pb; }
     if (s_->freezePaint) { s_->freezeAdd(cov.copy(box), box.topLeft(), inv); return; }
     if (fillAsLayer && !inv) {                                   // (a Fill layer over the active one: one flat colour through a mask of what was clicked — changed any time later)
-      const Layer* base = s_->active(); const Channel ch = base && base->kind != LayerKind::Group ? base->channel : s_->modeChannel();
+      // (30.11: the map shown — a fill of the shade, roughness, metal… over the metal's layer is a layer of that map, clipped as the colour)
+      const Channel ch = s_->modeChannel();
       if (mapInfo(ch).storage != Storage::Colour) { ui::toast(QObject::tr("A fill layer of one colour belongs to a colour or a mask map")); return; }
       QColor c = s_->color; if (mapInfo(ch).gray) { const int g = qGray(c.rgb()); c = QColor(g, g, g); }
       const int id = s_->doc.addFill(ch, c, {}, s_->layer);
@@ -556,24 +615,35 @@ void PaintTools::fillAt(const QPointF& a, const QPointF& b, bool inv) {
       s_->layer = id; emit s_->layersChanged(); emit s_->activeChanged(); emit s_->pixelsChanged({});
       ui::toast(QObject::tr("A fill layer over what was clicked — its colour: the Layers panel, any time")); return; }
     QImage before; Layer* l = layerToEdit(s_, &before); if (!l) return;
-    if (l->image.format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("Fill goes into a colour or a mask map's layer — not into the bump or the flow")); s_->undoStroke(); return; }
+    if (imgOf(s_, l).format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("Fill goes into a colour or a mask map's layer — not into the bump or the flow")); s_->undoStroke(); return; }
     if (cv_->strokeBegan) cv_->strokeBegan();
     const QColor ink = inkOf(s_, *l);
-    paint::applyRegion(l->image, before, cov, QPoint(0, 0), box, inv ? RegionOp::Erase : RegionOp::Paint, ink, 1);
-    if (l->lockAlpha) for (int y = box.top(); y <= box.bottom(); y++) { QRgb* row = reinterpret_cast<QRgb*>(l->image.scanLine(y)); const QRgb* was = reinterpret_cast<const QRgb*>(before.constScanLine(y)); for (int x = box.left(); x <= box.right(); x++) { const int a0 = qAlpha(was[x]); row[x] = a0 ? qRgba(qRed(row[x]), qGreen(row[x]), qBlue(row[x]), a0) : was[x]; } }
-    if (cv_->clip) cv_->clip(l->image, before, box);
-    if (!inv && !s_->undo.empty()) live_ = {l->id, s_->undo.back().id, cov, box, ink};   // (it stays live: the next colour picked recolours it)
+    paint::applyRegion(imgOf(s_, l), before, cov, QPoint(0, 0), box, inv ? RegionOp::Erase : RegionOp::Paint, ink, 1);
+    if (l->lockAlpha) for (int y = box.top(); y <= box.bottom(); y++) { QRgb* row = reinterpret_cast<QRgb*>(imgOf(s_, l).scanLine(y)); const QRgb* was = reinterpret_cast<const QRgb*>(before.constScanLine(y)); for (int x = box.left(); x <= box.right(); x++) { const int a0 = qAlpha(was[x]); row[x] = a0 ? qRgba(qRed(row[x]), qGreen(row[x]), qBlue(row[x]), a0) : was[x]; } }
+    if (cv_->clip) cv_->clip(imgOf(s_, l), before, box);
+    // (the other maps whose modes are on — as the brush: each with its own value, the same region; one Ctrl+Z for all)
+    bool extra = false; const int mainId = s_->undo.empty() ? 0 : s_->undo.back().id; const Channel first = toolMap(s_, *l);
+    for (Channel c : s_->brushMaps()) { if (c == first || c == Channel::Height || mapInfo(c).storage != Storage::Colour || l->kind != LayerKind::Paint) continue;
+      QImage* t = c == l->channel ? &l->image : s_->doc.ensureMap(l->id, c); if (!t || t->isNull() || t->format() != QImage::Format_ARGB32 || t->size() != before.size()) continue;
+      const QImage was = *t; PaintSession::Undo ue; ue.layer = l->id; ue.img = was; ue.ch = c != l->channel ? int(c) : -1; ue.group = mainId; s_->pushUndo(std::move(ue));
+      if (!extra) if (PaintSession::Undo* m = s_->undoById(mainId)) m->group = mainId;
+      t = c == l->channel ? &l->image : s_->doc.ensureMap(l->id, c); if (!t) continue;
+      QColor ik = s_->inkOf(c); ik.setAlphaF(std::clamp(double(s_->brush.opacity), 0.0, 1.0));
+      paint::applyRegion(*t, was, cov, QPoint(0, 0), box, inv ? RegionOp::Erase : RegionOp::Paint, ik, 1); if (cv_->clip) cv_->clip(*t, was, box); extra = true; }
+    if (!inv && !extra && !s_->undo.empty()) { live_ = {l->id, s_->undo.back().id, cov, box, ink};   // (it stays live: the next colour picked recolours it)
+      ui::hud(QObject::tr("Filled — a colour picked now recolours it; Esc / Enter: fixed, the next colour for the next fill"), 2500); }
     emit s_->pixelsChanged(box); return;
   }
   // (a live gradient: the drag's two ends taken on the surface — a new Fill layer, or the active live gradient aimed again)
-  if (!inv && fillGradient) { Layer* g = s_->active(); const bool reaim = g && g->kind == LayerKind::Fill && g->gradLive && g->liveKind != QLatin1String("spheres");
+  if (!inv && fillGradient) { Layer* g = s_->active(); const bool reaim = isLinearLive(g) || isCurveLive(g);
     if (reaim || fillAsLayer) {
       auto at3 = [&](const QPointF& m) -> std::optional<Vec3> { if (const auto k = vp_->paintAnchorAt(m)) return k->p; return std::nullopt; };
       const auto A = at3(a); std::optional<Vec3> B = at3(b);
       if (A && !B) { const Ray r = rayAt(vp_->camera(), b.x(), b.y(), vp_->paneW(), vp_->paneH()); B = planeHit(r, *A, r.d * -1.0); }   // (the end off the model: on the plane through the start that faces the camera — the 3D-Coat author set it at the shoulders)
       if (!A || !B || (*B - *A).length() < 1e-9) { ui::toast(QObject::tr("A live gradient: begin the drag on the model")); return; }
       if (reaim) { for (int k = 0; k < 3; k++) { g->g0[k] = float((*A)[k]); g->g1[k] = float((*B)[k]); } emit s_->pixelsChanged({}); emit s_->layersChanged(); vp_->paintOverlayChanged(); ui::toast(QObject::tr("The live gradient aimed again: %1").arg(g->name)); return; }
-      const Layer* base = s_->active(); const Channel ch = base && base->kind != LayerKind::Group ? base->channel : s_->modeChannel();
+      // (30.11: the map shown — a fill of the shade, roughness, metal… over the metal's layer is a layer of that map, clipped as the colour)
+      const Channel ch = s_->modeChannel();
       if (mapInfo(ch).storage != Storage::Colour) { ui::toast(QObject::tr("A live gradient belongs to a colour or a mask map")); return; }
       QImage cov;
       if (fillKind != "layer") { const auto h = vp_->pvFaceAt(a); if (h.mesh < 0) { ui::toast(QObject::tr("Begin the drag on the model")); return; }
@@ -594,9 +664,9 @@ void PaintTools::fillAt(const QPointF& a, const QPointF& b, bool inv) {
     faces = vp_->pvFaceUvs(h.mesh, vp_->pvFacesOfKind(h, fillKind), s_->doc.activeSet());
     if (faces.empty()) { ui::toast(QObject::tr("Nothing to fill there: not in the UV set painted, or locked")); return; } }
   QImage before; Layer* l = layerToEdit(s_, &before); if (!l) return;
-  if (l->image.format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("Fill goes into a colour or a mask map's layer — not into the bump or the flow")); s_->undoStroke(); return; }
+  if (imgOf(s_, l).format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("Fill goes into a colour or a mask map's layer — not into the bump or the flow")); s_->undoStroke(); return; }
   if (cv_->strokeBegan) cv_->strokeBegan();
-  QImage& img = l->image; const int W = img.width(), H = img.height(); const QColor c1 = inkOf(s_, *l); QColor c2 = s_->color2; if (mapInfo(l->channel).gray) { const int g = qGray(c2.rgb()); c2 = QColor(g, g, g); }
+  QImage& img = imgOf(s_, l); const int W = img.width(), H = img.height(); const QColor c1 = inkOf(s_, *l); QColor c2 = s_->color2; if (mapInfo(toolMap(s_, *l)).gray) { const int g = qGray(c2.rgb()); c2 = QColor(g, g, g); }
   const int ia = c1.alpha(); const QPointF ab = b - a; const double L2 = ab.x() * ab.x() + ab.y() * ab.y(); const bool grad = fillGradient && L2 > 16 && fillKind != "layer";
   if (fillKind == "layer") { QPainter p(&img); p.fillRect(img.rect(), c1); }
   else for (const auto& f : faces) for (size_t i = 1; i + 1 < f.uv.size(); i++) {
@@ -623,12 +693,13 @@ void PaintTools::relive() {
   if (live_.layer < 0) return;
   if (s_->tool != "fill" || s_->layer != live_.layer || s_->freezePaint || s_->undo.empty() || s_->undo.back().id != live_.undoId || s_->undo.back().set != s_->doc.activeSet()) { live_ = {}; return; }   // (something else was done since — or another UV set is shown: it is no longer the last)
   Layer* l = s_->active(); PaintSession::Undo* u = s_->undoById(live_.undoId);
-  if (!l || !u || u->img.isNull() || u->img.size() != l->image.size() || u->img.format() != l->image.format()) { live_ = {}; return; }
+  if (l && l->channel == Channel::FaceSdf) { live_ = {}; return; }   // (the SDF's ink follows its row — white base, black shadow — not a palette to try colours from)
+  if (!l || !u || u->img.isNull() || u->img.size() != imgOf(s_, l).size() || u->img.format() != imgOf(s_, l).format()) { live_ = {}; return; }
   const QColor ink = inkOf(s_, *l); if (ink == live_.ink) return; live_.ink = ink; const QRect box = live_.box;
-  for (int y = box.top(); y <= box.bottom(); y++) std::memcpy(l->image.scanLine(y) + size_t(box.left()) * 4, u->img.constScanLine(y) + size_t(box.left()) * 4, size_t(box.width()) * 4);
-  paint::applyRegion(l->image, u->img, live_.cov, QPoint(0, 0), box, RegionOp::Paint, ink, 1);
-  if (l->lockAlpha) for (int y = box.top(); y <= box.bottom(); y++) { QRgb* row = reinterpret_cast<QRgb*>(l->image.scanLine(y)); const QRgb* was = reinterpret_cast<const QRgb*>(u->img.constScanLine(y)); for (int x = box.left(); x <= box.right(); x++) { const int a0 = qAlpha(was[x]); row[x] = a0 ? qRgba(qRed(row[x]), qGreen(row[x]), qBlue(row[x]), a0) : was[x]; } }
-  if (cv_->clip) cv_->clip(l->image, u->img, box);
+  for (int y = box.top(); y <= box.bottom(); y++) std::memcpy(imgOf(s_, l).scanLine(y) + size_t(box.left()) * 4, u->img.constScanLine(y) + size_t(box.left()) * 4, size_t(box.width()) * 4);
+  paint::applyRegion(imgOf(s_, l), u->img, live_.cov, QPoint(0, 0), box, RegionOp::Paint, ink, 1);
+  if (l->lockAlpha) for (int y = box.top(); y <= box.bottom(); y++) { QRgb* row = reinterpret_cast<QRgb*>(imgOf(s_, l).scanLine(y)); const QRgb* was = reinterpret_cast<const QRgb*>(u->img.constScanLine(y)); for (int x = box.left(); x <= box.right(); x++) { const int a0 = qAlpha(was[x]); row[x] = a0 ? qRgba(qRed(row[x]), qGreen(row[x]), qBlue(row[x]), a0) : was[x]; } }
+  if (cv_->clip) cv_->clip(imgOf(s_, l), u->img, box);
   emit s_->pixelsChanged(box);
 }
 
@@ -636,14 +707,14 @@ void PaintTools::relive() {
 void PaintTools::text(const QPointF& at, const QPointF& ex, const QPointF& ey) {
   const QString s = askText ? askText(QObject::tr("Text")) : QString(); if (s.isEmpty()) return;
   QImage before; Layer* l = layerToEdit(s_, &before); if (!l) return;
-  if (l->image.format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("The text is drawn into a colour or a mask map's layer — not into the bump or the flow")); s_->undoStroke(); return; }
+  if (imgOf(s_, l).format() != QImage::Format_ARGB32) { ui::toast(QObject::tr("The text is drawn into a colour or a mask map's layer — not into the bump or the flow")); s_->undoStroke(); return; }
   if (cv_->strokeBegan) cv_->strokeBegan();
   QColor c = s_->color; if (mapInfo(l->channel).gray) { const int g = qGray(c.rgb()); c = QColor(g, g, g); } c.setAlphaF(std::clamp(double(s_->brush.opacity), 0.0, 1.0));
-  { QPainter p(&l->image); p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
+  { QPainter p(&imgOf(s_, l)); p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
     p.setTransform(QTransform(ex.x(), ex.y(), ey.x(), ey.y(), at.x(), at.y()));
     QFont f = textFont.isEmpty() ? QFont() : QFont(textFont); f.setPixelSize(std::max(4, textSize)); QPainterPath path; path.addText(0, 0, f, s);   // (as an outline: it scales cleanly whatever the texture's size)
     p.fillPath(path, c); }
-  if (cv_->clip) cv_->clip(l->image, before, l->image.rect());     // (the locked, hidden and frozen texels as they were)
+  if (cv_->clip) cv_->clip(imgOf(s_, l), before, imgOf(s_, l).rect());     // (the locked, hidden and frozen texels as they were)
   emit s_->pixelsChanged({});
 }
 
@@ -681,11 +752,12 @@ QString PaintTools::topoCopy(int dir) {
           if (w0 < -slack || w1 < -slack || w2 < -slack) continue;
           sample(s0.x() * w0 + s1.x() * w1 + s2.x() * w2, s0.y() * w0 + s1.y() * w1 + s2.y() * w2, row + x * bpp); } } } };
   for (const auto& p : prs) { if (dir == 0 || dir == 2) raster(p.blue, p.red); if (dir == 1 || dir == 2) raster(p.red, p.blue); } };
-  if (l) { carry(l->image, layerWas); if (cv_->clip) cv_->clip(l->image, layerWas, l->image.rect()); }
+  if (l) { carry(imgOf(s_, l), layerWas); if (cv_->clip) cv_->clip(imgOf(s_, l), layerWas, imgOf(s_, l).rect()); }
   if ((maskOnly || topoMask) && s_->freezeAny()) { s_->freezeStep(); if (QImage* fz = s_->freezeOf(false)) { const QImage was = *fz; carry(*fz, was); } }   // (its own Ctrl+Z step)
   else if (maskOnly) return QObject::tr("Nothing is frozen: there is no mask to copy across");
   emit s_->pixelsChanged({});
   return (dir == 0 ? QObject::tr("Red copied onto blue: %1 pairs of polygons").arg(prs.size()) : dir == 1 ? QObject::tr("Blue copied onto red: %1 pairs of polygons").arg(prs.size()) : QObject::tr("The two sides swapped: %1 pairs of polygons").arg(prs.size())) + odd;
 }
+
 
 }  // namespace hm

@@ -4,6 +4,7 @@
 // selection carried into another mode, H (the selected polygons hidden) / Unhide all; Fill's region and Outline's open
 // outline. Each edit one undo step.
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include "ui/Pie.h"
 #include "view/SceneGeometry.h"
 #include "scene/Uv.h"
@@ -202,14 +203,14 @@ bool Viewport::topoClickTool(const QPointF& mp, bool shift, bool ctrl) {
     auto T = topo::ttopo(baseSp(*scene_->item(m))); const char key = tKey(); std::set<int> out;
     if (key == 'f') out.insert(reg.begin(), reg.end());
     else for (int f : reg) for (int k = T->fo[size_t(f)]; k < T->fo[size_t(f) + 1]; k++) out.insert(key == 'e' ? T->ce[size_t(k)] : T->fv[size_t(k)]);
-    tselApply(m, {out.begin(), out.end()}, "remove"); ui::hud(tr("Taken off: %1 polygon%2").arg(reg.size()).arg(reg.size() == 1 ? "" : "s"), 1200);
+    tselApply(m, {out.begin(), out.end()}, "remove"); ui::hud(tr("Taken off: %1 polygon%2").arg(reg.size()).arg(reg.size() == 1 ? "" : hm::pl("s")), 1200);
     thov_ = {}; return true;
   }
   if (tset.selTool == "fill") {
     auto reg = fillRegion(m, r->f); if (reg.empty()) { ui::hud(tr("On the frame itself — click inside or outside it (Ctrl — the selected piece taken off)"), 1200); return true; }
     if (topoMode != "poly") setTopoMode("poly", true);              // (an edge / vertex frame: the region as polygons)
     if (tset.fillMode != "normal" && tset.fillMode != "group") { auto Tn = topo::ttopo(baseSp(*scene_->item(m))); if (Tn && int(reg.size()) >= Tn->nf) ui::toast(tr("The region reached the whole mesh — the chosen borders (UV seams / hard edges / creases) do not close round the place you clicked")); }
-    tselApply(m, reg, op, 'f'); ui::hud(tr("Region: %1 polygon%2").arg(reg.size()).arg(reg.size() == 1 ? "" : "s"), 1200);
+    tselApply(m, reg, op, 'f'); ui::hud(tr("Region: %1 polygon%2").arg(reg.size()).arg(reg.size() == 1 ? "" : hm::pl("s")), 1200);
     thov_ = {}; return true;
   }
   std::vector<int> es;
@@ -218,7 +219,7 @@ bool Viewport::topoClickTool(const QPointF& mp, bool shift, bool ctrl) {
   else es = rimAll(m);                                           // (over the mesh: every border of it — a hole left open far away too)
   if (es.empty()) { ui::toast(tr("This mesh has no open border — no holes, no open edges")); return true; }
   if (topoMode != "edge") setTopoMode("edge", true);
-  tselApply(m, es, op, 'e'); ui::hud(tr("Outline: %1 edge%2").arg(es.size()).arg(es.size() == 1 ? "" : "s"), 1200);
+  tselApply(m, es, op, 'e'); ui::hud(tr("Outline: %1 edge%2").arg(es.size()).arg(es.size() == 1 ? "" : hm::pl("s")), 1200);
   thov_ = {}; return true;
 }
 
@@ -270,7 +271,7 @@ QString Viewport::tDetachSel() {
   topo::groupsFollow(scene_->item(m)->raw, [map](int g) { return g >= 0 && size_t(g) < map.size() ? map[size_t(g)] : g; });
   topoWrite(m, std::make_shared<PolyMesh>(std::move(rest))); tgSel = {}; tselClear();
   emit sceneEdited();
-  TOPO_DONE(tr("%1 polygon%2 → a separate mesh: %3").arg(fs.size()).arg(fs.size() == 1 ? "" : "s").arg(scene_->item(nid)->name));
+  TOPO_DONE(tr("%1 polygon%2 → a separate mesh: %3").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")).arg(scene_->item(nid)->name));
 }
 
 QString Viewport::tSplitSel() {
@@ -328,7 +329,7 @@ QString Viewport::tHardEdges(bool hard) {
         for (size_t k : F) d.cornerNormal[k] = {float(n.x), float(n.y), float(n.z)}; } } }
   auto nb = std::make_shared<PolyMesh>(std::move(d)); topo::shareTopo(nb, baseSp(*it)); topoWrite(m, nb); tsel_.B = nb.get();
   if (!it->raw.value("smoothN").toBool()) ui::hud(tr("Seen with Smooth shading (the mesh's Display)"), 1600);
-  TOPO_DONE(hard ? tr("%1 edge%2 hard").arg(es.size()).arg(es.size() == 1 ? "" : "s") : tr("%1 edge%2 soft").arg(es.size()).arg(es.size() == 1 ? "" : "s"));
+  TOPO_DONE(hard ? tr("%1 edge%2 hard").arg(es.size()).arg(es.size() == 1 ? "" : hm::pl("s")) : tr("%1 edge%2 soft").arg(es.size()).arg(es.size() == 1 ? "" : hm::pl("s")));
 }
 
 QString Viewport::tSplitToGroup() {
@@ -344,7 +345,7 @@ QString Viewport::tSplitToGroup() {
   topo::groupsFollow(it->raw, [map](int g) { return g >= 0 && size_t(g) < map.size() ? map[size_t(g)] : g; });
   const int G2 = map.size() > size_t(G) ? map[size_t(G)] : int(d.groupNames.size()) - 1;
   auto nb = std::make_shared<PolyMesh>(std::move(d)); topo::shareTopo(nb, baseSp(*it)); topoWrite(m, nb); tgSel = {m, G2 >= 0 ? G2 : int(nb->groupNames.size()) - 1};
-  TOPO_DONE(tr("%1 polygon%2 → a new polygroup: %3").arg(fs.size()).arg(fs.size() == 1 ? "" : "s").arg(name));
+  TOPO_DONE(tr("%1 polygon%2 → a new polygroup: %3").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")).arg(name));
 }
 
 QString Viewport::tMelt() {
@@ -411,7 +412,7 @@ QString Viewport::tMelt() {
   const int gone = dissolveVerts(d, ends, &rimOk);              // (their vertices too: those left mid-side, those no polygon uses)
   topoWrite(m, std::make_shared<PolyMesh>(std::move(d))); tselClear();
   TOPO_DONE(tr("Melted: %1 polygons → %2").arg(merged).arg(loops.size()) + (gone ? tr(" · %1 vert%2 gone").arg(gone).arg(gone == 1 ? "ex" : "ices") : QString())
-            + (skipped ? tr(" · %1 place%2 left (a ring or a hole)").arg(skipped).arg(skipped == 1 ? "" : "s") : QString()));
+            + (skipped ? tr(" · %1 place%2 left (a ring or a hole)").arg(skipped).arg(skipped == 1 ? "" : hm::pl("s")) : QString()));
 }
 
 // Del in a component mode: the picked polygons — or the polygons on the picked edges / vertices — deleted, the vertices
@@ -435,7 +436,7 @@ QString Viewport::tDeleteSel() {
   PolyMesh d = topo::subset(B, keep); auto map = dropEmpty(d, &had);
   topo::groupsFollow(it->raw, [map](int g) { return g >= 0 && size_t(g) < map.size() ? map[size_t(g)] : g; });
   topoWrite(m, std::make_shared<PolyMesh>(std::move(d))); tselClear();
-  TOPO_DONE(tr("Deleted: %1 polygon%2").arg(gone).arg(gone == 1 ? "" : "s"));
+  TOPO_DONE(tr("Deleted: %1 polygon%2").arg(gone).arg(gone == 1 ? "" : hm::pl("s")));
 }
 
 QString Viewport::tMirrorGeo() {
@@ -472,7 +473,7 @@ QString Viewport::tMirrorGeo() {
   auto nb = std::make_shared<PolyMesh>(std::move(d)); topoWrite(m, nb);
   if (topoMode != "poly") setTopoMode("poly", true);
   tselApply(m, made, "set", 'f'); tsel_.B = nb.get();
-  TOPO_DONE(tr("Mirrored: %1 polygon%2 in the same polygroup").arg(made.size()).arg(made.size() == 1 ? "" : "s") + (weld ? tr(" · welded at the middle") : QString()));
+  TOPO_DONE(tr("Mirrored: %1 polygon%2 in the same polygroup").arg(made.size()).arg(made.size() == 1 ? "" : hm::pl("s")) + (weld ? tr(" · welded at the middle") : QString()));
 }
 
 // ---------- the selection's walks ----------
@@ -584,7 +585,7 @@ bool Viewport::tIsolateSel() {
   it->raw.insert("hidF", topo::smEnc(h)); pickCache_.erase(m);
   Scene::Isolation iso; iso.keep.insert(m); for (int x : meshmods::modsOf(*scene_, m)) iso.keep.insert(x); scene_->iso = iso;
   staticRev_++; topoRev_++; allWalls_ = true; emit sceneEdited(); emit topoState(); requestUpdate();
-  ui::toast(tr("Only the selected shown (%1 polygon%2) — Ctrl+X shows everything").arg(fs.size()).arg(fs.size() == 1 ? "" : "s"));
+  ui::toast(tr("Only the selected shown (%1 polygon%2) — Ctrl+X shows everything").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")));
   return true;
 }
 // the visibility layers (the mesh's panel): one shown — its hidden polygons hidden, the polygroups' hiding off
@@ -600,7 +601,7 @@ QString Viewport::visSelect(int m, const QString& hid) {
   std::vector<int> fs; for (int f = 0; f < nf; f++) if (!h[size_t(f)]) fs.push_back(f);
   if (sel_.items.size() != 1 || sel_.items[0] != m) { sel_ = {}; sel_.items = {m}; onSelChange(); }
   if (topoMode != "poly") setTopoMode("poly", true);
-  tselApply(m, fs, "set", 'f'); ui::hud(tr("Selected: %1 polygon%2 of the layer").arg(fs.size()).arg(fs.size() == 1 ? "" : "s"), 1000); return {};
+  tselApply(m, fs, "set", 'f'); ui::hud(tr("Selected: %1 polygon%2 of the layer").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")), 1000); return {};
 }
 
 QString Viewport::tHideSel() {
@@ -613,7 +614,7 @@ QString Viewport::tHideSel() {
   for (int f : fs) if (f < T->nf) h[size_t(f)] = 1;
   it->raw.insert("hidF", topo::smEnc(h)); pickCache_.erase(m); tselClear();
   staticRev_++; topoRev_++;
-  TOPO_DONE(tr("%1 polygon%2 hidden — Unhide all (over the viewport) shows them").arg(fs.size()).arg(fs.size() == 1 ? "" : "s"));
+  TOPO_DONE(tr("%1 polygon%2 hidden — Unhide all (over the viewport) shows them").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")));
 }
 bool Viewport::anyHidden() const {
   if (room() != "topo") return false;
@@ -626,7 +627,7 @@ QString Viewport::tUnhideAll() {
   if (tcIso_) { scene_->iso = tcIso_->iso; tcIso_.reset(); allWalls_ = true; }   // (the selection's isolation over too)
   if (!n) TOPO_NO(tr("Nothing hidden"));
   staticRev_++; topoRev_++;
-  TOPO_DONE(tr("Every hidden polygon shown (%1 mesh%2)").arg(n).arg(n == 1 ? "" : "es"));
+  TOPO_DONE(tr("Every hidden polygon shown (%1 mesh%2)").arg(n).arg(n == 1 ? "" : hm::pl("es")));
 }
 
 #undef TOPO_DONE

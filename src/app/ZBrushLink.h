@@ -1,4 +1,4 @@
-// The bridge from ZBrush (its Python plugin, resources/bridge/hairharpy_zbrush.py): SubTools sent from ZBrush come into the
+﻿// The bridge from ZBrush (its Python plugin, resources/bridge/hairharpy_zbrush.py): SubTools sent from ZBrush come into the
 // open scene. While "Receive from ZBrush" is on, the program keeps %LOCALAPPDATA%\HairHarpy\ZBrush\running_<pid>.pid (the
 // plugin's sign that it is open) and watches %LOCALAPPDATA%\HairHarpy\ZBrush\inbox: each OBJ the plugin puts there is
 // imported (a SubTool sent again — its mesh replaced in place) and the file deleted. Off — nothing is watched or written.
@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QStringList>
 #include <QTimer>
+#include <set>
 
 class QWidget;
 
@@ -30,11 +31,14 @@ public:
   bool pluginInstalled() const;                    // (the file in place and its folder in ZBRUSH_PLUGIN_PATH)
   QString installPlugin();                         // → the message ('!…' — failed)
   void checkNow();                                 // (the inbox looked through now)
+  void expectJob(const QString& id);               // (a job sent to ZBrush: its answer — to_zbrush\done.json — awaited and told)
 private:
   void take();
+  void takeDone();
   QWidget* win_; Viewport* vp_; Scene* sc_;
-  QFileSystemWatcher watch_; QTimer debounce_; bool on_ = false, busy_ = false;
-  QString pidFile_;
+  QFileSystemWatcher watch_; QTimer debounce_, doneTimer_; bool on_ = false, busy_ = false;
+  QString pidFile_, jobId_;
+  std::set<QString> told_;                         // (returns waiting for another project: told once per project open)
 };
 
 }  // namespace hm

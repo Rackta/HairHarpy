@@ -7,6 +7,7 @@
 // Its items are the project's (scene.refBoard: saved, not in the undo history); its place, size, opacity, lock and
 // whether it is shown are kept between runs.
 #pragma once
+#include <QCoreApplication>
 #include <QWidget>
 #include <functional>
 
@@ -15,6 +16,7 @@ namespace hm {
 class Scene;
 
 class RefBoard : public QWidget {
+  Q_DECLARE_TR_FUNCTIONS(hm::RefBoard)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   RefBoard(QWidget* host, Scene* sc, std::function<void()> changed);
   bool isOpen() const;

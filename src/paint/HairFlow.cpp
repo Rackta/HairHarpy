@@ -49,12 +49,18 @@ struct Line {
   }
   // the nearest point: its arc length, place, tangent and frame there; returns the distance squared
   struct Hit { double s = 0, d2 = 1e300; Vec3 c, t, e1; };
-  Hit project(const Vec3& q) const {
+  Hit project(const Vec3& q, bool extend = false) const {   // (extend: past the ends straight on — a hand-drawn curve only)
     Hit h;
     for (size_t i = 0; i + 1 < p.size(); i++) {
-      const Vec3 ab = p[i + 1] - p[i]; const double l2 = ab.lengthSq(); double k = l2 > 0 ? (q - p[i]).dot(ab) / l2 : 0; k = std::clamp(k, 0.0, 1.0);
+      // (01.12, hand-drawn flows: a curve drawn over part of a lock — past its ends it goes on straight, the strand's length counted on
+      //  beyond them; else every vertex past the tip stood at the tip and the coordinates stuck there)
+      const Vec3 ab = p[i + 1] - p[i]; const double l2 = ab.lengthSq(); double k = l2 > 0 ? (q - p[i]).dot(ab) / l2 : 0;
+      // (01.12 rec: past the ends for an automatic flow too, a lock wrapped round the head — its front projected far before the root — stretched
+      //  the length many times over and the band left the hair: only a hand-drawn curve, shorter than its lock, goes on past its ends)
+      k = std::clamp(k, extend && i == 0 ? -1e9 : 0.0, extend && i + 2 == p.size() ? 1e9 : 1.0);
       const Vec3 c = p[i] + ab * k; const double d2 = (q - c).lengthSq();
-      if (d2 < h.d2) { h.d2 = d2; h.s = s[i] + (s[i + 1] - s[i]) * k; h.c = c; h.t = t[i].lerp(t[i + 1], k).normalized(); h.e1 = e1[i].lerp(e1[i + 1], k); }
+      const double kk = std::clamp(k, 0.0, 1.0);
+      if (d2 < h.d2) { h.d2 = d2; h.s = s[i] + (s[i + 1] - s[i]) * k; h.c = c; h.t = t[i].lerp(t[i + 1], kk).normalized(); h.e1 = e1[i].lerp(e1[i + 1], kk); }
     }
     h.e1 = (h.e1 - h.t * h.e1.dot(h.t)).normalized();
     return h;
@@ -159,10 +165,13 @@ Curve autoCurve(const PolyMesh& m, const std::vector<int>& faces, const Vec3& ro
   }
   if (root.empty()) { int a = 0; double best = 1e300; for (int i = 0; i < n; i++) { const double d = m.pos[size_t(verts[size_t(i)])].distanceTo(rootHint); if (d < best) { best = d; a = i; } } root = {a}; }
   const auto da = dijkstra(root); const int tip = int(std::max_element(da.begin(), da.end()) - da.begin());
-  const auto g = dijkstra({tip}); const double gmax = *std::max_element(g.begin(), g.end()); if (gmax <= 0) return out;
+  const double dmax = da[size_t(tip)]; if (dmax <= 0) return out;
   samples = std::max(samples, 3);
+  // (01.12 rec, Moon's back hair — a cap and the locks hanging from it, one piece: binned by the distance from the far tip, the curve ran from
+  //  one lock's tip over the crown to another's, the root at a tip and the band off the hair. Binned by the distance from the root: the curve
+  //  goes from the root down, the locks' places at one length from the root averaged)
   std::vector<Vec3> sum(static_cast<size_t>(samples)); std::vector<int> cnt(size_t(samples), 0);
-  for (int i = 0; i < n; i++) { if (g[size_t(i)] < 0) continue; const int k = std::clamp(int((1 - g[size_t(i)] / gmax) * samples), 0, samples - 1); sum[size_t(k)] += m.pos[size_t(verts[size_t(i)])]; cnt[size_t(k)]++; }
+  for (int i = 0; i < n; i++) { if (da[size_t(i)] < 0) continue; const int k = std::clamp(int(da[size_t(i)] / dmax * samples), 0, samples - 1); sum[size_t(k)] += m.pos[size_t(verts[size_t(i)])]; cnt[size_t(k)]++; }
   for (int k = 0; k < samples; k++) if (cnt[size_t(k)]) out.pts.push_back(sum[size_t(k)] / double(cnt[size_t(k)]));
   out.pts.push_back(m.pos[size_t(verts[size_t(tip)])]);                // (the tip itself: the last bin's centre falls short of it)
   for (int it = 0; it < 2; it++) { auto p = out.pts; for (size_t i = 1; i + 1 < p.size(); i++) out.pts[i] = (p[i - 1] + p[i] * 2.0 + p[i + 1]) / 4.0; }
@@ -210,7 +219,7 @@ Field solve(const PolyMesh& m, const FlowSet& fs, double headSize) {
     for (size_t i = 0; i < verts.size(); i++) {
       const Vec3& q = m.pos[size_t(verts[i])]; double bd = 1e300;
       for (size_t li = 0; li < lines.size(); li++) {
-        const auto h = lines[li].project(q); const double w = std::max(0.05, lineW[li]), d = h.d2 / (w * w);
+        const auto h = lines[li].project(q, !f.autoMade); const double w = std::max(0.05, lineW[li]), d = h.d2 / (w * w);
         if (d < bd) { bd = d; const Vec3 lat = q - h.c - h.t * (q - h.c).dot(h.t); const Vec3 e2 = h.t.cross(h.e1); vp[i] = {int(li), h.s, lat.dot(h.e1), lat.dot(e2), h.t}; }
       }
     }
@@ -261,11 +270,14 @@ Field solve(const PolyMesh& m, const FlowSet& fs, double headSize) {
         u[i] = w > 1e-12 ? std::clamp((d[i] - l0) / w, 0.0, 1.0) : 0.5;
       }
     }
+    // (the length along: from the root to the tip the flow's vertices reach on their line — the curve's own ends, or past them)
+    std::vector<double> s0(lines.size()), s1(lines.size()); for (size_t li = 0; li < lines.size(); li++) { s0[li] = 0; s1[li] = lines[li].len; }
+    for (const VP& p : vp) { s0[size_t(p.line)] = std::min(s0[size_t(p.line)], p.s); s1[size_t(p.line)] = std::max(s1[size_t(p.line)], p.s); }
     // the corners
     for (int x : faces) {
       const int a = m.faceStart[size_t(x)], b = m.faceStart[size_t(x) + 1];
       for (int k = a; k < b; k++) { const size_t i = size_t(slot[size_t(m.faceVerts[size_t(k)])]); const VP& p = vp[i]; const Line& L = lines[size_t(p.line)];
-        F.uv[size_t(k)] = {float(u[i] * f.scaleU), float((p.s / F.unit) * f.scaleV + f.phase)}; F.along[size_t(k)] = float(p.s / L.len); F.tangent[size_t(k)] = {float(p.t.x), float(p.t.y), float(p.t.z)}; }
+        F.uv[size_t(k)] = {float(u[i] * f.scaleU), float((p.s / F.unit) * f.scaleV + f.phase)}; F.along[size_t(k)] = float((p.s - s0[size_t(p.line)]) / std::max(s1[size_t(p.line)] - s0[size_t(p.line)], 1e-9)); (void)L; F.tangent[size_t(k)] = {float(p.t.x), float(p.t.y), float(p.t.z)}; }
       if (tube) {   // (a polygon across the seam: its low side carried past 1)
         float mn = 1e9f, mx = -1e9f; for (int k = a; k < b; k++) { mn = std::min(mn, F.uv[size_t(k)][0]); mx = std::max(mx, F.uv[size_t(k)][0]); }
         if (mx - mn > 0.5f * f.scaleU) for (int k = a; k < b; k++) if (F.uv[size_t(k)][0] < 0.5f * f.scaleU) F.uv[size_t(k)][0] += f.scaleU;

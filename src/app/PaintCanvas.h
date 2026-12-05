@@ -56,7 +56,12 @@ public:
   // off the model; a jump over a UV seam starts a new stroke)
   const QImage& shown() const { return disp_; }
   QRect shownDirty() const { return shownDirty_; }   // (what the last change of shown() touched — null: all of it)
-  QImage mapPicture(const QRect& r = {}) { return renderMap(r); }   // (the map shown, of the UV set the document holds now, made anew — r: a part of it)
+  // (own: the set the canvas shows — its whole pictures kept. 01.12 rec: the other sets' pictures went into the same four places, five of
+  //  them after every switch of the map — the canvas's own map was never found there and made anew, 0.3–0.9 s)
+  QImage mapPicture(const QRect& r = {}, bool own = true) { return renderMap(r, own && r.isNull()); }
+  // (30.11 rec 21:14) the set shown is being left: its picture as the canvas shows it now, kept by what it is made of — the model takes it
+  //  and coming back finds it; null — the canvas has none whole and fresh (the freeze mask over it, a whole picture still to come)
+  QImage leaveShown();   // (the map shown, of the UV set the document holds now, made anew — r: a part of it)
   std::function<void()> shownChanged;
   void strokeTex(int phase, const QPointF& uv, bool invert, float sizeScale = 1, float pressure = 1, bool pen = false);   // (sizeScale: the brush's size multiplied for this point — a brush sized on the screen; pressure — the pen's on the model, pen: the stroke is the pen's)
   bool eraser() const { return eraser_; }
@@ -104,13 +109,13 @@ private:
   PaintSession* s_;
   QImage disp_;                       // the shown map, ARGB32_Premultiplied
   QRect shownDirty_;
-  QImage normalCache_; bool normalDirty_ = true, wholePending_ = false;
+  QImage normalCache_; QString normalSet_; bool normalDirty_ = true, wholePending_ = false;   // (normalSet_: the UV set the normal map was made for)
   double zoom_ = 1; QPointF pan_;     // the texture's top-left in widget px
   bool fitted_ = false, mapped_ = false; QTransform xf_, xfi_;
   bool autoFit_ = true;   // (fitted and not zoomed / panned / turned by hand since: a resize fits the texture again — it fills the panel however it is sized)
   bool panning_ = false, space_ = false, painting_ = false, hover_ = false, checker_ = true, tooling_ = false, eraserTip_ = false;
   QPointF last_, hoverAt_, anchor_, lastEnd_; bool hasLastEnd_ = false, picking_ = false, zooming_ = false, rotating_ = false, rKey_ = false, sizing_ = false, eraser_ = false; float size0_ = 0;
-  QPointF lazy_; float lastPressure_ = 1, pLo_ = 1, pHi_ = 0; bool penStroke_ = false;   // (smoothing: where the brush is, on its string behind the pointer — widget px)
+  QPointF lazy_; float lastPressure_ = 1, pLo_ = 1, pHi_ = 0; bool penStroke_ = false, refused_ = false;   // (refused_: this press could not paint — told once)   // (smoothing: where the brush is, on its string behind the pointer — widget px)
   // Shift + LMB: held and dragged — the brush blurs (as 3D-Coat); a click with no drag — a straight stroke from where the last one ended.
   // Which is known only once the pointer moves or is let go: the press waits here
   bool shiftPending_ = false, shiftInv_ = false; QPointF shiftAt_; float shiftP_ = 1;
@@ -123,14 +128,20 @@ private:
   void zoomDrag(const QPointF& w);
   void hud(const QString& s);
   std::unique_ptr<paint::Stroke> stroke_;
+  // (29.11: the brush's other maps — each its own stroke into that map of the layer, moved with the first one; their undo steps one group)
+  struct Extra { std::unique_ptr<paint::Stroke> st; QImage* target = nullptr; int undoId = 0; };
+  std::vector<Extra> extra_; void appliedExtra();
   QRect dirty_; QPointF tex3d_; float texScale_ = 1;
+  bool modelBlur_ = false; quint32 blurIsl_ = 0; void blurClip(const QPointF& t);   // (Shift's blur on the model: kept in the UV islands under the brush)
   // (the Recolor tool: the stroke lays a coverage — fxCov_ — and the layer under it is made anew from what it was — fxSnap_ — each time
   // it grows: a texel passed twice is recoloured once, as strongly as the stroke's densest pass over it)
   bool patch_ = false;                 // (the Stamp's patch: the marked texels filled from round them as the stroke goes, and once more, whole, at its end)
   bool fx_ = false; QImage fxCov_; paint::TileSnap fxSnap_; paint::RegionOp fxOp_ = paint::RegionOp::Hue; QColor fxInk_;
   void applied(const QRect& r);       // (a part of the stroke just laid: the effect, the locks and the freeze mask, the picture shown)
   void rebuild(const QRect& r = {});
-  QImage render(const QRect& r); QImage renderMap(const QRect& r);
+  QImage render(const QRect& r); QImage renderMap(const QRect& r, bool keep = true);   // (keep: the canvas's own set — its whole pictures kept; another set's, made for the model, not)
+  struct MapCache { QByteArray key; QImage img; }; MapCache mapCache_[4];
+  QByteArray mapKey() const;                                     // (what the map shown now is made of — the cache's key)   // (the last two maps' whole pictures, by what they were made of)
   QPointF toTex(const QPointF& w) const { return mapped_ ? xfi_.map(w) : own().inverted().map(w); }
   double rot_ = 0, rotRaw_ = 0; QString rotSet_; QHash<QString, double> rotBySet_;
   QTransform own() const { QTransform t; t.translate(pan_.x(), pan_.y()); t.rotate(rot_); t.scale(zoom_, zoom_); return t; }   // (the texture's place on the canvas: moved, turned, scaled)

@@ -31,6 +31,17 @@ QJsonObject fxDefaults(const QString& type);
 QString fxName(const QString& type);
 // the effect's picture (ARGB32, the frame's size) from the source's coverage (Grayscale8 of that size: 255 — painted)
 QImage fxRender(const QImage& alpha8, const FxFrame& F, const QJsonObject& fx);
+
+// Bake light (25.11, recording Staf: the lit view of 3D-Coat screenshotted, sent through Photoshop's projection and fitted by eye —
+// 4 passes, 7.5 min of seams after, half an hour of carrying the lit metal by the pipette where the projection never reached; the
+// author: "one colour layer over the whole model, its own light"). The colour picture lit at every texel by its surface's normal:
+// the far side darkened by `shade` (0 — no shade, 1 — black), the passage widened by `soft` (0 — Lambert's, 1 — light wraps round),
+// a highlight where the surface faces the light (the hand-painted way: centred in the lit side, not following a camera) — `spec` its
+// strength, `rough` its width, `metal` tinting it with the colour under it. shadow8 (optional, w × h): 255 — in a cast shadow there
+struct LightBake { double az = 30, el = 50; float shade = 0.55f, soft = 0.25f, spec = 0.5f, rough = 0.35f, metal = 0.5f; };
+// base: ARGB32 (straight alpha), w × h; N: w × h × 3 (0, 0, 0 — no surface: left as it is). The result keeps base's alpha
+QImage bakeLight(const QImage& base, const float* N, const LightBake& o, const QImage& shadow8 = {});
+
 // how strong the highlight is at every texel (Grayscale8, 255 — its peak): the light L and the view V (toward the eye), the roughness
 // spreading it — the brush's "Shine" holds a stroke by it, the metal drawn where the light catches it as seen now
 QImage fxShineMap(const FxFrame& F, const float L[3], const float V[3], float rough);

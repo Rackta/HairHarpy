@@ -167,8 +167,13 @@ std::shared_ptr<PolyMesh> parseObj(const QByteArray& text, QString* error) { ret
 
 // FBX through ufbx: every mesh baked into world space (geometry_to_world), its polygons as the file has them; one
 // polygroup per node, a material slot per the node's materials, the UVs per corner
+// (GitHub #1: in the file's own units — UnitScaleFactor — brought to the program's centimetres: Blender's "FBX Units Scale"
+// keeps the object at scale 1 and puts ×100 into the file's unit; read raw, the model came in 100 times smaller than the
+// same one exported "All Local" (its ×100 on the object) — the camera fitted it, the snapping and the sizes did not)
+static ufbx_load_opts fbxOpts() { ufbx_load_opts o{}; o.target_unit_meters = 0.01; o.space_conversion = UFBX_SPACE_CONVERSION_TRANSFORM_ROOT; return o; }
+
 std::shared_ptr<PolyMesh> parseFbx(const QByteArray& data, QString* error) {
-  ufbx_load_opts opts{}; ufbx_error err{};
+  ufbx_load_opts opts = fbxOpts(); ufbx_error err{};
   ufbx_scene* scene = ufbx_load_memory(data.constData(), size_t(data.size()), &opts, &err);
   if (!scene) { if (error) *error = QStringLiteral("FBX: ") + QString::fromUtf8(err.description.data, int(err.description.length)); return nullptr; }
   Raw o; std::unordered_map<std::string, int> mids; std::vector<std::array<PolyMesh::Map, 2>> fbxMaps; std::vector<QString> fbxCol; std::vector<char> fbxAlpha;
@@ -533,7 +538,7 @@ std::vector<std::vector<Vec3>> importCurves(const QString& ext0, const QByteArra
         if (c.size() >= 2) out.push_back(std::move(c)); }
     }
   } else if (ext == "fbx") {
-    ufbx_load_opts opts{}; ufbx_error err{};
+    ufbx_load_opts opts = fbxOpts(); ufbx_error err{};   // (in centimetres, as the meshes)
     ufbx_scene* scene = ufbx_load_memory(data.constData(), size_t(data.size()), &opts, &err); if (!scene) return out;
     auto take = [&](const ufbx_line_curve* lc, const ufbx_matrix& M) {
       for (size_t s = 0; s < lc->segments.count; s++) { const ufbx_line_segment& sg = lc->segments.data[s]; std::vector<Vec3> c;

@@ -1,4 +1,4 @@
-﻿#include "ui/ToolBox.h"
+#include "ui/ToolBox.h"
 #include "ui/Theme.h"
 #include <iterator>
 #include <QGridLayout>
@@ -23,52 +23,43 @@ namespace hm::ui {
 namespace {
 struct Def { const char *id, *icon, *tip; };
 const Def TOP[] = {
-  {"cursor", "tool_cursor", "Cursor (Q)"},
-  {"move", "tool_move", "Move (E). Shift+W — local / world axes, Shift+X / Y / Z — lock an axis"},
-  {"rotate", "tool_rotate", "Rotate (R). Shift — 45° steps. Shift+W — local / world axes, Shift+X / Y / Z — lock an axis"},
-  {"gizmo", "tool_scale", "Scale (T). Shift — 0.1 steps down to 0 (flatten), Ctrl — uniform. Shift+W — local / world axes, Shift+X / Y / Z — lock an axis"},
-  {"brush", "tool_brush", "Brush (M). Shift — smooth; with curves selected only their anchors; Ctrl+RMB: ←→ radius, ↑↓ hardness"},
+  {"cursor", "tool_cursor", QT_TRANSLATE_NOOP("QObject", "Cursor (Q)")},
+  {"move", "tool_move", QT_TRANSLATE_NOOP("QObject", "Move (E). Shift+W — local / world axes, Shift+X / Y / Z — lock an axis")},
+  {"rotate", "tool_rotate", QT_TRANSLATE_NOOP("QObject", "Rotate (R). Shift — 45° steps. Shift+W — local / world axes, Shift+X / Y / Z — lock an axis")},
+  {"gizmo", "tool_scale", QT_TRANSLATE_NOOP("QObject", "Scale (T). Shift — 0.1 steps down to 0 (flatten), Ctrl — uniform. Shift+W — local / world axes, Shift+X / Y / Z — lock an axis")},
+  {"brush", "tool_brush", QT_TRANSLATE_NOOP("QObject", "Brush (M). Shift — smooth; with curves selected only their anchors; Ctrl+RMB: ←→ radius, ↑↓ hardness")},
 };
 const Def CURVES[] = {
-  {"draw", "tool_draw", "Curve (C): draw a curve; Esc — finish. Mode Edges (V): a mesh's edges picked and made into curves. Mode Lock (Active Tool): a flat lock around the curve — the circle at the cursor is its width (Ctrl + wheel / Ctrl+RMB drag), two anchors selected before — it starts between them"},
-  {"cut", "tool_cut", "Scissors (K): RMB on a curve picks it (or select it before), then drag a cut line across it → pie: split into two / split and delete the upper or the lower part. Modes in the tool panel: NURBS surface (cut a wall), Split ends (a click splits a curve's end into a Y)"},
-  {"modifier", "tool_curvemods", "Curve modifiers (A): Profile — sweep a cross-section along a curve, then convert it to curves and walls; Extra — mask, thickness, twist, noise, curls on top of it, and Cap (close the open ends of the locks)"},
-  {"braid", "tool_braid", "Braid: select a curve and press Create braid — strands woven along it (classic, Dutch, fishtail, rope), each strand's cross-section editable; the shape along it, sharpened lobes, squashed crossings; the ends separate (a movable connector round each tube), shared (one tube) or a point; out of it — separate tubes, a mesh on Convert, or locks"},
-  {"crown", "tool_crown", "Crown (S): the top of the head around the parting — click on the head where the whorl is, or press Create"},
-  {"lockex", "tool_lockex", "Lock Extrude: click a flat lock (Shift — add one more), then LMB ←→ — extrude it away from the head / toward it (its tip stays welded), ↑↓ — the back's segments (curves in its middle, standing out: one — a pentagon across); RMB ←→ — the thickness narrowing at the root, ↑↓ — narrowing toward the tip. Another tool or another object — it is done"},
-  {"lockfix", "tool_lockfix", "Lock lines: the lock's curves found on its mesh — by the polypaint's contrast lines, the hard edges or the creases; the ends found and sewn. Settings: the mode, a cocoon, Generate"},
+  {"draw", "tool_draw", QT_TRANSLATE_NOOP("QObject", "Curve (C): draw a curve; Esc — finish. Mode Edges (V): a mesh's edges picked and made into curves. Mode Lock (Active Tool): a flat lock around the curve — the circle at the cursor is its width (Ctrl + wheel / Ctrl+RMB drag), two anchors selected before — it starts between them")},
+  {"cut", "tool_cut", QT_TRANSLATE_NOOP("QObject", "Scissors (K): RMB on a curve picks it (or select it before), then drag a cut line across it → pie: split into two / split and delete the upper or the lower part. Modes in the tool panel: NURBS surface (cut a wall), Split ends (a click splits a curve's end into a Y)")},
+  {"modifier", "tool_curvemods", QT_TRANSLATE_NOOP("QObject", "Curve modifiers (A): Profile — sweep a cross-section along a curve, then convert it to curves and walls; Extra — mask, thickness, twist, noise, curls on top of it, and Cap (close the open ends of the locks)")},
+  {"braid", "tool_braid", QT_TRANSLATE_NOOP("QObject", "Braid: select a curve and press Create braid — strands woven along it (classic, Dutch, fishtail, rope), each strand's cross-section editable; the shape along it, sharpened lobes, squashed crossings; the ends separate (a movable connector round each tube), shared (one tube) or a point; out of it — separate tubes, a mesh on Convert, or locks")},
+  {"crown", "tool_crown", QT_TRANSLATE_NOOP("QObject", "Crown (S): the top of the head around the parting — click on the head where the whorl is, or press Create")},
+  {"lockex", "tool_lockex", QT_TRANSLATE_NOOP("QObject", "Lock Extrude: click a flat lock (Shift — add one more), then LMB ←→ — extrude it away from the head / toward it (its tip stays welded), ↑↓ — the back's segments (curves in its middle, standing out: one — a pentagon across); RMB ←→ — the thickness narrowing at the root, ↑↓ — narrowing toward the tip. Another tool or another object — it is done")},
+  {"hguide", "tool_hguide", QT_TRANSLATE_NOOP("QObject", "Drawing Panels: a panel round the head (bangs, sides, back) shaped by its green points; paint the locks on it with the marker, a colour for each lock, and Convert (Enter): every lock becomes two curves and a flat wall; the Crown slider makes the panel's top a Crown")},
+  {"pose", "tool_pose", QT_TRANSLATE_NOOP("QObject", "Pose lock: click a lock — it gets a core curve through its middle; move the core's anchors (or Move / Rotate them) and the lock follows, its curves bent with it, anchors added where it turns")},
+  {"lockfix", "tool_lockfix", QT_TRANSLATE_NOOP("QObject", "Lock lines: the lock's curves found on its mesh — by the polypaint's contrast lines, the hard edges or the creases; the ends found and sewn. Settings: the mode, a cocoon, Generate")},
 };
-const Def SHELL = {"guide", "tool_shellmods", "Shell modifiers (G): on a cocoon, shaping its rings — Topology: Density (more / fewer rings where painted), Parent influence (the parent's pull weakened / added where painted); Guidelines: a line across the lock or a NURBS disc across the cocoon — a ring lies on it"};
+const Def SHELL = {"guide", "tool_shellmods", QT_TRANSLATE_NOOP("QObject", "Shell modifiers (G): on a cocoon, shaping its rings — Topology: Density (more / fewer rings where painted), Parent influence (the parent's pull weakened / added where painted); Guidelines: a line across the lock or a NURBS disc across the cocoon — a ring lies on it")};
 }  // namespace
 
 const std::vector<ToolBox::Tool>& ToolBox::ringTools() {
-  static const std::vector<Tool> t = {{"cursor", "Cursor", "tool_cursor"}, {"move", "Move", "tool_move"}, {"rotate", "Rotate", "tool_rotate"},
-    {"gizmo", "Scale", "tool_scale"}, {"brush", "Brush", "tool_brush"}, {"draw", "Curve", "tool_draw"}, {"cut", "Scissors", "tool_cut"},
-    {"modifier", "Curve modifiers", "tool_curvemods"}, {"guide", "Shell modifiers", "tool_shellmods"}, {"crown", "Crown", "tool_crown"}, {"braid", "Braid", "tool_braid"},
-    {"lockex", "Lock Extrude", "tool_lockex"}, {"lockfix", "Lock lines", "tool_lockfix"}};
+  static const std::vector<Tool> t = {{"cursor", tr("Cursor"), "tool_cursor"}, {"move", tr("Move"), "tool_move"}, {"rotate", tr("Rotate"), "tool_rotate"},
+    {"gizmo", tr("Scale"), "tool_scale"}, {"brush", tr("Brush"), "tool_brush"}, {"draw", tr("Curve"), "tool_draw"}, {"cut", tr("Scissors"), "tool_cut"},
+    {"modifier", tr("Curve modifiers"), "tool_curvemods"}, {"guide", tr("Shell modifiers"), "tool_shellmods"}, {"crown", tr("Crown"), "tool_crown"}, {"braid", tr("Braid"), "tool_braid"},
+    {"lockex", tr("Lock Extrude"), "tool_lockex"}, {"lockfix", tr("Lock lines"), "tool_lockfix"}, {"hguide", tr("Drawing Panels"), "tool_hguide"}, {"pose", tr("Pose lock"), "tool_pose"}};
   return t;
 }
 
 ToolBox::ToolBox(QWidget* parent) : QFrame(parent) {
   setObjectName("toolbar"); setStyleSheet("#toolbar{background:#262626;border-bottom:1px solid #3a3a3a}");
   auto* v = new QVBoxLayout(this); v->setContentsMargins(8, 6, 8, 6); v->setSpacing(4);
-  auto* top = new QHBoxLayout; top->setSpacing(6);
-  auto mk = [](const QString& t, const QString& tip) { auto* b = new QPushButton(t); b->setProperty("flat2", true); b->setToolTip(tip); b->setFixedHeight(22); return b; };
-  auto* sel = mk("⧉ SEL", tr("Copy the selection (Ctrl+C): the list of what is selected (names, types, ids, groups, anchors) and the camera go to the clipboard — paste it into a message; copied curves are what ⇶ Snap to path glues onto"));
-  sel->setStyleSheet("font-size:9px"); sel->setFixedWidth(42);
-  auto* ab = mk(tr("About the author"), tr("HairHarpy · catarackta.netlify.app — opens in the browser"));
-  auto* su = mk(tr("Support the author"), tr("Support the author on Boosty (boosty.to/catarackta) — opens in the browser"));
-  for (QPushButton* b : {ab, su}) b->setStyleSheet("font-size:10px;padding:0 5px");   // (both names whole in the column's width)
-  top->addWidget(sel); top->addStretch(1); top->addWidget(ab); top->addWidget(su);
-  v->addLayout(top);
-  connect(sel, &QPushButton::clicked, this, &ToolBox::selCopy);
-  connect(ab, &QPushButton::clicked, this, &ToolBox::about);
-  connect(su, &QPushButton::clicked, this, &ToolBox::support);
+  // (the ⧉ SEL button gone, 27.11 — the selection is still copied with Ctrl+C: the room's action)
 
 // (the tools: in a widget of their own — the Hair room floats it as a window, as the Topology room's tools are)
   rows_ = new QWidget; auto* rl = new QVBoxLayout(rows_); rl->setContentsMargins(0, 0, 0, 0); rl->setSpacing(4); v->addWidget(rows_);
   auto row = [&](const Def* defs, int n, const char* label, bool withCocoon) {
-    if (label) { auto* l = new QLabel(label); l->setStyleSheet("font-size:10px;color:#8a8f96;letter-spacing:1px;margin:3px 0 0 2px"); rl->addWidget(l); }
+    if (label) { auto* l = new QLabel(QObject::tr(label)); l->setStyleSheet("font-size:10px;color:#8a8f96;letter-spacing:1px;margin:3px 0 0 2px"); rl->addWidget(l); }
     auto* h = new QHBoxLayout; h->setSpacing(3);
     auto tbtn = [&](const QString& icon, const QString& tip) {
       auto* b = new QPushButton; b->setProperty("tool", true); b->setFixedSize(40, 40); b->setIcon(ui::icon(icon)); b->setIconSize(QSize(34, 34));
@@ -80,7 +71,7 @@ ToolBox::ToolBox(QWidget* parent) : QFrame(parent) {
     }
     for (int i = 0; i < n; i++) {
       if (i > 0 && i % 5 == 0) { h->addStretch(1); rl->addLayout(h); h = new QHBoxLayout; h->setSpacing(3); }   // (five to a row)
-      auto* b = tbtn(defs[i].icon, tr(defs[i].tip)); b->setCheckable(true);
+      auto* b = tbtn(defs[i].icon, QObject::tr(defs[i].tip)); b->setCheckable(true);
       QString id = defs[i].id; btns_[id] = b; b->setProperty("hmAction", id);   // (End over it: its key is the action's)
       connect(b, &QPushButton::clicked, this, [this, id] { emit toolPicked(id); });
       h->addWidget(b);
@@ -88,10 +79,10 @@ ToolBox::ToolBox(QWidget* parent) : QFrame(parent) {
     h->addStretch(1); rl->addLayout(h);
   };
   row(TOP, int(std::size(TOP)), nullptr, false);
-  row(CURVES, int(std::size(CURVES)), "Curves", false);   // (every tool of the list — a count by hand dropped the last one added)
-  row(&SHELL, 1, "Cocoons", true);
+  row(CURVES, int(std::size(CURVES)), QT_TRANSLATE_NOOP("QObject", "Curves"), false);   // (every tool of the list — a count by hand dropped the last one added)
+  row(&SHELL, 1, QT_TRANSLATE_NOOP("QObject", "Cocoons"), true);
   // Snap: the anchors being dragged stick to the reference meshes' surface
-  { auto* l = new QLabel("Snapping · Symmetry"); l->setStyleSheet("font-size:10px;color:#8a8f96;letter-spacing:1px;margin:3px 0 0 2px"); rl->addWidget(l);
+  { auto* l = new QLabel(QObject::tr("Snapping · Symmetry")); l->setStyleSheet("font-size:10px;color:#8a8f96;letter-spacing:1px;margin:3px 0 0 2px"); rl->addWidget(l);
     auto* h = new QHBoxLayout; h->setSpacing(3);
     snap_ = new QPushButton; snap_->setProperty("tool", true); snap_->setFixedSize(40, 40); snap_->setIcon(ui::icon("topo_snap")); snap_->setIconSize(QSize(34, 34)); snap_->setCheckable(true); snap_->setFocusPolicy(Qt::NoFocus);
     snap_->setToolTip(tr("Snap: the anchors being dragged stick to the surface of the reference meshes (a mesh's settings → Snapping → Reference; its snap mask, if on, limits where)"));

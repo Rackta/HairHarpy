@@ -2,7 +2,9 @@
 // the recovery copy, ⟳ Reload, broken walls, files dropped onto the window (the HTML version's "Project save / open",
 // "Autosave", "Recovery copy", "File window" and drag & drop parts).
 #include "app/ExportPanels.h"
+#include "core/Plural.h"
 #include "app/FileWindow.h"
+#include "app/UpdateCheck.h"
 #include "app/Extras.h"
 #include "ui/ToolBox.h"
 #include "ui/DockPanel.h"
@@ -106,6 +108,7 @@ void MainWindow::openFiles(const QString& tab) {
   h.presetGroupName = [this] { return presetGroupName(); };
   h.createPreset = [this](const QString& d) { return createPreset(d); };
   h.autosaveSettings = [this] { files::openAutosaveDialog(this, files::baseName(displayName()), asMsg_, [this] { autosaveNow(true); }); };
+  h.restart = [this] { restartApp(); };
   files::openFileWindow(this, h, tab);
 }
 
@@ -122,6 +125,7 @@ bool MainWindow::newProject(bool ask) {
   scene_.clear(); scene_.iso.reset(); scene_.nextId = 1; scene_.nextOrder = 0;
   scene_.fileRaw = QJsonObject{{"app", "anime-hair-modeler"}, {"settings", QJsonObject{{"rootLogic", 2}}}};
   if (paint_) { paint_->resetForProject(); emit paint_->layersChanged(); emit paint_->pixelsChanged({}); }
+  toonLoadLib(); toonAllStale_ = true; toonAllDone_.clear(); toonStale_.clear(); if (paint_) autoEdits_ = paint_->edits;                                             // (the default materials and light: not the project closed's)
   if (paintLeft_) paintLeft_->historyReset();
   meshesGroup(scene_); scene_.reindex(); scene_.revision++;
   report_->hide(); if (board_) board_->reload(); if (refCanvas_) refCanvas_->reset();
@@ -288,7 +292,12 @@ void MainWindow::offerRecovery() {
   LoadResult r = loadProjectData(f.readAll(), orig.isEmpty() ? file : orig, scene_);
   QApplication::restoreOverrideCursor();
   if (!r.ok) { QMessageBox::warning(this, tr("Restore"), r.error); return; }
-  scene_.path.clear(); projName_ = name.isEmpty() ? "hair-project.hairmesh" : name; looks::projectTexDir(scene_);
+  // (01.12 rec 15:57: after Restore, Ctrl+S opened "Save as" — the path was cleared here, and the author picked the same file by hand.
+  //  The copy is the project's newest state, its layers' pixels are read from the project's own folder below: it keeps its path, Ctrl+S
+  //  writes it back. A project that was never saved, or whose file is gone, has none)
+  if (!orig.isEmpty() && QFileInfo::exists(orig)) { scene_.path = orig; projName_ = QFileInfo(orig).fileName(); }
+  else { scene_.path.clear(); projName_ = name.isEmpty() ? "hair-project.hairmesh" : name; }
+  looks::projectTexDir(scene_);
   viewport_->sceneChanged(true); rebuildOutliner();   /* (the hair — cocoons — rebuilt on the new scene first: the outliner reads them) */ if (board_) board_->reload(); if (refCanvas_) refCanvas_->reset();
   // (the Paint room's layers as the project's last save left them — the copy holds the list, the pixels lie beside the project.
   // Without this the room started empty, and a save over the project then removed its painted layers)
@@ -298,7 +307,7 @@ void MainWindow::offerRecovery() {
   savedChanges_ = changeTotal(); viewDirty_ = false; forcedDirty_ = true;
   updateTitle(); syncPanels(); if (syncDisplay_) syncDisplay_();
   files::closeFileWindow();
-  ui::toast(tr("Restored unsaved work from %1").arg(when));
+  ui::toast(scene_.path.isEmpty() ? tr("Restored unsaved work from %1").arg(when) : tr("Restored unsaved work from %1 — Ctrl+S saves it into %2").arg(when, QFileInfo(scene_.path).fileName()));
 }
 
 // ⟳ Reload: the program restarts and opens the same project — saved or not (unsaved work kept, Ctrl+S writes the same file)
@@ -317,6 +326,16 @@ void MainWindow::reloadApp() {
   st.setValue("main/geometry", saveGeometry());
   paintDocksSave(); st.sync();                                 // (the panels' arrangement kept before the new copy starts reading it)
   // (Linux AppImage: the exe lives in a mount that goes with this process — the .AppImage file itself is started)
+  const QString self = qEnvironmentVariableIsSet("APPIMAGE") ? qEnvironmentVariable("APPIMAGE") : QCoreApplication::applicationFilePath();
+  if (!QProcess::startDetached(self, {})) { ui::toast(tr("Could not restart the program")); return; }
+  forget_ = true; close();
+}
+
+// a language picked on the start screen: the program restarts in it — a project open (or work not saved) comes back as with
+// ⟳ Reload; nothing open — the plain start screen again
+void MainWindow::restartApp() {
+  if (!scene_.path.isEmpty() || dirty()) { reloadApp(); return; }
+  QSettings st; st.setValue("main/geometry", saveGeometry()); paintDocksSave(); st.sync();
   const QString self = qEnvironmentVariableIsSet("APPIMAGE") ? qEnvironmentVariable("APPIMAGE") : QCoreApplication::applicationFilePath();
   if (!QProcess::startDetached(self, {})) { ui::toast(tr("Could not restart the program")); return; }
   forget_ = true; close();
@@ -362,6 +381,7 @@ void MainWindow::startup(bool projectGiven) {
   // the very first start (nothing remembered yet) — the Examples; later — Recent projects; the recovery offer over it
   bool first = !st.value("started").toBool() && files::recentList().empty(); st.setValue("started", true);
   openFiles(first ? "examples" : "recent");
+  updates::autoCheckAtStart(this);   // (only if the user ticked "Check for updates automatically" — off by default)
   // (the recovery question only once the viewport has drawn its first frame: asked earlier, the window waited under it with a white
   // viewport — the author's recording, 17.11, 16:35)
   auto t0 = std::make_shared<QElapsedTimer>(); t0->start(); auto ask = std::make_shared<std::function<void()>>();
@@ -376,7 +396,7 @@ void MainWindow::offerBrokenWalls() {
   std::vector<int> L; for (auto& [id, it] : scene_.items) if (it.type == ItemType::Surface && (!ok(it.a) || !ok(it.b))) L.push_back(id);
   if (L.empty()) return;
   QStringList names; for (int id : L) { const Item* w = scene_.item(id); const Item* g = scene_.item(w->parent); names << "▦ " + w->name + (g ? " — " + g->name : QString()); }
-  QMessageBox m(QMessageBox::Warning, tr("Broken wall%1: %2").arg(L.size() > 1 ? "s" : "").arg(L.size()),
+  QMessageBox m(QMessageBox::Warning, tr("Broken wall%1: %2").arg(L.size() > 1 ? hm::pl("s") : "").arg(L.size()),
                 (L.size() > 1 ? tr("These walls refer to a curve that is no longer in the project — they can't be built. Delete them?") : tr("This wall refers to a curve that is no longer in the project — it can't be built. Delete it?")),
                 QMessageBox::NoButton, this);
   m.setDetailedText(names.join("\n"));
@@ -387,13 +407,16 @@ void MainWindow::offerBrokenWalls() {
   viewport_->runEdit([L](Scene& s, Selection& sl, const CurveCache&) -> QString {
     for (int id : L) { s.removeFromParent(id); s.items.erase(id); }
     std::vector<int> keep; for (int id : sl.items) if (s.item(id)) keep.push_back(id); sl.items = keep; s.reindex();
-    return QObject::tr("Deleted %1 broken wall%2 (Ctrl+Z — back)").arg(L.size()).arg(L.size() > 1 ? "s" : "");
+    return QObject::tr("Deleted %1 broken wall%2 (Ctrl+Z — back)").arg(L.size()).arg(L.size() > 1 ? hm::pl("s") : "");
   }, true);
   rebuildOutliner();
 }
 
 // ---------- the bridge's ⇪ Send button, files dropped onto the window ----------
-void MainWindow::updateSendBtn() { if (!sendBtn_) return; sendBtn_->setVisible(bridgeReady()); sendBtn_->setText(sendLabel()); sendBtn_->setToolTip(sendTip()); }
+void MainWindow::updateSendBtn() {
+  if (sendInBridge_) { sendInBridge_->setVisible(bridgeReady()); sendInBridge_->setText(sendLabel()); sendInBridge_->setToolTip(sendTip()); }
+  // (02.12, the author: "not only in Paint — in every room": the send is in Bridge ▾ only — ⇪ Send now / ⇪ Send to ZBrush there, Ctrl+Shift+E)
+  if (!sendBtn_) return; sendBtn_->setVisible(false); sendBtn_->setText(sendLabel()); sendBtn_->setToolTip(sendTip()); }
 
 void MainWindow::showDropOverlay() {
   if (!dropOverlay_) { auto* o = new DropOverlay(centralWidget(), this); o->dropped = [this](const QStringList& f, const QPoint& at) { importDropped(f, at); }; dropOverlay_ = o; }
@@ -484,9 +507,11 @@ void MainWindow::importDropped(const QStringList& fs, const QPoint& at, bool ask
 // elsewhere — the maps of the model under the drop (its set under the pointer, or the set the file's name holds)
 void MainWindow::dropPictures(const QStringList& pics, const QPoint& at) {
   if (scene_.room == "paint" && paint_) {
-    QStringList out; QApplication::setOverrideCursor(Qt::WaitCursor);
-    for (const QString& f : pics) out << QFileInfo(f).fileName() + ": " + paint_->importLayers(f, layerSizeAsk(paint_, viewport_));
-    QApplication::restoreOverrideCursor(); ui::toast(out.join("\n")); return;
+    QStringList out;
+    for (const QString& f : pics) { if (!importSetAsk(paint_, viewport_, f)) continue;
+      QApplication::setOverrideCursor(Qt::WaitCursor); out << QFileInfo(f).fileName() + ": " + paint_->importLayers(f, layerSizeAsk(paint_, viewport_)); QApplication::restoreOverrideCursor(); }
+    if (!out.isEmpty()) ui::toast(out.join("\n"));
+    return;
   }
   const QPointF wp = at.x() < 0 && at.y() < 0 ? QPointF(viewport_->width() / 2.0, viewport_->height() / 2.0) : QPointF(viewport_->mapFromGlobal(at));
   const auto [m, f] = viewport_->pickMeshFace(wp);

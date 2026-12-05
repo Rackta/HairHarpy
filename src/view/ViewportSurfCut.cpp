@@ -11,6 +11,7 @@
 // on the far edge, Enter or Shift+RMB — cut: a new curve along it, the wall split in two beside it. On a wall growing out
 // of a crown the new curve's root goes onto the crown's lower connector.
 #include "scene/CurveMath.h"
+#include "core/Plural.h"
 #include "scene/Crown.h"
 #include "scene/Edit.h"
 #include "scene/Network.h"
@@ -459,7 +460,7 @@ bool Viewport::openSurfCutPie(const QPoint& global) {
   if (!scut_ || !pieHost_) return false;
   auto& P = *scut_; bool ready = surfCutReady(); ui::PieSpec s; s.title = tr("Cutting %1").arg(scene_->item(P.sf)->name);
   ui::PieItem t;
-  if (P.edge && !P.pts.empty()) { t.label = tr("✂ Cut from edge to edge (%1 anchor%2)").arg(P.pts.size()).arg(P.pts.size() == 1 ? "" : "s"); t.act = [this] { applyEdgeCut(); emit brushChanged(); }; }
+  if (P.edge && !P.pts.empty()) { t.label = tr("✂ Cut from edge to edge (%1 anchor%2)").arg(P.pts.size()).arg(P.pts.size() == 1 ? "" : hm::pl("s")); t.act = [this] { applyEdgeCut(); emit brushChanged(); }; }
   else if (ready) { auto G = wallGrid(hair_, P.sf); auto R = cutBuild(*scene_, P, *G, sceneScale(*scene_)); t.label = tr("✂ Cut (%1 anchors)").arg(std::get<Build>(R).mids.size() + 2); t.act = [this] { surfCutFinish(); }; }
   else { QString err; if (P.start && P.end) { auto G = wallGrid(hair_, P.sf); auto R = cutBuild(*scene_, P, *G, sceneScale(*scene_)); if (auto* e = std::get_if<QString>(&R)) err = *e; }
          t.label = !P.start ? tr("Start on one of the wall's curves") : !P.end ? tr("End on the wall's other curve") : err.isEmpty() ? tr("The cut must run along the wall — move its ends") : err; t.act = [] {}; }

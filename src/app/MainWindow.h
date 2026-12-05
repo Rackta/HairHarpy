@@ -6,8 +6,11 @@
 #pragma once
 #include "scene/Convert.h"
 #include "scene/Scene.h"
+#include "scene/Toon.h"
 #include <QHash>
 #include <QMainWindow>
+#include <QPointer>
+#include <QPushButton>
 #include <functional>
 #include <set>
 #include <unordered_map>
@@ -19,6 +22,7 @@ class QFrame;
 class QVulkanInstance;
 
 namespace hm {
+class MaraProgress;
 
 class Viewport;
 class ReportWindow;
@@ -42,6 +46,7 @@ public:
   void selectItems(const std::set<int>& ids);
   // checks: events posted to the viewport and commands — see runEvents in MainWindow.cpp; → a report
   QString runEvents(const QString& script);
+  bool checkEvent(const QStringList& w, QStringList& log);   // (runEvents' checks kept apart)
   // files (MainWindowFiles.cpp): ＋ New project, a project opened as a copy (an example, an autosave — no file of its own),
   // migration, the start (⟳ Reload's project, else the File window and the recovery offer)
   bool newProject(bool ask = true);
@@ -100,6 +105,7 @@ private:
   void offerRecovery();
   void offerBrokenWalls();
   void reloadApp();
+  void restartApp();               // (a language picked: ⟳ Reload with a project open, else a plain restart)
   void updateSendBtn();
   void showDropOverlay();
   bool createPreset(const QString& dir);
@@ -121,13 +127,35 @@ private:
   qint64 paintOtherRev_ = 0;
   // the shader mode (HairHarpy Toon): on / off, its library read from / written to the project, the toon maps of the UV sets made
   // from the Paint room's layers (all of them, or one set's after a stroke)
+  Vec3 toonSunNow() const; void toonSunTo(const Vec3& v); QString toonSunText() const;   // (the shader mode's sun: L + drag, the window's row)
   void toonSetOn(bool on); void toonLoadLib(); void toonLibWrite(); void toonMapsRefresh(const QString& onlySet = {});
-  bool toonHeadGuess(double c[3], double& size) const;
-  QString toonExport(const QString& dir);
+  bool toonUsesSmart(const QString& set = {}) const; void matLibMigrate(); void matLibAdoptNow(); void matLibAutoPaintNow(bool create = true);
+  QString toonKeyOfSet(const QString& set) const;
+  void paintPickAt(const QPoint& global); void pickToolRest(const QString& t); void matLibInspect(bool pop); int matLibAutoFix(); bool paintFromFile(const QString& file, const QString& set, int ch);   // (the material library: SmartTextures worn; the shader mode's assignments onto the polygons)
+  bool toonHeadGuess(double c[3], double& size) const; bool toonHeadGuessSet(const QString& set, double c[3], double& sz) const; void toonHeadEnsure(const QString& set);
+  // (03.12, the author: "more settings in the shader's export: are textures packed into one, is there a master instance and which
+  //  hierarchy of materials — see what is useful and make the work flexible") — what the export window sets, kept in hh_toon.json
+  //  "options" for the engines' scripts
+  struct ToonExportOpts {
+    QStringList targets;                 // (unreal / unity / web; none — all)
+    int maxSize = 0;                     // (the maps' longest side at most — 0: as painted)
+    bool packMasks = false;              // (Unreal only: shadow mask R, highlight G, rim B, outline width A — one RGBA picture a set)
+    QString hierarchy = "full";          // (full: material → model → HairHarpy materials → parts; master: material → model → parts; flat: material → parts)
+    QString ueModel, ueFolder;           // (the model's name in Unreal — "" the project's; the folder — "" beside the model's meshes)
+    bool ueOutline = true, ueNaniteOff = true, ueRebuild = false;
+    double ueOverPull = 3.0;             // (the brows pulled toward the eye, cm)
+  };
+  QString toonExport(const QString& dir, const ToonExportOpts& o, MaraProgress* pr = nullptr);
+  QString toonExport(const QString& dir, const QStringList& targets = {}, MaraProgress* pr = nullptr) { ToonExportOpts o; o.targets = targets; return toonExport(dir, o, pr); }
+  void toonExportDialog(QWidget* parent);
   QImage modelTexturePicture(const QString& set, int W, int H, QImage* seeThruOut = nullptr) const;
   bool toonPartSeeThru(const Item& it, const QString& set) const;   // (an object's UV set wears a see-through texture set: drawn blended, else solid)   // (the meshes' own colour maps of a UV set in one picture)   // (the shader for Unreal, the website, Unity: maps, hh_toon.json, the core, the import scripts)
   QTimer* toonTimer_ = nullptr;
-  void paintOthersRefresh();                 // (the Paint room: the other UV sets' paint composed for the model — every set's paint is seen at once)
+  std::set<QString> toonStale_; bool toonAllStale_ = true; int autoEdits_ = 0; QColor lastShadeGround_; std::map<QString, std::array<QByteArray, toon::SlotCount>> toonSig_; std::map<QString, std::array<QByteArray, toon::SlotCount>> toonSigS_; std::set<QString> toonAllDone_; std::map<QString, std::vector<QRect>> toonDirtyRect_; void toonDirtyAdd(const QString& set, const QRect& r); std::set<QString> toonDirtyWhole_; std::map<QString, quint64> flowGen_; std::map<QString, QImage> flowRaw_; bool flowSync_ = false; std::map<QString, quint64> toonPixRev_; std::set<QString> flowTouched_; class QTimer* toonLive_ = nullptr;   /* (01.12: every pixel change of a set counted — the brush's maps are composed again whenever it moved) */   /* (01.12: the flow map smoothed on another thread — its latest job per set; sync: wait for it — exports, checks) */   // (the SmartTextures' make-up when composed: per UV set, per slot)   // (the Paint room's edits when the materials for painting were last looked at: a project read in is not painting)   // (the SmartTextures' sets painted since composed: the library's window composes only those)
+  void paintOthersRefresh(); bool othersMore_ = false; qint64 othersPassMax_ = 0, othersTotalMs_ = 0; int othersPasses_ = 0;   // (more sets to make: the next pass is queued; the longest pass — checks)
+  std::set<QString> othersFresh_;                        // (the set just left: its picture made as it was left)
+  struct OthersStash { QByteArray view; std::map<QString, std::pair<QImage, qint64>> pics; std::map<QString, quint64> sig; }; std::vector<OthersStash> othersStashes_; QByteArray othersView_;   // (the other sets' pictures of the map shown before — 30.11 rec)
+  std::map<QString, quint64> othersSig_;               // (each other UV set's picture: what it was made from — made again only when that changed)                 // (the Paint room: the other UV sets' paint composed for the model — every set's paint is seen at once)
   QImage paintWireImage() const;             // (the UV polygons of the set painted — the layered PSD's Wireframe layer)
   int changeTotal() const;                    // (every change that makes the project unsaved: the scene's commits and the Paint room's edits)
   std::function<void()> syncDisplay_;
@@ -138,7 +166,7 @@ private:
   bool forcedDirty_ = false;                           // (opened as a copy with unsaved work: an autosave, a recovery copy)
   int asLastChange_ = -1, recChange_ = -1, recGen_ = 0; bool recBusy_ = false, asBusy_ = false, asyncSave_ = false, saveBusy_ = false;   // (recBusy_: the recovery copy being written in the background; recGen_ — bumped when it is cleared)
   qint64 asLast_ = 0; QString asMsg_;
-  QPushButton *sendBtn_ = nullptr, *expBtn_ = nullptr, *brgBtn_ = nullptr;
+  QPushButton *sendBtn_ = nullptr, *expBtn_ = nullptr, *brgBtn_ = nullptr; QPointer<QPushButton> sendInBridge_;   // (02.12 rec: the Paint room sends from Bridge ▾, not from the bar)
   QWidget* dropOverlay_ = nullptr;
   class RefBoard* board_ = nullptr;
   class RefCanvas* refCanvas_ = nullptr;                // (✏ a reference plane's drawing: the Paint room's brushes and layers; 📍 markers)
@@ -150,7 +178,23 @@ private:
   QWidget* olHead_ = nullptr;
   // the Paint room's docks: moved to any edge, tabbed, floated by the user; the arrangement kept per room
   std::vector<class QDockWidget*> paintDocks_; QPushButton* panelsBtn_ = nullptr; QPushButton* bakeBtn_ = nullptr; class QFrame *bakePop_ = nullptr, *bridgePop_ = nullptr;
-  void paintPop(class QFrame*& pop, QPushButton* anchor, const std::function<QWidget*()>& make);   // (a Paint panel opened from the top bar, kept while the program runs)
+  void paintPop(class QFrame*& pop, QPushButton* anchor, const std::function<QWidget*()>& make, const QString& stayTitle = QString());   // (stayTitle: a window that stays open while the model is worked on — not a popup)
+  // ---- the hair flows (30.11, VNShader's Flow Coordinates): every hair piece's flow from its root to its tip, baked per UV set into the
+  //  toon's FlowCoords map (across the strand, along it, its direction) — the band of the hair highlight stands and is toothed by them ----
+  class QFrame* flowsPop_ = nullptr;
+  QImage flowCoordsBake(const QString& set, QSize sz, bool field = false) const;   // (field: the strands layer's — r, b the strand's direction in the texture (0.5 + x / 2, y likewise), g root 0 … tip 1, a along in units / 64)     // (null — no flows over that set)
+  QByteArray flowSigOf(const QString& set) const;               // (what the set's flows are made of: the meshes' flows and geometry)
+  std::vector<int> flowMeshesOf(const QString& set) const;      // (the meshes with polygons in the set)
+  Vec3 flowRootHint() const;                                    // (where the roots are: the head locator, else the head's guess)
+  void flowsChanged();                                          // (a flow edited: baked again, worn, saved as a change)
+  QWidget* makeHairFlowsPanel();
+  class QFrame* shapePop_ = nullptr; class HairShapeCanvas* shapeCanvas_ = nullptr;
+  QWidget* makeHairShapePanel();                                // (01.12: the highlight's shape painted in flow space)
+  int hairShapeWear(const QString& path);
+  int flowWearAll();                                            // (the materials on polygons with flows wear the flow coordinates — any material, not only the painted instances)                       // (the materials with the flow coordinates wear the shape; empty: taken off) → how many
+  std::function<void()> flowsRefill_;                           // (the panel's list made again)
+  void flowFromCurve(const std::vector<Vec3>& pts, const std::vector<QPointF>& scr);   // (a hand-drawn flow: the selected polygons, else the UV islands under the curve)
+  std::vector<int> flowIslandFaces(const PolyMesh& B, int face) const;                  // (the UV island of a polygon: its neighbours across edges whose UV is the same)   // (a Paint panel opened from the top bar, kept while the program runs)
   bool paintDocksOn_ = false, paintDocksMade_ = false;
   void paintDocksDefault(); void paintDocksEnter(); void paintDocksLeave(); void paintDocksSave();
 public:
@@ -183,6 +227,8 @@ private:
   // the Paint room: its session, the right column's panels, the texture canvas window
   class PaintSession* paint_ = nullptr; std::vector<ui::DockPanel*> dpPaint_; QWidget* paintCanvas_ = nullptr; class PaintLeft* paintLeft_ = nullptr; class PaintProj* paintProj_ = nullptr; QWidget *paintTop_ = nullptr, *paintMode_ = nullptr; QPushButton* roomPaint_ = nullptr;
   QFrame* dispTopo_ = nullptr;
+  QToolButton* ctrlBtn_ = nullptr; void ctrlBtnSync();
+  QWidget* modesRow_ = nullptr; void modesRowSync();   // (the Paint room's drawing modes that are on — icons on the bar)   // (the controls' preset — the camera and the brush on the mouse / pen)
   QWidget* cornerBg_ = nullptr; QPushButton *roomHair_ = nullptr, *roomTopo_ = nullptr, *keysBtn_ = nullptr, *srBtn_ = nullptr, *ccBtn_ = nullptr, *wireBtn_ = nullptr;
   qint64 lastQ_ = 0; QString qFrom_;
   bool panelsPending_ = false;

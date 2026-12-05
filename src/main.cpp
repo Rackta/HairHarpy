@@ -1,4 +1,7 @@
+#include "app/Language.h"
 #include "app/MainWindow.h"
+#include "app/ZBrushSend.h"
+#include "ui/MenuSearch.h"
 #include "ui/Theme.h"
 #include <QApplication>
 #include <QFile>
@@ -11,6 +14,9 @@
 #include <QStyleFactory>
 #include <QTimer>
 #include <QVulkanInstance>
+#ifdef _WIN32
+#include <QtGui/private/qguiapplication_p.h>
+#endif
 #include <set>
 #ifdef Q_OS_WIN
 #define NOMINMAX
@@ -37,13 +43,22 @@ int main(int argc, char** argv) {
   { bool check = false; for (int i = 1; i < argc; i++) if (QByteArray(argv[i]) == "--shot") check = true;
     if (!check) carryOldSettings();
     QSettings s("Catarackta", check ? "HairHarpyCheck" : "HairHarpy");
-    double k = std::clamp(s.value("ui/scale", 0.9).toDouble(), 0.6, 1.5);
+    double k = std::clamp(s.value("ui/scale", 1.0).toDouble(), 0.6, 1.5);
     qputenv("QT_SCALE_FACTOR", QByteArray::number(k, 'f', 2)); }
   QApplication app(argc, argv);
+#ifdef _WIN32
+  // (30.11 rec, the author: "the pressure's taper did not work — the reason was Windows Ink turned off; it is turned off for ZBrush and
+  //  3D-Coat as a rule". Qt 6 reads the pen through Windows Ink only, unless WinTab is let in: then a tablet whose driver has WinTab gives
+  //  the pressure with Ink off too. HM_NO_WINTAB=1 — Windows Ink only, as before)
+  if (qEnvironmentVariableIntValue("HM_NO_WINTAB") == 0)
+    if (auto* wa = app.nativeInterface<QNativeInterface::Private::QWindowsApplication>()) wa->setWinTabEnabled(true);
+#endif
   QApplication::setOrganizationName("Catarackta");
   // (checks run from the command line — --shot — keep their settings apart: recent projects, autosave, folders)
   QApplication::setApplicationName(app.arguments().contains("--shot") ? "HairHarpyCheck" : "HairHarpy");
+  hm::lang::install(app);          // (the interface language chosen on the start screen — before any window or string is made)
   hm::ui::applyTheme(app);
+  hm::ui::MenuSearch::install();   // (before any window is made: every menu is seen as it is filled)
   // (Qt refuses a picture over 256 MB once decoded — an 8K map at 16 bits a channel is 512 MB, and it would come up as a texture
   // "that could not be read": the limit lifted to what such sets need)
   QImageReader::setAllocationLimit(4096);
@@ -55,7 +70,7 @@ int main(int argc, char** argv) {
   inst.setApiVersion(QVersionNumber(1, 1));
   if (!inst.create()) {
     QMessageBox::critical(nullptr, "HairHarpy",
-                          QString("Vulkan is not available (error %1). Update the graphics driver.").arg(inst.errorCode()));
+                          QObject::tr("Vulkan is not available (error %1). Update the graphics driver.").arg(inst.errorCode()));
     return 1;
   }
 
@@ -66,6 +81,32 @@ int main(int argc, char** argv) {
   // 63:22. Under the other windows it still draws: Vulkan presents to a covered window, the shot reads the frame itself.)
   const bool checkRun = app.arguments().contains("--shot");
   if (checkRun) w.setAttribute(Qt::WA_ShowWithoutActivating);
+  // (and every other window of a check — the Materials & Shader window, a menu, a dialog — the same: recording 20261126-212449 (SDF)
+  //  saw a check's Materials & Shader window take the front from 3D-Coat at 13:32, in the middle of an erasing stroke, and its popups at
+  //  06:01, 10:26, 12:00. Polish comes before a window's first show — the attribute is read when it is shown)
+  struct NoActivate : QObject { bool eventFilter(QObject* o, QEvent* e) override {
+    if (e->type() == QEvent::Polish || e->type() == QEvent::Show) if (auto* x = qobject_cast<QWidget*>(o); x && x->isWindow()) {
+      x->setAttribute(Qt::WA_ShowWithoutActivating);
+#ifdef Q_OS_WIN
+      if (e->type() == QEvent::Show && x->internalWinId()) SetWindowPos(HWND(x->internalWinId()), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+#endif
+    }
+    return false; } };
+  if (checkRun) app.installEventFilter(new NoActivate);
+#ifdef Q_OS_WIN
+  // (and when one comes to the front anyway — an activateWindow() somewhere, a dialog — the window the user was in gets it back at
+  //  once: the program's 13 activateWindow() calls each would need a guard of its own. The user's window is followed while the check
+  //  runs: whatever was in front and not ours)
+  if (checkRun) {
+    static HWND userFg = nullptr; auto ours = [](HWND h) { DWORD pid = 0; GetWindowThreadProcessId(h, &pid); return pid == GetCurrentProcessId(); };
+    if (HWND h = GetForegroundWindow(); h && !ours(h)) userFg = h;
+    auto* t = new QTimer(&app); QObject::connect(t, &QTimer::timeout, [ours] {
+      HWND h = GetForegroundWindow(); if (!h) return;
+      if (!ours(h)) { userFg = h; return; }
+      if (userFg && IsWindow(userFg)) SetForegroundWindow(userFg); });
+    t->start(15);
+  }
+#endif
   w.show();
 #ifdef Q_OS_WIN
   if (checkRun) SetWindowPos(HWND(w.winId()), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
@@ -89,6 +130,8 @@ int main(int argc, char** argv) {
     if (!view.isEmpty()) w.setView(view);
     if (!select.isEmpty()) { std::set<int> ids; for (const QString& s : select.split(',')) ids.insert(s.toInt()); w.selectItems(ids); }
   }
+  // (ZBrush's GoZ button started the program — its EDIT_COMMAND: no project given — the project those SubTools came from)
+  if (!given && shot.isEmpty()) if (const QString p = hm::zb::gozWaitingProject(); !p.isEmpty()) given = w.openProject(p);
   // --events "<script>": mouse events posted to the viewport once it is up (see MainWindow::runEvents); the report goes
   // next to the shot (<shot>.txt)
   QString events;

@@ -1,10 +1,22 @@
-﻿// UV Sets and UV Mats (Viewport.h ▦ UV Sets). A UV Set is a UV layout of its own over some of the mesh's polygons (the
+// UV Sets and UV Mats (Viewport.h ▦ UV Sets). A UV Set is a UV layout of its own over some of the mesh's polygons (the
 // PolyMesh's uvSetNames / faceSets / setUV; a polygon can be in several — a head laid out twice); the polygon shows one of
 // them (faceLive — its UV in cornerUV, where the UV Editor and the textures read it; the set's own copy is brought up to
 // date — flushed — before a set is read). The UV Mats — the mesh's materials (faceMat into matNames; none — Default) —
 // each use a set (raw "uvSets": [{ name, mats: [mat names; "" — Default] }]). Every edit is one undo step: the mesh written
 // as its new source (the topology shared — it stays), the mats' sets into the raw.
 #include "scene/Uv.h"
+#include "core/Plural.h"
+#include <QRegularExpression>
+#include <QDir>
+#include "scene/Toon.h"
+#include "scene/Looks.h"
+#include "io/MatImport.h"
+#include "scene/CoatUv.h"
+#include <QFile>
+#include <QFileInfo>
+#include <map>
+#include <set>
+#include <tuple>
 #include "scene/MeshMods.h"
 #include "scene/Topo.h"
 #include "ui/Pie.h"
@@ -270,8 +282,8 @@ QString putIntoSet(PolyMesh& d, std::vector<Viewport::UvSetL>& S, int si, const 
     // (a part of a mat: the mat stays as it is — no new material is made for the set; nothing appears that the user did not make)
   }
   (void)taken; (void)made;
-  QString r = QObject::tr("%1 polygon%2 into %3").arg(fs.size()).arg(fs.size() == 1 ? "" : "s").arg(S[size_t(si)].name);
-  if (made) r += QObject::tr(" · %1 part%2 of a mat became a new mat").arg(made).arg(made == 1 ? "" : "s");
+  QString r = QObject::tr("%1 polygon%2 into %3").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")).arg(S[size_t(si)].name);
+  if (made) r += QObject::tr(" · %1 part%2 of a mat became a new mat").arg(made).arg(made == 1 ? "" : hm::pl("s"));
   return r;
 }
 QString tooMany() { return QObject::tr("!%1 UV Sets at most — merge or delete one first").arg(tedit::kUvSets); }
@@ -433,7 +445,7 @@ QString Viewport::uvSetTakeOut(int m, int set) {
     for (int f : fs) if (inSet(d, f, set)) { d.faceSets[size_t(f)] &= ~(1u << set); n++;
       if (d.faceLive[size_t(f)] == set) { d.faceLive[size_t(f)] = -1; for (int s = 0; s < int(S.size()); s++) if (inSet(d, f, s)) { showSet(d, f, s); break; } } }
     if (!n) return tr("!None of them is in %1").arg(S[size_t(set)].name);
-    return tr("%1 polygon%2 out of %3").arg(n).arg(n == 1 ? "" : "s").arg(S[size_t(set)].name); }, true);
+    return tr("%1 polygon%2 out of %3").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(S[size_t(set)].name); }, true);
 }
 QString Viewport::uvSetRename(int m, int set, const QString& name) {
   const QString n = name.trimmed(); if (n.isEmpty()) return "!";
@@ -450,7 +462,7 @@ QString Viewport::uvSetRename(int m, int set, const QString& name) {
       const QString r2 = uvMatsEdit(this, scene_, id, [&](PolyMesh&, std::vector<UvSetL>& S, QJsonObject&) -> QString { if (size_t(at) >= S.size() || S[size_t(at)].name != old) return "!"; S[size_t(at)].name = n; return QString(); });
       if (!r2.startsWith('!')) others++; }
   uvRenameBatch_ = prev;
-  if (!r.startsWith('!')) { scene_->revision++; staticRev_++; commit(true); emit topoState(); if (others) ui::toast(tr("UV Set renamed: %1 — in %2 more mesh%3 too").arg(n).arg(others).arg(others == 1 ? "" : "es")); }
+  if (!r.startsWith('!')) { scene_->revision++; staticRev_++; commit(true); emit topoState(); if (others) ui::toast(tr("UV Set renamed: %1 — in %2 more mesh%3 too").arg(n).arg(others).arg(others == 1 ? "" : hm::pl("es"))); }
   return r;
 }
 // (the Paint room paints UV sets: a mesh with none — in its material's set, as the UV Sets bar shows it — gets that set written out, so its
@@ -528,14 +540,14 @@ QString Viewport::uvMatNew(int m) {
     if (topo::hasUvSets(d)) for (int f : fs) showSet(d, f, s);
     QJsonArray G = raw.value("uvMatGone").toArray(); for (int i = G.size() - 1; i >= 0; i--) if (G[i].toString() == nm) G.removeAt(i); raw.insert("uvMatGone", G);
     uvPicked = {m, s, k};
-    return fs.empty() ? tr("%1 — select polygons and Apply it").arg(nm) : tr("%1: %2 polygon%3").arg(nm).arg(fs.size()).arg(fs.size() == 1 ? "" : "s"); });
+    return fs.empty() ? tr("%1 — select polygons and Apply it").arg(nm) : tr("%1: %2 polygon%3").arg(nm).arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")); });
 }
 QString Viewport::uvMatApply(int m, int mat) {
   const auto fs = selPolys(this, m); if (fs.empty()) { ui::toast(tr("Select polygons first — they get the mat")); return "!"; }
   return uvMatsEdit(this, scene_, m, [&](PolyMesh& d, std::vector<UvSetL>& S, QJsonObject&) -> QString {
     for (int f : fs) d.faceMat[size_t(f)] = mat;
     if (topo::hasUvSets(d)) { int s = 0; for (size_t i = 0; i < S.size(); i++) if (std::find(S[i].mats.begin(), S[i].mats.end(), mat) != S[i].mats.end()) s = int(i); for (int f : fs) showSet(d, f, s); }
-    return tr("%1: %2 polygon%3").arg(matName(d, mat)).arg(fs.size()).arg(fs.size() == 1 ? "" : "s"); });
+    return tr("%1: %2 polygon%3").arg(matName(d, mat)).arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")); });
 }
 // ---------- the materials library ----------
 std::vector<Viewport::MatDef> Viewport::matLibrary() const {
@@ -564,7 +576,7 @@ QString Viewport::matAssign(int m, const std::vector<int>& faces, const MatDef& 
     std::vector<int> fs = faces; if (fs.empty()) { fs.resize(size_t(d.faceCount())); for (size_t f = 0; f < fs.size(); f++) fs[f] = int(f); }
     for (int f : fs) d.faceMat[size_t(f)] = k;
     if (topo::hasUvSets(d)) { int s = 0; for (size_t i = 0; i < S.size(); i++) if (std::find(S[i].mats.begin(), S[i].mats.end(), k) != S[i].mats.end()) s = int(i); for (int f : fs) showSet(d, f, s); }
-    return tr("%1: %2 polygon%3").arg(def.name).arg(fs.size()).arg(fs.size() == 1 ? "" : "s"); });
+    return tr("%1: %2 polygon%3").arg(def.name).arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")); });
 }
 // a material let go at a screen point: over the UV Editor — the shells picked there get it; over a 3D view — the object under it
 QString Viewport::matDrop(const QPoint& global, const MatDef& def) {
@@ -608,7 +620,7 @@ QString Viewport::uvMatDelete(int m, int mat) {
     bool any = false; for (auto& s : S) any |= std::find(s.mats.begin(), s.mats.end(), -1) != s.mats.end(); if (n && !any) S[size_t(si)].mats.push_back(-1);
     QJsonArray G = raw.value("uvMatGone").toArray(); G.append(d.matNames[size_t(mat)]); raw.insert("uvMatGone", G);
     if (uvPicked.id == m && uvPicked.mat == mat) uvPicked = {};
-    return tr("%1 deleted — %2 polygon%3 to Default").arg(d.matNames[size_t(mat)]).arg(n).arg(n == 1 ? "" : "s"); });
+    return tr("%1 deleted — %2 polygon%3 to Default").arg(d.matNames[size_t(mat)]).arg(n).arg(n == 1 ? "" : hm::pl("s")); });
 }
 // Alt + a mat dragged onto another: the other's polygons get the dragged one (it wins — its name, its textures, its set)
 QString Viewport::uvMatMerge(int m, int from, int into) {
@@ -621,7 +633,7 @@ QString Viewport::uvMatMerge(int m, int from, int into) {
     int s = 0; for (size_t i = 0; i < S.size(); i++) if (std::find(S[i].mats.begin(), S[i].mats.end(), from) != S[i].mats.end()) s = int(i);
     if (topo::hasUvSets(d)) for (int f = 0; f < d.faceCount(); f++) if (matOf(d, f) == from) showSet(d, f, s);
     uvPicked = {m, s, from};
-    return tr("%1 merged into %2: %3 polygon%4").arg(in, fn).arg(n).arg(n == 1 ? "" : "s"); });
+    return tr("%1 merged into %2: %3 polygon%4").arg(in, fn).arg(n).arg(n == 1 ? "" : hm::pl("s")); });
 }
 QString Viewport::uvMatToSet(int m, int mat, int set) {
   return uvMatsEdit(this, scene_, m, [&](PolyMesh& d, std::vector<UvSetL>& S, QJsonObject&) -> QString {
@@ -715,5 +727,369 @@ QString Viewport::uvTestStrip() {
   auto B = baseSp(*it); auto nb = std::make_shared<PolyMesh>(*B);
   nb->cornerUV.clear(); nb->uvSetNames.clear(); nb->faceSets.clear(); nb->faceLive.clear(); nb->setUV.clear(); nb->seams.clear();
   topoMeshEdited(m, nb, B); return "stripped";
+}
+
+// ---------- 3D-Coat's .uv (26.11: the staff's UV laid out again in 3D-Coat and saved as a .uv — brought into the project; and the
+// project's UV written back into such a file). A mesh is matched to a retopo group of the file by name (else by its polygon count, if
+// only one group has it), its polygons and corners to the file's by their places — the file's scene may be moved, turned, scaled ----
+namespace {
+struct CoatMatch { int mesh = -1, group = -1; std::vector<int> fileFace; std::vector<std::vector<int>> corner; int bad = 0; double err = 0; bool flipV = false; };
+QString simpleName(const QString& s) { QString o; for (QChar c : s) if (c.isLetterOrNumber()) o += c.toLower(); return o; }
+std::vector<CoatMatch> coatMatch(const Scene& sc, const coatuv::File& F, QStringList& report) {
+  std::vector<std::vector<int>> byGroup(size_t(F.groups.size())); for (size_t j = 0; j < F.faces.size(); j++) if (F.faces[j].group >= 0 && F.faces[j].group < F.groups.size()) byGroup[size_t(F.faces[j].group)].push_back(int(j));
+  std::vector<char> used(byGroup.size(), 0); std::vector<CoatMatch> out;
+  std::vector<const Item*> meshes; for (const auto& [id, it] : sc.items) if (it.type == ItemType::IMesh && baseOf(it)) meshes.push_back(&it);
+  std::sort(meshes.begin(), meshes.end(), [](const Item* a, const Item* b) { return a->order < b->order; });
+  std::map<int, int> pick;                                       // (mesh → group)
+  for (const Item* it : meshes) { const int nf = baseOf(*it)->faceCount();
+    for (int g = 0; g < F.groups.size(); g++) if (!used[size_t(g)] && (F.groups[g] == it->name || simpleName(F.groups[g]) == simpleName(it->name)) && int(byGroup[size_t(g)].size()) == nf) { pick[it->id] = g; used[size_t(g)] = 1; break; } }
+  for (const Item* it : meshes) { if (pick.count(it->id)) continue; const int nf = baseOf(*it)->faceCount(); int found = -1, n = 0;   // (no name: the one group of its size)
+    for (int g = 0; g < F.groups.size(); g++) if (!used[size_t(g)] && int(byGroup[size_t(g)].size()) == nf) { found = g; n++; }
+    if (n == 1) { pick[it->id] = found; used[size_t(found)] = 1; } }
+  for (const Item* it : meshes) { auto pk = pick.find(it->id); if (pk == pick.end()) continue;
+    const PolyMesh& B = *baseOf(*it); const auto& J = byGroup[size_t(pk->second)]; const int nf = B.faceCount();
+    std::vector<Vec3> cm(static_cast<size_t>(nf)), cf(J.size());
+    for (int f = 0; f < nf; f++) { Vec3 c; const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1]; for (int k = s; k < e; k++) c += B.pos[size_t(B.faceVerts[size_t(k)])]; cm[size_t(f)] = c / double(std::max(1, e - s)); }
+    for (size_t i = 0; i < J.size(); i++) { Vec3 c; for (int v : F.faces[size_t(J[i])].v) c += F.pos[size_t(v)]; cf[i] = c / double(F.faces[size_t(J[i])].v.size()); }
+    CoatMatch M; M.mesh = it->id; M.group = pk->second; coatuv::Similarity S; bool inOrder = false;
+    { // (the same polygons in the same order — 3D-Coat's export read back: paired as they stand, the transform from the pairs)
+      bool same = true; for (int f = 0; f < nf && same; f++) same = int(F.faces[size_t(J[size_t(f)])].v.size()) == B.faceStart[size_t(f) + 1] - B.faceStart[size_t(f)];
+      if (same) { S = coatuv::fitPairs(cm, cf); Vec3 lo = cf[0], hi = cf[0]; for (const Vec3& p : cf) { lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y); lo.z = std::min(lo.z, p.z); hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y); hi.z = std::max(hi.z, p.z); }
+        const double size = std::max(1e-9, (hi - lo).length()); int ok = 0; double e = 0; for (int f = 0; f < nf; f++) { const double d = (S.apply(cm[size_t(f)]) - cf[size_t(f)]).length(); e += d; ok += d < size * 1e-3; }
+        M.err = e / nf / size; inOrder = ok > nf * 0.9; } }
+    if (!inOrder) S = coatuv::align(cm, cf, &M.err);
+    if (M.err > 0.01) { report << QObject::tr("%1: its shape does not match the group %2 (off by %3 % of its size) — left as it was").arg(it->name, F.groups[pk->second]).arg(M.err * 100, 0, 'f', 1); continue; }
+    std::vector<Vec3> q(static_cast<size_t>(nf)); for (int f = 0; f < nf; f++) q[size_t(f)] = S.apply(cm[size_t(f)]);
+    std::vector<int> nn = inOrder ? std::vector<int>() : coatuv::nearest(cf, q);
+    if (inOrder) { nn.resize(size_t(nf)); for (int f = 0; f < nf; f++) nn[size_t(f)] = f; }   // (in order: each its own first; a moved one is found by the retry below)
+    M.fileFace.assign(size_t(nf), -1); M.corner.assign(size_t(nf), {}); std::vector<char> taken(J.size(), 0);
+    double tol = 0; { Vec3 lo = cf[0], hi = cf[0]; for (const Vec3& p : cf) { lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y); lo.z = std::min(lo.z, p.z); hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y); hi.z = std::max(hi.z, p.z); } tol = std::max(1e-9, (hi - lo).length()) * 2e-3; }
+    auto cornersOf = [&](int f, int ji, double* cost) {      // (mesh face f's corners onto the file face's: the nearest point each)
+      const coatuv::Face& FF = F.faces[size_t(J[size_t(ji)])]; const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1]; std::vector<int> c; double sum = 0;
+      if (int(FF.v.size()) != e - s) { *cost = 1e300; return c; }
+      for (int k = s; k < e; k++) { const Vec3 p = S.apply(B.pos[size_t(B.faceVerts[size_t(k)])]); double bd = 1e300; int bi = 0;
+        for (size_t r = 0; r < FF.v.size(); r++) { const double d = (F.pos[size_t(FF.v[r])] - p).lengthSq(); if (d < bd) { bd = d; bi = int(r); } }
+        if (std::sqrt(bd) > tol) { *cost = 1e300; return c; }   // (a corner with no point of that face under it: not this face)
+        c.push_back(bi); sum += std::sqrt(bd); }
+      std::vector<int> chk = c; std::sort(chk.begin(), chk.end()); if (std::unique(chk.begin(), chk.end()) != chk.end()) sum = 1e300;   // (two corners onto one: not this face)
+      *cost = sum; return c; };
+    std::vector<int> retry;
+    for (int f = 0; f < nf; f++) { const int ji = nn[size_t(f)]; double cost = 1e300; if (ji < 0) { retry.push_back(f); continue; }
+      auto c = cornersOf(f, ji, &cost); if (cost > 1e299 || taken[size_t(ji)]) { retry.push_back(f); continue; } taken[size_t(ji)] = 1; M.fileFace[size_t(f)] = J[size_t(ji)]; M.corner[size_t(f)] = c; }
+    if (retry.size() > size_t(nf) / 4 + 64) { M.bad = int(retry.size()); retry.clear(); }   // (too many: the shapes do not match well enough)
+    for (int f : retry) {                                          // (a face over another — a thin part's two sides: the best free one)
+      double best = 1e300; int bj = -1; std::vector<int> bc;
+      for (size_t ji = 0; ji < J.size(); ji++) { if (taken[ji]) continue;
+        double cost; auto c = cornersOf(f, int(ji), &cost); if (cost < best) { best = cost; bj = int(ji); bc = c; } }
+      if (bj >= 0) { taken[size_t(bj)] = 1; M.fileFace[size_t(f)] = J[size_t(bj)]; M.corner[size_t(f)] = bc; } else M.bad++; }
+    // (3D-Coat's V and ours: the way that leaves most of the old UV where it was)
+    if (B.cornerUV.size() == B.faceVerts.size()) { int same = 0, flip = 0;
+      for (int f = 0; f < nf; f += std::max(1, nf / 2000)) { if (M.fileFace[size_t(f)] < 0) continue; const auto& FF = F.faces[size_t(M.fileFace[size_t(f)])];
+        for (int k = B.faceStart[size_t(f)], r = 0; k < B.faceStart[size_t(f) + 1]; k++, r++) { const auto& t = F.uv[size_t(FF.t[size_t(M.corner[size_t(f)][size_t(r)])])]; const auto& o = B.cornerUV[size_t(k)];
+          same += std::abs(t[0] - o[0]) < 1e-3f && std::abs(t[1] - o[1]) < 1e-3f; flip += std::abs(t[0] - o[0]) < 1e-3f && std::abs(1 - t[1] - o[1]) < 1e-3f; } }
+      M.flipV = flip > same; }
+    if (qEnvironmentVariableIsSet("HM_COATUV_DEBUG")) { int inOrder = 0; for (int f = 0; f < nf; f++) inOrder += M.fileFace[size_t(f)] == J[size_t(f)];
+      report << QString("[%1: err %2 bad %3 flip %4 order %5/%6 s %7]").arg(it->name).arg(M.err, 0, 'g', 3).arg(M.bad).arg(M.flipV).arg(inOrder).arg(nf).arg(S.s, 0, 'g', 4); }
+    out.push_back(std::move(M)); }
+  return out;
+}
+}  // namespace
+
+QString Viewport::uvCoatImport(const QString& path, bool asNew, const std::set<int>& only) {
+  coatuv::File F; QString why; if (!coatuv::read(path, F, &why)) return tr("!Cannot read %1: %2").arg(QFileInfo(path).fileName(), why);
+  QStringList report; auto M = coatMatch(*scene_, F, report);
+  if (!only.empty()) M.erase(std::remove_if(M.begin(), M.end(), [&](const CoatMatch& m) { return !only.count(m.mesh); }), M.end());
+  if (M.empty()) return tr("!No mesh of the project matches a group of %1 (by name and polygon count)").arg(QFileInfo(path).fileName());
+  // (the new sets' names: one per set of the file, the same over every mesh — the project's sets)
+  std::map<int, QString> newName;
+  if (asNew) { std::set<QString> taken; for (const QString& n : uvSetNamesAll()) taken.insert(n);
+    for (const auto& m : M) for (int f = 0; f < int(m.fileFace.size()); f++) if (m.fileFace[size_t(f)] >= 0) { const int s = F.faces[size_t(m.fileFace[size_t(f)])].set; if (!newName.count(s)) { const QString nm = freeName(s < F.sets.size() ? F.sets[s] : QString("UV Set"), taken); newName[s] = nm; taken.insert(nm); } } }
+  const bool prev = uvRenameBatch_; uvRenameBatch_ = true; int meshes = 0, faces = 0, bad = 0; QStringList names;
+  for (const auto& m : M) {
+    const QString r = uvMatsEdit(this, scene_, m.mesh, [&](PolyMesh& d, std::vector<UvSetL>& S, QJsonObject&) -> QString {
+      if (d.cornerUV.size() != d.faceVerts.size()) d.cornerUV.assign(d.faceVerts.size(), {0, 0});
+      if (!topo::hasUvSets(d)) { const int nf = d.faceCount(); d.uvSetNames.clear(); d.setUV.clear(); d.faceSets.assign(size_t(nf), 0u); d.faceLive.assign(size_t(nf), -1); S.clear(); }
+      std::map<int, int> setAt;                                // (the file's set → this mesh's)
+      auto setFor = [&](int fs) -> int { auto it = setAt.find(fs); if (it != setAt.end()) return it->second;
+        const QString nm = asNew ? newName[fs] : (fs < F.sets.size() ? F.sets[fs] : QString("UV Set"));
+        int k = -1; for (size_t i = 0; i < d.uvSetNames.size(); i++) if (d.uvSetNames[i] == nm) k = int(i);
+        if (k < 0) { if (int(S.size()) >= tedit::kUvSets) return setAt[fs] = -1; S.push_back({nm, {}, 0}); d.uvSetNames.push_back(nm); d.setUV.push_back(std::vector<std::array<float, 2>>(d.faceVerts.size(), {0, 0})); k = int(d.uvSetNames.size()) - 1; }
+        return setAt[fs] = k; };
+      int n = 0;
+      for (int f = 0; f < d.faceCount(); f++) { const int j = m.fileFace[size_t(f)]; if (j < 0) continue; const auto& FF = F.faces[size_t(j)]; const int k = setFor(FF.set); if (k < 0) continue;
+        for (int c = d.faceStart[size_t(f)], r = 0; c < d.faceStart[size_t(f) + 1]; c++, r++) { auto t = F.uv[size_t(FF.t[size_t(m.corner[size_t(f)][size_t(r)])])]; if (m.flipV) t[1] = 1 - t[1]; d.setUV[size_t(k)][size_t(c)] = t;
+          if (asNew || d.faceLive[size_t(f)] == k || d.faceLive[size_t(f)] < 0) d.cornerUV[size_t(c)] = t; }
+        d.faceSets[size_t(f)] |= 1u << k; if (asNew || d.faceLive[size_t(f)] < 0) d.faceLive[size_t(f)] = int8_t(k); n++; }
+      faces += n; return QString(); });
+    if (!r.startsWith('!')) { meshes++; bad += m.bad; if (const Item* it = scene_->item(m.mesh)) names << it->name; } }
+  uvRenameBatch_ = prev;
+  if (meshes) { scene_->revision++; staticRev_++; commit(true); emit topoState(); uvChanged(); }
+  scene_->fileRaw.insert("coatUvFile", QFileInfo(path).absoluteFilePath());   // (the base an export writes into)
+  QString msg = tr("%1 — %2 mesh%3, %4 polygons: %5").arg(QFileInfo(path).fileName()).arg(meshes).arg(meshes == 1 ? "" : hm::pl("es")).arg(faces).arg(names.join(", "));
+  if (asNew && !newName.empty()) { QStringList nn; for (auto& [s, n] : newName) nn << n; msg += tr(" · new UV Sets: %1").arg(nn.join(", ")); }
+  if (bad) msg += tr(" · %1 polygons not found in the file (kept as they were)").arg(bad);
+  if (!report.isEmpty()) msg += " · " + report.join(" · ");
+  return msg;
+}
+
+std::vector<Viewport::CoatPreview> Viewport::uvCoatPreview(const QString& path, QString* why) {
+  coatuv::File F; std::vector<CoatPreview> out; if (!coatuv::read(path, F, why)) return out;
+  QStringList report; const auto M = coatMatch(*scene_, F, report);
+  for (const auto& m : M) { const Item* it = scene_->item(m.mesh); if (!it) continue; PolyMesh d = *baseOf(*it); if (topo::hasUvSets(d)) flush(d);
+    CoatPreview p; p.mesh = m.mesh; p.name = it->name; p.missing = m.bad;
+    for (int f = 0; f < d.faceCount(); f++) { const int j = m.fileFace[size_t(f)]; if (j < 0) continue; p.faces++; const auto& FF = F.faces[size_t(j)];
+      const QString nm = FF.set < F.sets.size() ? F.sets[FF.set] : QString(); int k = -1; for (size_t i = 0; i < d.uvSetNames.size(); i++) if (d.uvSetNames[i] == nm) k = int(i);
+      const bool own = k >= 0 && size_t(k) < d.setUV.size() && d.setUV[size_t(k)].size() == d.faceVerts.size() && inSet(d, f, k);
+      if (!own && !(k < 0 && !topo::hasUvSets(d) && d.cornerUV.size() == d.faceVerts.size())) { p.changed++; continue; }   // (the set is not there yet: new to it)
+      for (int c = d.faceStart[size_t(f)], r = 0; c < d.faceStart[size_t(f) + 1]; c++, r++) { auto t = F.uv[size_t(FF.t[size_t(m.corner[size_t(f)][size_t(r)])])]; if (m.flipV) t[1] = 1 - t[1];
+        const auto& o = own ? d.setUV[size_t(k)][size_t(c)] : d.cornerUV[size_t(c)]; if (std::abs(o[0] - t[0]) > 2e-5f || std::abs(o[1] - t[1]) > 2e-5f) { p.changed++; p.maxShift = std::max(p.maxShift, double(std::max(std::abs(o[0] - t[0]), std::abs(o[1] - t[1])))); break; } } }
+    out.push_back(p); }
+  return out;
+}
+
+QString Viewport::uvCoatExport(const QString& basePath, const QString& outPath) {
+  coatuv::File F; QString why; if (!coatuv::read(basePath, F, &why)) return tr("!Cannot read %1: %2").arg(QFileInfo(basePath).fileName(), why);
+  QStringList report; auto M = coatMatch(*scene_, F, report);
+  if (M.empty()) return tr("!No mesh of the project matches a group of %1 — the file must be 3D-Coat's .uv of this model").arg(QFileInfo(basePath).fileName());
+  // (each file polygon's corners: the mesh's UV in the set of the file's name — the file's own where no mesh has it)
+  std::vector<std::vector<std::array<float, 2>>> fuv(F.faces.size());
+  for (size_t j = 0; j < F.faces.size(); j++) for (int t : F.faces[j].t) fuv[j].push_back(F.uv[size_t(t)]);
+  int faces = 0;
+  for (const auto& m : M) { const Item* it = scene_->item(m.mesh); if (!it) continue; PolyMesh d = *baseOf(*it); if (topo::hasUvSets(d)) flush(d);
+    for (int f = 0; f < d.faceCount(); f++) { const int j = m.fileFace[size_t(f)]; if (j < 0) continue; const auto& FF = F.faces[size_t(j)];
+      const QString nm = FF.set < F.sets.size() ? F.sets[FF.set] : QString(); int k = -1; for (size_t i = 0; i < d.uvSetNames.size(); i++) if (d.uvSetNames[i] == nm) k = int(i);
+      const bool own = k >= 0 && size_t(k) < d.setUV.size() && d.setUV[size_t(k)].size() == d.faceVerts.size() && inSet(d, f, k);
+      if (!own && !(k < 0 && !topo::hasUvSets(d) && d.cornerUV.size() == d.faceVerts.size())) continue;   // (the mesh hasn't that set: the file's own UV stays)
+      for (int c = d.faceStart[size_t(f)], r = 0; c < d.faceStart[size_t(f) + 1]; c++, r++) { auto t = own ? d.setUV[size_t(k)][size_t(c)] : d.cornerUV[size_t(c)]; if (m.flipV) t[1] = 1 - t[1]; fuv[size_t(j)][size_t(m.corner[size_t(f)][size_t(r)])] = t; }
+      faces++; } }
+  // (a polygon whose UV is as in the file keeps its UV points; the changed ones get points of their own, shared where a point of the mesh
+  //  keeps one UV in one set — the seams come from where they are not)
+  std::vector<std::array<float, 2>> uv = F.uv; std::vector<std::vector<int>> faceT(F.faces.size()); std::vector<char> changed(F.faces.size(), 0); std::map<std::tuple<int, int, int, int>, int> at;
+  for (size_t j = 0; j < F.faces.size(); j++) { const auto& FF = F.faces[j]; bool same = true;
+    for (size_t r = 0; r < FF.v.size() && same; r++) { const auto& o = F.uv[size_t(FF.t[r])]; same = std::abs(o[0] - fuv[j][r][0]) < 2e-5f && std::abs(o[1] - fuv[j][r][1]) < 2e-5f; }   // (as the preview: below this — a float's drift, not an edit)
+    if (same) { faceT[j] = FF.t; continue; }
+    changed[j] = 1;
+    for (size_t r = 0; r < FF.v.size(); r++) { const auto& t = fuv[j][r];
+      const auto key = std::make_tuple(FF.v[r], FF.set, int(std::lround(double(t[0]) * 1048576.0)), int(std::lround(double(t[1]) * 1048576.0)));
+      auto [it, fresh] = at.try_emplace(key, int(uv.size())); if (fresh) uv.push_back(t); faceT[j].push_back(it->second); } }
+  const QByteArray data = coatuv::write(F, uv, faceT, changed);
+  QFile o(outPath); if (!o.open(QIODevice::WriteOnly) || o.write(data) != data.size()) return tr("!Cannot write %1").arg(outPath);
+  QString msg = tr("%1 written — the UV of %2 polygons (%3 mesh%4) over %5").arg(QFileInfo(outPath).fileName()).arg(faces).arg(M.size()).arg(M.size() == 1 ? "" : hm::pl("es")).arg(QFileInfo(basePath).fileName());
+  if (!report.isEmpty()) msg += " · " + report.join(" · ");
+  return msg;
+}
+
+// ---------- the material library (27.11): a polygon wears a library material or instance through its mesh's material slot — the slot named
+// as it (M_… / MI_…), raw "libSlots": { slot name: "m:<id>" | "i:<id>" } ----------
+QString Viewport::libKeyOf(const Item& it, int slot) const {
+  const PolyMesh* B = baseOf(it); if (!B || slot < 0 || size_t(slot) >= B->matNames.size()) return {};
+  return it.raw.value("libSlots").toObject().value(B->matNames[size_t(slot)]).toString();
+}
+// what a library command acts on: the polygons selected in the Topology room (a component mode), else the selected meshes — every polygon
+std::vector<std::pair<int, std::vector<int>>> Viewport::matLibTargets() const {
+  std::vector<std::pair<int, std::vector<int>>> out;
+  if (room() == "topo" && topoMode != "object" && tsel_.id >= 0 && !tsel_.f.empty()) { out.push_back({tsel_.id, std::vector<int>(tsel_.f.begin(), tsel_.f.end())}); return out; }
+  for (int id : sel_.items) { const Item* it = scene_->item(id); if (!it || it->type != ItemType::IMesh || it->headTag) continue; const PolyMesh* B = baseOf(*it); if (!B) continue;
+    std::vector<int> fs(size_t(B->faceCount())); for (int f = 0; f < B->faceCount(); f++) fs[size_t(f)] = f; out.push_back({id, fs}); }
+  return out;
+}
+QString Viewport::matLibAssign(const QString& key, const QString& name, const std::vector<std::pair<int, std::vector<int>>>* only) {
+  const auto T = only ? *only : matLibTargets();
+  if (T.empty()) { ui::toast(tr("Select polygons (Topology room) or objects first")); return "!"; }
+  const bool prev = uvRenameBatch_; uvRenameBatch_ = true; int faces = 0, meshes = 0;
+  for (const auto& [m, fs] : T) {
+    const QString r = uvMatsEdit(this, scene_, m, [&](PolyMesh& d, std::vector<UvSetL>&, QJsonObject& raw) -> QString {
+      QJsonObject LS = raw.value("libSlots").toObject(); int k = -1;
+      for (size_t i = 0; i < d.matNames.size(); i++) if (LS.value(d.matNames[i]).toString() == key) { k = int(i); break; }   // (its slot — kept under a name it had)
+      if (k < 0) { std::set<QString> taken(d.matNames.begin(), d.matNames.end()); const QString nm = freeName(name, taken);
+        d.matNames.push_back(nm); k = int(d.matNames.size()) - 1; LS.insert(nm, key);
+        QJsonArray G = raw.value("uvMatGone").toArray(); for (int g = G.size() - 1; g >= 0; g--) if (G[g].toString() == nm) G.removeAt(g); raw.insert("uvMatGone", G); }
+      for (int f : fs) if (f >= 0 && f < d.faceCount()) d.faceMat[size_t(f)] = k;   // (their UV layouts as they were: only what they wear changes)
+      raw.insert("libSlots", LS); return QString(); });
+    if (!r.startsWith('!')) { faces += int(fs.size()); meshes++; } }
+  uvRenameBatch_ = prev;
+  if (!meshes) return "!";
+  scene_->revision++; staticRev_++; commitMeshOnly(); emit topoState();
+  const QString msg = tr("%1: %2 polygon%3 on %4 object%5").arg(name).arg(faces).arg(faces == 1 ? "" : hm::pl("s")).arg(meshes).arg(meshes == 1 ? "" : hm::pl("s")); ui::toast(msg); return msg;
+}
+QString Viewport::matLibRemove() {
+  const auto T = matLibTargets(); if (T.empty()) { ui::toast(tr("Select polygons (Topology room) or objects first")); return "!"; }
+  const bool prev = uvRenameBatch_; uvRenameBatch_ = true; int faces = 0;
+  for (const auto& [m, fs] : T) uvMatsEdit(this, scene_, m, [&](PolyMesh& d, std::vector<UvSetL>&, QJsonObject& raw) -> QString {
+      const QJsonObject LS = raw.value("libSlots").toObject();
+      for (int f : fs) { const int k = matOf(d, f); if (k >= 0 && LS.contains(d.matNames[size_t(k)])) { d.faceMat[size_t(f)] = -1; faces++; } }
+      return QString(); });
+  uvRenameBatch_ = prev;
+  scene_->revision++; staticRev_++; commitMeshOnly(); emit topoState();
+  const QString msg = tr("The material taken off %1 polygon%2").arg(faces).arg(faces == 1 ? "" : hm::pl("s")); ui::toast(msg); return msg;
+}
+std::map<QString, int> Viewport::matLibCounts() const {
+  std::map<QString, int> out;
+  for (const auto& [id, it] : scene_->items) { if (it.type != ItemType::IMesh) continue; const QJsonObject LS = it.raw.value("libSlots").toObject(); if (LS.isEmpty()) continue;
+    const PolyMesh* B = baseOf(it); if (!B) continue; std::vector<QString> key(B->matNames.size()); for (size_t k = 0; k < key.size(); k++) key[k] = LS.value(B->matNames[k]).toString();
+    for (int f = 0; f < B->faceCount(); f++) { const int k = matOf(*B, f); if (k >= 0 && !key[size_t(k)].isEmpty()) out[key[size_t(k)]]++; } }
+  return out;
+}
+std::vector<std::pair<int, std::vector<int>>> Viewport::matLibFaces(const std::set<QString>& keys) const {
+  std::vector<std::pair<int, std::vector<int>>> out;
+  for (const auto& [id, it] : scene_->items) { if (it.type != ItemType::IMesh) continue; const QJsonObject LS = it.raw.value("libSlots").toObject(); if (LS.isEmpty()) continue;
+    const PolyMesh* B = baseOf(it); if (!B) continue; std::vector<int> fs;
+    for (int f = 0; f < B->faceCount(); f++) { const int k = matOf(*B, f); if (k >= 0 && keys.count(LS.value(B->matNames[size_t(k)]).toString())) fs.push_back(f); }
+    if (!fs.empty()) out.push_back({id, fs}); }
+  return out;
+}
+QString Viewport::matLibSelect(const std::set<QString>& keys) {
+  const auto F = matLibFaces(keys); if (F.empty()) { ui::toast(tr("Nothing wears it")); return "!"; }
+  std::vector<int> ids; int faces = 0; size_t best = 0; for (size_t i = 0; i < F.size(); i++) { ids.push_back(F[i].first); faces += int(F[i].second.size()); if (F[i].second.size() > F[best].second.size()) best = i; }
+  setSelectedItems(ids);
+  if (room() == "topo") { if (topoMode != "poly") setTopoMode("poly"); tSelectFaces(F[best].first, F[best].second); }
+  const QString msg = room() == "topo" && F.size() == 1 ? tr("%1 polygon%2 selected").arg(faces).arg(faces == 1 ? "" : hm::pl("s"))
+                                                         : tr("%1 object%2 selected (%3 polygons)").arg(ids.size()).arg(ids.size() == 1 ? "" : hm::pl("s")).arg(faces);
+  ui::toast(msg); return msg;
+}
+// (a material / instance renamed: the slots wearing it take the new name — what the export writes; deleted: its polygons back to Default)
+void Viewport::matLibRename(const QString& key, const QString& name) {
+  const bool prev = uvRenameBatch_; uvRenameBatch_ = true; bool any = false;
+  for (auto& [id, it] : scene_->items) { if (it.type != ItemType::IMesh) continue; const QJsonObject LS0 = it.raw.value("libSlots").toObject(); if (!LS0.keys().size()) continue;
+    bool has = false; for (const QString& s : LS0.keys()) has |= LS0.value(s).toString() == key; if (!has) continue;
+    uvMatsEdit(this, scene_, id, [&](PolyMesh& d, std::vector<UvSetL>&, QJsonObject& raw) -> QString {
+      QJsonObject LS = raw.value("libSlots").toObject();
+      for (size_t k = 0; k < d.matNames.size(); k++) { const QString old = d.matNames[k]; if (LS.value(old).toString() != key || old == name) continue;
+        std::set<QString> taken(d.matNames.begin(), d.matNames.end()); taken.erase(old); const QString nm = freeName(name, taken);
+        d.matNames[k] = nm; LS.remove(old); LS.insert(nm, key); any = true; }
+      raw.insert("libSlots", LS); return QString(); }); }
+  uvRenameBatch_ = prev; if (any) { scene_->revision++; staticRev_++; commitMeshOnly(); emit topoState(); }
+}
+void Viewport::matLibForget(const std::set<QString>& keys) {
+  const bool prev = uvRenameBatch_; uvRenameBatch_ = true; bool any = false;
+  for (auto& [id, it] : scene_->items) { if (it.type != ItemType::IMesh) continue; const QJsonObject LS0 = it.raw.value("libSlots").toObject(); bool has = false;
+    for (const QString& s : LS0.keys()) has |= keys.count(LS0.value(s).toString()) > 0; if (!has) continue;
+    uvMatsEdit(this, scene_, id, [&](PolyMesh& d, std::vector<UvSetL>&, QJsonObject& raw) -> QString {
+      QJsonObject LS = raw.value("libSlots").toObject(); QJsonArray G = raw.value("uvMatGone").toArray();
+      for (size_t k = 0; k < d.matNames.size(); k++) { if (!keys.count(LS.value(d.matNames[k]).toString())) continue;
+        for (int f = 0; f < d.faceCount(); f++) if (matOf(d, f) == int(k)) d.faceMat[size_t(f)] = -1;
+        LS.remove(d.matNames[k]); G.append(d.matNames[k]); any = true; }
+      raw.insert("libSlots", LS); raw.insert("uvMatGone", G); return QString(); }); }
+  uvRenameBatch_ = prev; if (any) { scene_->revision++; staticRev_++; commitMeshOnly(); emit topoState(); }
+}
+// ---------- a model's own materials into the library (27.11): every material slot of a mesh that wears no library material yet — its
+// texture set (the file's map, its opacity, its colour) — becomes a Standard material of the library, M_<slot name>, worn by the same
+// polygons: the model looks as before, its materials now edited in the library. The same picture, colour and opacity on several meshes
+// (a hair card's sixteen pieces) — one material
+QStringList Viewport::matLibAdopt() {
+  auto& L = scene_->toonView.lib; QStringList made;
+  const QString proj = scene_->path.isEmpty() ? QStringLiteral("Project") : QFileInfo(scene_->path).completeBaseName();
+  const QDir dir(QDir(matimport::libraryRoot()).filePath(proj));
+  auto fileOf = [&](const looks::MapSrc& s, const QString& fallback) -> QString {
+    if (s.kind == looks::MapSrc::None || s.missing || s.removed) return {};
+    if (s.kind == looks::MapSrc::Linked) return s.path;
+    if (s.bytes.isEmpty()) return {};
+    QString name = (s.label.isEmpty() ? fallback : QFileInfo(s.label).completeBaseName()); name.replace(QRegularExpression("[^\\w.-]+"), "_"); if (name.isEmpty()) name = "texture";
+    const QString out = dir.filePath(name + ".png"); if (QFileInfo::exists(out)) return out;
+    dir.mkpath("."); const QImage img = looks::decodeImage(s.bytes); if (img.isNull() || !img.save(out, "PNG")) return {}; return out; };
+  // (what each library material made here came from: picture | opacity | colour | flat → its key)
+  std::map<QString, QString> bySig;
+  for (const auto& m : L.mats) { const QJsonObject src = m.source; if (src.value("kind").toString() == "Model") bySig[src.value("sig").toString()] = "m:" + m.id; }
+  for (const auto& i : L.insts) { const QJsonObject src = i.source; if (src.value("kind").toString() == "Model") bySig[src.value("sig").toString()] = "i:" + i.id; }
+  struct Job { int id; QString slot, key; }; std::vector<Job> jobs; struct Def { int id; QString key; std::vector<int> fs; }; std::vector<Def> defaults;
+  for (const auto& [id, it] : scene_->items) {
+    if (it.type != ItemType::IMesh || it.headTag || !it.poly) continue; const PolyMesh* B = baseOf(it); if (!B) continue;
+    const QJsonObject LS = it.raw.value("libSlots").toObject(); const auto sets = looks::setsOf(it); const QJsonObject look = looks::lookOf(it); const QJsonArray LA = look.value("sets").toArray();
+    const bool texOn = looks::shown(it), flat = look.value("flat").toBool();
+    for (size_t i = 0; i < sets.size(); i++) {
+      const auto& S = sets[i]; if (S.mat >= 0 && L.hasKey(LS.value(S.name).toString())) continue;
+      const bool on = texOn && int(i) < LA.size() && LA[int(i)].toObject().value("on").toBool(true);
+      const looks::MapSrc ms = on ? looks::resolve(it, int(i), 0) : looks::MapSrc{}, as = on ? looks::resolve(it, int(i), 1) : looks::MapSrc{};
+      const QString map = fileOf(ms, S.name), alpha = fileOf(as, S.name + "_Opacity");
+      if (map.isEmpty() && (S.mat < 0 || S.name.startsWith("Default"))) continue;   // (no material and no texture — or the program's own "Default · …" slot with none: their plain look stays, no material)
+      const QString col = looks::setColor(it, int(i), !map.isEmpty()); const bool aFromBase = !map.isEmpty() && alpha.isEmpty() && looks::setAlpha(it, int(i));
+      const QString sig = map + "|" + alpha + "|" + col + "|" + QString::number(int(aFromBase)) + "|" + QString::number(int(flat)) + "|" + S.name;
+      QString key = bySig.count(sig) ? bySig[sig] : QString();
+      if (key.isEmpty()) {
+        QJsonObject p = toon::applyPreset(toon::defaults(), flat ? "toon" : "standard");
+        p["baseTint"] = col; p["roughness"] = 1.0; p["specular"] = 0.0;   // (the viewport's plain look: no highlight — as it was drawn)
+        if (!map.isEmpty()) p["mapBase"] = map; if (!alpha.isEmpty()) p["mapOpacity"] = alpha; if (aFromBase) p["alphaFromBase"] = true;
+        // (29.11: an instance of the base material, M_Default — the slot's picture, opacity and colour its changes)
+        key = "i:" + L.instanceOf(S.name, toon::merged(p, {}), QJsonObject{{"kind", "Model"}, {"from", it.name}, {"slot", S.name}, {"sig", sig}}); bySig[sig] = key; made << key; }
+      if (S.mat >= 0) jobs.push_back({id, S.name, key});
+      else { std::vector<int> fs; for (int f = 0; f < B->faceCount(); f++) if (matOf(*B, f) < 0) fs.push_back(f); defaults.push_back({id, key, fs}); }
+    }
+  }
+  if (jobs.empty() && defaults.empty()) return made;
+  const bool prev = uvRenameBatch_; uvRenameBatch_ = true;   // (the slots mapped: one undo step for every mesh)
+  std::map<int, std::vector<Job>> byMesh; for (const Job& j : jobs) byMesh[j.id].push_back(j);
+  for (const auto& [id, js] : byMesh) uvMatsEdit(this, scene_, id, [&](PolyMesh&, std::vector<UvSetL>&, QJsonObject& raw) -> QString {
+      QJsonObject LS = raw.value("libSlots").toObject(); for (const Job& j : js) LS.insert(j.slot, j.key); raw.insert("libSlots", LS); return QString(); });
+  uvRenameBatch_ = prev;
+  scene_->revision++; staticRev_++; commitMeshOnly(); emit topoState();
+  // (a mesh with no materials at all and a texture: its polygons get a slot of their own wearing it)
+  for (const Def& d : defaults) { const std::vector<std::pair<int, std::vector<int>>> T{{d.id, d.fs}}; matLibAssign(d.key, L.nameOfKey(d.key), &T); }
+  return made;
+}
+// ---------- a model's materials made as its painting begins (29.11, the author's rule): an object that wears no library material — made in
+// HairHarpy, none assigned — gets, on each of its UV sets, an instance of the base material M_Default named as the set (Body_UVSet →
+// MI_Body), its base colour the set's SmartTexture (the Paint room's layers composed), worn by the polygons that show the set. An object
+// with materials of its own (made by hand, imported) is left as it is: the Inspector names the SmartTextures no material wears and the
+// materials that do not wear their set's. A material adopt once made from a slot with no picture (a plain colour, standard) counts as none.
+// The M_<set> materials an earlier build of the same day made for the painted sets become such instances
+static QString setBaseName(const QString& set) { QString b = set; b.remove(QRegularExpression("[_ ]?UV[_ ]?Set$", QRegularExpression::CaseInsensitiveOption)); return b.isEmpty() ? set : b; }
+QStringList Viewport::matLibAutoPaint() {
+  auto& L = scene_->toonView.lib; QStringList made;
+  auto standIn = [&](const QString& key) { if (!key.startsWith("m:")) return false; const toon::Material* M = L.mat(key.mid(2)); if (!M || M->source.value("kind").toString() != "Model") return false;
+    const QJsonObject P = L.paramsOfKey(key); return toon::str(P, "mapBase").isEmpty() && toon::shaderOf(P) != "toon"; };
+  auto instFor = [&](const QString& set) -> QString {             // (the set's instance: found, else made)
+    for (const auto& i : L.insts) if (i.source.value("kind").toString() == "Painted" && i.source.value("set").toString() == set) return "i:" + i.id;
+    // (02.12: the base material as it is now — the instance changes its map only; before, the Standard look the base was born with)
+    QJsonObject p = L.paramsOfKey("m:" + L.baseMaterial()); p["mapBase"] = toon::smartRefOf(set, toon::SBase);
+    const QString k = "i:" + L.instanceOf(setBaseName(set), p, QJsonObject{{"kind", "Painted"}, {"set", set}}); made << k; return k; };
+  // (the earlier build's M_<set>: its polygons onto the set's instance, the material gone)
+  { std::vector<QString> old; for (const auto& m : L.mats) if (m.source.value("kind").toString() == "Painted") old.push_back(m.id);
+    for (const QString& id : old) { const QString set = L.mat(id)->source.value("set").toString(); const auto F = matLibFaces({"m:" + id});
+      if (!F.empty() && !set.isEmpty()) { const QString k = instFor(set); matLibAssign(k, L.nameOfKey(k), &F); }
+      matLibForget({"m:" + id}); L.mats.erase(std::remove_if(L.mats.begin(), L.mats.end(), [&](const toon::Material& x) { return x.id == id; }), L.mats.end()); } }
+  std::map<QString, std::vector<std::pair<int, std::vector<int>>>> bySet;
+  for (const auto& [id, it] : scene_->items) {
+    if (it.type != ItemType::IMesh || it.headTag || !it.poly || scene_->noPaint(it)) continue; const PolyMesh* B = baseOf(it); if (!B || B->uvSetNames.empty()) continue;
+    const QJsonObject LS = it.raw.value("libSlots").toObject(); bool wears = false;
+    for (int f = 0; f < B->faceCount() && !wears; f++) { const int k = matOf(*B, f); if (k < 0 || size_t(k) >= B->matNames.size()) continue; const QString key = LS.value(B->matNames[size_t(k)]).toString(); wears = L.hasKey(key) && !standIn(key); }
+    if (wears) continue;                                          // (materials of its own: kept)
+    std::vector<std::vector<int>> fs(B->uvSetNames.size());
+    for (int f = 0; f < B->faceCount() && size_t(f) < B->faceLive.size(); f++) { const int s = B->faceLive[size_t(f)]; if (s >= 0 && size_t(s) < fs.size()) fs[size_t(s)].push_back(f); }
+    for (size_t s = 0; s < fs.size(); s++) if (!fs[s].empty() && !B->uvSetNames[s].isEmpty()) bySet[B->uvSetNames[s]].push_back({id, std::move(fs[s])});
+  }
+  for (auto& [set, T] : bySet) { const QString k = instFor(set); matLibAssign(k, L.nameOfKey(k), &T); }
+  return made;
+}
+// (the author's reset — Moon, 29.11: every material and instance gone, the polygons back to none; then as a model with none)
+QStringList Viewport::matLibResetToBase() {
+  auto& L = scene_->toonView.lib; std::set<QString> keys; for (const auto& m : L.mats) keys.insert("m:" + m.id); for (const auto& i : L.insts) keys.insert("i:" + i.id);
+  matLibForget(keys); L.mats.clear(); L.insts.clear(); L.assign = {}; L.roles = {}; L.def.clear();
+  L.baseMaterial(); return matLibAutoPaint();
+}
+std::vector<char> Viewport::matLibUnlinked(const Item& it) const {
+  const auto& L = scene_->toonView.lib; if (L.mats.empty() && L.insts.empty()) return {};
+  const QJsonObject LS = it.raw.value("libSlots").toObject(); if (LS.isEmpty()) return {};
+  const PolyMesh* B = baseOf(it); if (!B || B->uvSetNames.empty()) return {};
+  std::map<std::pair<int, int>, bool> memo; std::vector<char> out(size_t(B->faceCount()), 0); bool any = false;
+  for (int f = 0; f < B->faceCount(); f++) {
+    const int k = matOf(*B, f); if (k < 0 || size_t(k) >= B->matNames.size()) continue; const int s = size_t(f) < B->faceLive.size() ? B->faceLive[size_t(f)] : -1; if (s < 0 || size_t(s) >= B->uvSetNames.size()) continue;
+    auto m = memo.find({k, s});
+    if (m == memo.end()) { const QString key = LS.value(B->matNames[size_t(k)]).toString(); bool un = false;
+      if (L.hasKey(key)) { const toon::Material* M = key.startsWith("m:") ? L.mat(key.mid(2)) : nullptr;
+        const bool standIn = M && M->source.value("kind").toString() == "Model" && toon::str(L.paramsOfKey(key), "mapBase").isEmpty();   // (adopt's plain stand-in: as none)
+        un = !standIn && toon::str(L.paramsOfKey(key), "mapBase") != toon::smartRefOf(B->uvSetNames[size_t(s)], toon::SBase); }
+      m = memo.emplace(std::make_pair(k, s), un).first; }
+    if (m->second) { out[size_t(f)] = 1; any = true; } }
+  return any ? out : std::vector<char>{};
+}
+std::map<std::pair<QString, QString>, int> Viewport::matLibSetCounts() const {
+  const auto& L = scene_->toonView.lib; std::map<std::pair<QString, QString>, int> out;
+  for (const auto& [id, it] : scene_->items) {
+    if (it.type != ItemType::IMesh || it.headTag || !it.poly || scene_->noPaint(it)) continue; const PolyMesh* B = baseOf(it); if (!B || B->uvSetNames.empty()) continue;
+    const QJsonObject LS = it.raw.value("libSlots").toObject();
+    for (int f = 0; f < B->faceCount() && size_t(f) < B->faceLive.size(); f++) { const int s = B->faceLive[size_t(f)]; if (s < 0 || size_t(s) >= B->uvSetNames.size()) continue;
+      const int k = matOf(*B, f); QString key = k >= 0 && size_t(k) < B->matNames.size() ? LS.value(B->matNames[size_t(k)]).toString() : QString(); if (!L.hasKey(key)) key.clear();
+      out[{key, B->uvSetNames[size_t(s)]}]++; } }
+  return out;
 }
 }  // namespace hm

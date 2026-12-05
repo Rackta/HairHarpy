@@ -12,6 +12,7 @@
 #include <cstring>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <unordered_map>
 
@@ -81,10 +82,50 @@ struct Dsu { std::vector<int> p; explicit Dsu(size_t n) : p(n) { std::iota(p.beg
   int find(int x) { while (p[size_t(x)] != x) x = p[size_t(x)] = p[size_t(p[size_t(x)])]; return x; }
   void unite(int a, int b) { a = find(a); b = find(b); if (a != b) p[size_t(a)] = b; } };
 
+// a polygon that names one point twice (a corner doubled where two points were welded) the FBX SDK cannot triangulate — and
+// then drops the whole mesh ("unable to triangulate mesh … it will be omitted", Unreal): such a polygon is written without the
+// double (a quad becomes a triangle), one left with fewer than three points or with a point twice not side by side is not
+// written — as the OBJ export does. Empty: the mesh has none (written as it is)
+std::optional<PolyMesh> withoutDoubles(const PolyMesh& m) {
+  const int nf = m.faceCount(); const size_t nc = m.faceVerts.size();
+  auto keep = [&](int f, std::vector<int>& ks) {
+    ks.clear(); const int s = m.faceStart[size_t(f)], e = m.faceStart[size_t(f) + 1];
+    for (int k = s; k < e; k++) if (ks.empty() || m.faceVerts[size_t(k)] != m.faceVerts[size_t(ks.back())]) ks.push_back(k);
+    while (ks.size() > 1 && m.faceVerts[size_t(ks.back())] == m.faceVerts[size_t(ks.front())]) ks.pop_back();
+    std::set<int> uniq; for (int k : ks) uniq.insert(m.faceVerts[size_t(k)]); if (uniq.size() != ks.size() || ks.size() < 3) ks.clear();
+    return int(ks.size()) == e - s; };
+  std::vector<int> ks; int f0 = 0; while (f0 < nf && keep(f0, ks)) f0++;
+  if (f0 == nf) return std::nullopt;
+  PolyMesh r = m; r.faceStart = {0}; r.faceVerts.clear();
+  const bool uv = m.cornerUV.size() == nc, nor = m.cornerNormal.size() == nc;
+  if (uv) r.cornerUV.clear(); if (nor) r.cornerNormal.clear();
+  for (auto& s : r.setUV) if (s.size() == nc) s.clear();
+  auto perFace = [&](auto& dst, const auto& src) { if (src.size() == size_t(nf)) dst.clear(); };
+  perFace(r.faceGroup, m.faceGroup); perFace(r.faceMat, m.faceMat); perFace(r.faceSets, m.faceSets); perFace(r.faceLive, m.faceLive);
+  for (int f = 0; f < nf; f++) {
+    keep(f, ks); if (ks.empty()) continue;
+    for (int k : ks) { r.faceVerts.push_back(m.faceVerts[size_t(k)]); if (uv) r.cornerUV.push_back(m.cornerUV[size_t(k)]); if (nor) r.cornerNormal.push_back(m.cornerNormal[size_t(k)]);
+      for (size_t s = 0; s < m.setUV.size(); s++) if (m.setUV[s].size() == nc) r.setUV[s].push_back(m.setUV[s][size_t(k)]); }
+    r.faceStart.push_back(int(r.faceVerts.size()));
+    if (m.faceGroup.size() == size_t(nf)) r.faceGroup.push_back(m.faceGroup[size_t(f)]);
+    if (m.faceMat.size() == size_t(nf)) r.faceMat.push_back(m.faceMat[size_t(f)]);
+    if (m.faceSets.size() == size_t(nf)) r.faceSets.push_back(m.faceSets[size_t(f)]);
+    if (m.faceLive.size() == size_t(nf)) r.faceLive.push_back(m.faceLive[size_t(f)]);
+  }
+  return r;
+}
+
 struct Built { std::vector<Node> objects; std::vector<Node> conns; int models = 0, geoms = 0, mats = 0; std::map<QString, int64_t> matIds; };   // (matIds: one Material per name — the meshes of a UV set share it)
 
 void buildMesh(Built& B, const ExportMesh& em, double sc, bool groups, int64_t& nextId, QSet<QString>& used) {
-  const PolyMesh& m = *em.mesh; const int nf = m.faceCount(); if (nf <= 0) return;
+  // (the hair flows' coordinates ride through the clean-up as one more UV list — the last one — and come off it after)
+  const bool hasFlow = em.flow.size() == em.mesh->faceVerts.size() && !em.flow.empty();
+  std::optional<PolyMesh> withFlow; if (hasFlow) { withFlow = *em.mesh; withFlow->setUV.push_back(em.flow); }
+  const PolyMesh& src = withFlow ? *withFlow : *em.mesh;
+  std::optional<PolyMesh> clean = withoutDoubles(src);
+  PolyMesh mFlowLess; std::vector<std::array<float, 2>> flowC;
+  if (hasFlow) { mFlowLess = clean ? std::move(*clean) : src; flowC = std::move(mFlowLess.setUV.back()); mFlowLess.setUV.pop_back(); clean.reset(); }
+  const PolyMesh& m = hasFlow ? mFlowLess : (clean ? *clean : *em.mesh); const int nf = m.faceCount(); if (nf <= 0) return;
   const size_t nc = m.faceVerts.size();
   // the edges: each once, as the corner it starts from (FBX: an index into PolygonVertexIndex)
   std::vector<int> faceOf(nc); for (int f = 0; f < nf; f++) for (int k = m.faceStart[size_t(f)]; k < m.faceStart[size_t(f) + 1]; k++) faceOf[size_t(k)] = f;
@@ -155,14 +196,47 @@ void buildMesh(Built& B, const ExportMesh& em, double sc, bool groups, int64_t& 
     Node l = layerInfo("LayerElementUV", 101, "ByPolygonVertex", "IndexToDirect", {Node("UV", {pAd(uv)}), Node("UVIndex", {pAi(uvi)})});
     l.kids[1] = Node("Name", {pS("UVMap")}); geo.push_back(std::move(l)); layers.push_back("LayerElementUV");
   }
+  // (01.12: the hair flows' coordinates — the second UV set "FlowCoords", VNShader's UV3: u across the strand, v along it from the root)
+  // (02.12: FlowCoords on every mesh — (−1, −1) where no flow — so the UV channels stand at the same numbers in a combined mesh: UV0 the
+  //  texture, UV1 FlowCoords, UV2 + UV3 the outline's normal)
+  if (m.cornerUV.size() == nc && flowC.size() != nc) flowC.assign(nc, {-1.f, -1.f});
+  const bool flowOut = m.cornerUV.size() == nc && flowC.size() == nc;
+  if (flowOut) {
+    std::map<std::pair<float, float>, int> at; std::vector<double> uv; std::vector<int32_t> uvi(nc);
+    for (size_t k = 0; k < nc; k++) { auto r = at.emplace(std::make_pair(flowC[k][0], flowC[k][1]), int(at.size())); if (r.second) { uv.push_back(flowC[k][0]); uv.push_back(flowC[k][1]); } uvi[k] = r.first->second; }
+    Node l = layerInfo("LayerElementUV", 101, "ByPolygonVertex", "IndexToDirect", {Node("UV", {pAd(uv)}), Node("UVIndex", {pAi(uvi)})});
+    l.props[0] = pI(1); l.kids[1] = Node("Name", {pS("FlowCoords")}); geo.push_back(std::move(l));
+  }
+  // (02.12, the author: "a torn outline" — the moon's rim in Unreal: its hard edges part the shading normals, and the inverted hull pushed
+  //  along them split open. The outline's normal — every polygon at a spot summed by area, the points welded where they lie together,
+  //  in the file's axes (Y up) — goes in UV2 (x, y) and UV3 (z, 0); the engines' outline pushes along it)
+  bool outOut = false; std::vector<std::array<double, 3>> onC;
+  if (flowOut) {
+    std::unordered_map<uint64_t, int> at; at.reserve(m.pos.size()); std::vector<int> wid(m.pos.size());
+    for (size_t v = 0; v < m.pos.size(); v++) { const Vec3& q = m.pos[v]; const double g = 1e4;
+      const uint64_t key = uint64_t(int64_t(std::llround(q.x * g)) & 0x1FFFFF) | uint64_t(int64_t(std::llround(q.y * g)) & 0x1FFFFF) << 21 | uint64_t(int64_t(std::llround(q.z * g)) & 0x1FFFFF) << 42;
+      wid[v] = at.emplace(key, int(v)).first->second; }
+    std::vector<Vec3> acc(m.pos.size());
+    for (int f = 0; f < nf; f++) { const int s0 = m.faceStart[size_t(f)], e0 = m.faceStart[size_t(f) + 1]; Vec3 n;
+      for (int k = s0; k < e0; k++) { const Vec3& p0 = m.pos[size_t(m.faceVerts[size_t(k)])]; const Vec3& p1 = m.pos[size_t(m.faceVerts[size_t(k + 1 < e0 ? k + 1 : s0)])];
+        n.x += (p0.y - p1.y) * (p0.z + p1.z); n.y += (p0.z - p1.z) * (p0.x + p1.x); n.z += (p0.x - p1.x) * (p0.y + p1.y); }
+      for (int k = s0; k < e0; k++) acc[size_t(wid[size_t(m.faceVerts[size_t(k)])])] += n; }
+    onC.resize(nc); for (size_t k = 0; k < nc; k++) { Vec3 n = acc[size_t(wid[size_t(m.faceVerts[k])])]; n = n.lengthSq() > 1e-30 ? n.normalized() : Vec3(0, 0, 0); onC[k] = {n.x, n.y, n.z}; }
+    for (int ch = 0; ch < 2; ch++) {
+      std::map<std::pair<double, double>, int> uat; std::vector<double> uv; std::vector<int32_t> uvi(nc);
+      for (size_t k = 0; k < nc; k++) { const std::pair<double, double> v2 = ch == 0 ? std::make_pair(onC[k][0], onC[k][1]) : std::make_pair(onC[k][2], 0.0);
+        auto r = uat.emplace(v2, int(uat.size())); if (r.second) { uv.push_back(v2.first); uv.push_back(v2.second); } uvi[k] = r.first->second; }
+      Node l = layerInfo("LayerElementUV", 101, "ByPolygonVertex", "IndexToDirect", {Node("UV", {pAd(uv)}), Node("UVIndex", {pAi(uvi)})});
+      l.props[0] = pI(2 + ch); l.kids[1] = Node("Name", {pS(ch == 0 ? "OutlineNormalXY" : "OutlineNormalZ")}); geo.push_back(std::move(l)); }
+    outOut = true;
+  }
   // the materials: each polygon's UV set (the project's texture sets — a painter makes a texture per material: one per set, not one per mesh);
   // a mesh with no sets — its UV Mats, else one of its own
   const bool sets = !m.uvSetNames.empty() && int(m.faceSets.size()) == nf;
   const QString own = topo::defaultUvSetName(m);   // (a mesh with no sets is in the project's "UV Set 1" — as the UV Sets list shows it)
   std::vector<QString> mn; std::vector<int> mc; std::vector<int32_t> fm(static_cast<size_t>(nf), 0); { std::map<QString, int> at;
     for (int f = 0; f < nf; f++) { QString n; int ci = -1;
-      if (sets) { int s = size_t(f) < m.faceLive.size() ? m.faceLive[size_t(f)] : -1; if (s < 0 || size_t(s) >= m.uvSetNames.size() || !(m.faceSets[size_t(f)] >> s & 1u)) { s = -1; for (size_t k = 0; k < m.uvSetNames.size(); k++) if (m.faceSets[size_t(f)] >> k & 1u) { s = int(k); break; } }
-        if (s >= 0) n = m.uvSetNames[size_t(s)]; }
+      if (sets) n = exportSlotName(m, f);
       if (n.isEmpty()) { const int fmI = size_t(f) < m.faceMat.size() ? m.faceMat[size_t(f)] : 0; if (fmI >= 0 && size_t(fmI) < m.matNames.size()) ci = fmI; n = own; }   // (its colour from its mat, if any)
       auto r = at.emplace(n, int(mn.size())); if (r.second) { mn.push_back(n); mc.push_back(ci); } fm[size_t(f)] = r.first->second; } }
   if (mn.empty()) { mn.push_back(own); mc.push_back(-1); }
@@ -173,6 +247,8 @@ void buildMesh(Built& B, const ExportMesh& em, double sc, bool groups, int64_t& 
   std::vector<Node> layer{Node("Version", {pI(100)})};
   for (const char* t : layers) layer.push_back(Node("LayerElement", {}, {Node("Type", {pS(t)}), Node("TypedIndex", {pI(0)})}));
   geo.push_back(Node("Layer", {pI(0)}, std::move(layer)));
+  if (flowOut) geo.push_back(Node("Layer", {pI(1)}, {Node("Version", {pI(100)}), Node("LayerElement", {}, {Node("Type", {pS("LayerElementUV")}), Node("TypedIndex", {pI(1)})})}));
+  if (outOut) for (int ch = 2; ch <= 3; ch++) geo.push_back(Node("Layer", {pI(ch)}, {Node("Version", {pI(100)}), Node("LayerElement", {}, {Node("Type", {pS("LayerElementUV")}), Node("TypedIndex", {pI(ch)})})}));
 
   QString name = em.name.trimmed().isEmpty() ? QStringLiteral("Mesh") : em.name.trimmed(); { QString n0 = name; for (int i = 2; used.contains(name); i++) name = n0 + "_" + QString::number(i); used.insert(name); }
   const int64_t model = ++nextId, geom = ++nextId;
@@ -199,6 +275,13 @@ void buildMesh(Built& B, const ExportMesh& em, double sc, bool groups, int64_t& 
 }
 
 }  // namespace
+
+QString exportSlotName(const PolyMesh& m, int f) {
+  const int nf = m.faceCount(); if (m.uvSetNames.empty() || int(m.faceSets.size()) != nf || f < 0 || f >= nf) return {};
+  int s = size_t(f) < m.faceLive.size() ? m.faceLive[size_t(f)] : -1;
+  if (s < 0 || size_t(s) >= m.uvSetNames.size() || !(m.faceSets[size_t(f)] >> s & 1u)) { s = -1; for (size_t k = 0; k < m.uvSetNames.size(); k++) if (m.faceSets[size_t(f)] >> k & 1u) { s = int(k); break; } }
+  return s >= 0 ? m.uvSetNames[size_t(s)] : QString();
+}
 
 QByteArray exportFbx(const std::vector<ExportMesh>& list, double sc, bool smoothGroups) {
   if (!(sc > 0)) sc = 1;

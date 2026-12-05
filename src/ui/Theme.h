@@ -24,6 +24,13 @@ inline const QColor bg{0x1e, 0x1e, 0x1e}, panel{0x26, 0x26, 0x26}, panel2{0x2e, 
     txt{0xcf, 0xcf, 0xcf}, mut{0x8a, 0x8a, 0x8a}, acc{0x4f, 0x7f, 0xd0}, sel{0x3a, 0x55, 0x85};
 }
 
+// the palette (27.11): every colour a panel's own style sheet names is taken to the nearest of these — the greys to the ramp, the
+// blues to the accent's family; a colour far from all of them (a warning's red, a check's gold, the Inspector's navy) stays its own.
+// Change a colour here and it changes wherever the panels wrote one like it
+namespace pal {
+inline const QColor accent{0x4f, 0x7f, 0xd0}, accentHi{0x6f, 0x9f, 0xe8}, accentBg{0x3a, 0x55, 0x85}, accentDeep{0x2c, 0x3a, 0x55}, accentText{0xcf, 0xe0, 0xff};
+}
+QString css(const QString& sheet);                  // (a style sheet with its colours taken to the palette)
 void applyTheme(QApplication& app);
 QPixmap image(const QString& name);                 // ":/img/<name>.png|jpg|webp"
 QIcon icon(const QString& name);

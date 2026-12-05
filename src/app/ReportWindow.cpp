@@ -1,4 +1,5 @@
 ﻿#include "app/ReportWindow.h"
+#include "core/Plural.h"
 #include "app/Extras.h"
 #include "ui/Theme.h"
 #include "view/Viewport.h"
@@ -39,20 +40,23 @@ ReportWindow::ReportWindow(QWidget* host, Viewport* vp, Scene* sc) : QFrame(host
   again_ = new QPushButton(tr("Check again")); again_->setIcon(ui::icon("insp_runcheck")); again_->setIconSize(QSize(20, 20)); again_->setToolTip(tr("Check the connections again — after you have fixed some of them"));
   convert_ = new QPushButton(tr("Convert")); convert_->setToolTip(tr("Convert the checked cocoons' locks to meshes")); convert_->setProperty("blue", true);
   ok_ = new QPushButton(tr("OK")); ok_->setProperty("blue", true); ok_->setDefault(true);
-  for (QPushButton* b : {accAll_, rejAll_, fix_, again_, convert_, ok_}) bar->addWidget(b);
+  lib_ = new QPushButton(tr("Material Library")); lib_->setToolTip(tr("Open the Material Library: a material's map slot — drag the SmartTexture onto it")); lib_->hide();
+  for (QPushButton* b : {accAll_, rejAll_, fix_, again_, lib_, convert_, ok_}) bar->addWidget(b);
   side->addLayout(bar);
   h->addLayout(side, 10);
   setFixedWidth(760);
 
   connect(list_, &QListWidget::currentRowChanged, this, [this](int r) {
+    if (matMode_) { if (r >= 0 && r < int(mat_.size()) && mat_[size_t(r)].click) mat_[size_t(r)].click(); return; }
     if (r < 0 || r >= int(places_.size())) return;
     const auto& S = vp_->weldSpots(); int best = -1; double bd = 1;
     for (size_t i = 0; i < S.size(); i++) { double d = S[i].c.distanceTo(places_[size_t(r)].c); if (d < bd) { bd = d; best = int(i); } }
     if (best >= 0) vp_->setWeldHot(best);
   });
   connect(ok_, &QPushButton::clicked, this, &ReportWindow::dismiss);
-  connect(again_, &QPushButton::clicked, this, [this] { afterFix_ = false; vp_->endFixReview(); vp_->checkConnections(true); });
-  connect(fix_, &QPushButton::clicked, this, &ReportWindow::runAutoFix);
+  connect(again_, &QPushButton::clicked, this, [this] { if (matMode_) { if (matAgain_) matAgain_(); return; } afterFix_ = false; vp_->endFixReview(); vp_->checkConnections(true); });
+  connect(fix_, &QPushButton::clicked, this, [this] { if (matMode_) { if (matFix_) { matFix_(); if (matAgain_) matAgain_(); } return; } runAutoFix(); });
+  connect(lib_, &QPushButton::clicked, this, [this] { if (matLib_) matLib_(); });
   auto all = [this](bool acc) { vp_->fixAll(acc); afterFix_ = false; if (isVisible()) vp_->checkConnections(true); };
   connect(accAll_, &QPushButton::clicked, this, [all] { all(true); });
   connect(rejAll_, &QPushButton::clicked, this, [all] { all(false); });
@@ -68,11 +72,33 @@ void ReportWindow::place() {
   move(br.x() - width() - 16, br.y() - height() - 16);
 }
 
-void ReportWindow::dismiss() { hide(); afterFix_ = false; vp_->endFixReview(); vp_->clearWeldSpots(); }
+void ReportWindow::dismiss() { hide(); afterFix_ = false; if (matMode_) { matMode_ = false; return; } vp_->endFixReview(); vp_->clearWeldSpots(); }
+
+void ReportWindow::showMaterials(const std::vector<MatIssue>& issues, std::function<int()> fix, std::function<void()> again, std::function<void()> library) {
+  matMode_ = true; mat_ = issues; matFix_ = std::move(fix); matAgain_ = std::move(again); matLib_ = std::move(library);
+  QSignalBlocker b(list_); list_->clear(); prog_->hide(); text_->show(); accAll_->hide(); rejAll_->hide(); convert_->hide(); lib_->show();
+  list_->setToolTip(tr("Click — that material picked in the Material Library"));
+  if (issues.empty()) {
+    setMara("mara_3"); title_->setText(tr("Inspector's Report")); text_->setText(tr("Every SmartTexture is worn by a material, and every material wears its UV set's SmartTexture."));
+    list_->hide(); again_->hide(); fix_->hide(); ok_->setText(tr("Close")); ok_->setProperty("blue", false);
+  } else {
+    setMara("mara"); title_->setText(tr("Inspector's Report: materials and SmartTextures"));
+    text_->setText(tr("A material whose Base colour is not its UV set's SmartTexture shows the set empty — the brush does not paint its polygons. "
+                      "Give each SmartTexture a material: in the Material Library drag the SmartTexture onto the material's Base colour slot"
+                      "%1.").arg(matFix_ ? tr(", or let Auto-fix set it where the material is worn on one UV set only") : QString()));
+    for (const auto& i : issues) list_->addItem("✕ " + i.text);
+    list_->show(); again_->show(); fix_->setVisible(bool(matFix_)); fix_->setToolTip(tr("Set each listed material's Base colour to the SmartTexture of the UV set it is worn on (a material worn on several sets is left to you)"));
+    ok_->setText(tr("OK")); ok_->setProperty("blue", true);
+  }
+  ok_->style()->unpolish(ok_); ok_->style()->polish(ok_);
+  show(); place(); raise();
+}
 
 // the places found (nothing — "no faults", with Convert); quiet (report false) — only refreshed when it is open
 void ReportWindow::showProblems(const std::vector<WeldProblem>& problems, bool report) {
   if (!report && !isVisible()) return;
+  if (!report && matMode_) return;                               // (the materials' report open: a quiet weld refresh leaves it)
+  matMode_ = false; lib_->hide(); list_->setToolTip(tr("Click — highlight this place")); fix_->setToolTip(tr("Try to mend these places automatically — you review each fix (blue markers) and accept or reject it"));
   // (after Auto-fix it says what it mended until the review is over; then — everything mended — "no faults")
   if (!report && afterFix_) { if (vp_->reviewing() || !problems.empty()) return; afterFix_ = false; }
   afterFix_ = false;
@@ -112,7 +138,7 @@ void ReportWindow::runAutoFix() {
   if (n) {
     setMara("mara"); title_->setText(tr("Inspector's Report: Mismatched joints found"));
     text_->setText(tr("Auto-fix mended %1 of %2 place%3 — blue markers. Right-click a blue marker to compare before / after, then accept or "
-                      "reject the fix. The places it couldn't mend stay red: fix them yourself or mark them as correct.").arg(n).arg(m).arg(m == 1 ? "" : "s"));
+                      "reject the fix. The places it couldn't mend stay red: fix them yourself or mark them as correct.").arg(n).arg(m).arg(m == 1 ? "" : hm::pl("s")));
   } else {
     setMara("mara_3"); title_->setText(tr("Inspector's Report"));
     text_->setText(tr("I can't fix this — I've got paws. Please fix the connections by hand."));

@@ -17,7 +17,7 @@ GROUPS = {
   # selection: the existing tsel_* / rc_sel_* are kept as they are (the author: "already right")
   SEL: names('top_grow', 'top_shrink', 'top_invert', 'top_selmirror', 'top_selset'),
   TEAL: names('tt_subdiv', 'tt_vsymgroup', 'tt_modgroups', 'tt_mirror', 'topo_sym', 'pt_toposym', 'tool_curvemods', 'tool_shellmods'),
-  MODEL: names('tt_alignnormals', 'tt_bevel', 'tt_bridge', 'tt_collapse', 'tt_delanchor', 'tt_edgechain', 'tt_fillhole', 'tt_fixmesh',
+  MODEL: names('hg_shape', 'tt_alignnormals', 'tt_bevel', 'tt_bridge', 'tt_collapse', 'tt_delanchor', 'tt_edgechain', 'tt_fillhole', 'tt_fixmesh',
                'tt_identical', 'tt_inset', 'tt_knife', 'tt_loop', 'tt_normals', 'tt_optimize', 'tt_patch', 'tt_planecut', 'tt_polypen',
                'tt_relax', 'tt_reversenormals', 'tt_shaper', 'tt_slide', 'tt_snapgeom', 'tt_subdivide', 'tt_weld', 'tt_scissors',
                'top_detach', 'top_melt', 'top_split', 'top_splitpg', 'top_mirror', 'top_hard', 'top_soft',
@@ -25,7 +25,7 @@ GROUPS = {
   XFORM: names('tool_move', 'tool_rotate', 'tool_scale', 'rc_move', 'rc_move_all', 'rc_move_layer', 'rc_transform', 'rc_xf_reset',
                'rc_flip_h', 'rc_flip_v', 'rc_offset_reset', 'uv_rotate90', 'uv_flipu', 'uv_flipv', 'uv_fit', 'uv_shell90', 'uv_shell180'),
   INSP: [],   # every insp_* (filled below)
-  HAIR: names('tool_braid', 'tool_crown', 'tool_lockex', 'tool_lockfix', 'tool_cocoon', 'tool_draw', 'tool_brush', 'tool_cut', 'tool_edge'),
+  HAIR: names('tool_hguide', 'tool_pose', 'hg_new', 'tool_braid', 'tool_crown', 'tool_lockex', 'tool_lockfix', 'tool_cocoon', 'tool_draw', 'tool_brush', 'tool_cut', 'tool_edge'),
   NEUTRAL: names('rc_layer_up', 'rc_layer_down', 'rc_layer_dup', 'rc_layer_new', 'rc_merge', 'rc_delete', 'rc_lock', 'rc_front', 'rc_behind',
                  'rc_canvas_copy', 'rc_library', 'rc_group_new', 'rc_set_new', 'rc_brush_import', 'rc_brush_new',
                  'pt_eye', 'pt_view_roll', 'pt_view_reset', 'pt_psd', 'pt_paste', 'pt_rename', 'pt_smartname', 'pt_keep', 'pt_ok', 'pt_cancel',

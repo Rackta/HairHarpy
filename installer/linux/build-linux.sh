@@ -44,14 +44,20 @@ if command -v appstreamcli >/dev/null 2>&1; then
 fi
 linuxdeploy-x86_64.AppImage --appdir "$app" --executable "$app/usr/bin/HairHarpy" \
   --desktop-file "$here/hairharpy.desktop" --icon-file "$here/hairharpy.png" --plugin qt
-# (no network plugins: the program's only connection is the bridge to 127.0.0.1 — TRUST.md)
-rm -rf "$app/usr/plugins/tls" "$app/usr/plugins/networkinformation" "$app/usr/plugins/bearer"
+# (of the network plugins only tls — the update check, HTTPS to api.github.com, only when the user asks or ticked it — TRUST.md)
+rm -rf "$app/usr/plugins/networkinformation" "$app/usr/plugins/bearer"
 
 mkdir -p "$dist"
 appimage=HairHarpy-$ver-x86_64.AppImage; tarball=HairHarpy-$ver-linux-x86_64.tar.gz
 rm -f "$dist/$appimage" "$dist/$tarball"
 # (LDAI_NO_APPSTREAM: appimagetool would stop the build on any remark about the metainfo — it is checked above instead)
-(cd "$dist" && LINUXDEPLOY_OUTPUT_VERSION=$ver OUTPUT=$appimage LDAI_OUTPUT=$appimage LDAI_NO_APPSTREAM=1 linuxdeploy-x86_64.AppImage --appdir "$app" --output appimage)
+# (05.12, the AppImage catalog's remark: update information embedded — AppImageUpdate and the like find the newest release's
+#  .zsync on GitHub and download only what changed; appimagetool writes $appimage.zsync next to it. HairHarpy itself reads
+#  none of it: an updater the user runs does)
+upd="gh-releases-zsync|Rackta|HairHarpy|latest|HairHarpy-*-x86_64.AppImage.zsync"
+rm -f "$dist/$appimage.zsync"
+(cd "$dist" && LINUXDEPLOY_OUTPUT_VERSION=$ver OUTPUT=$appimage LDAI_OUTPUT=$appimage LDAI_NO_APPSTREAM=1    LDAI_UPDATE_INFORMATION="$upd" UPDATE_INFORMATION="$upd" linuxdeploy-x86_64.AppImage --appdir "$app" --output appimage)
+[ -f "$dist/$appimage.zsync" ] || echo "::warning::no $appimage.zsync was written — the AppImage has no update file next to it"
 
 # the folder version: the AppDir as it is, with install.sh / uninstall.sh and the icon at its top
 stage=$root/build/linux-stage; rm -rf "$stage"; mkdir -p "$stage"
@@ -60,5 +66,5 @@ cp "$here/install.sh" "$here/uninstall.sh" "$here/hairharpy.png" "$stage/HairHar
 chmod +x "$stage/HairHarpy-$ver/install.sh" "$stage/HairHarpy-$ver/uninstall.sh"
 tar -C "$stage" -czf "$dist/$tarball" "HairHarpy-$ver"
 
-(cd "$dist" && sha256sum "$appimage" "$tarball" > SHA256SUMS-linux.txt)
+(cd "$dist" && sha256sum "$appimage" "$tarball" $( [ -f "$appimage.zsync" ] && echo "$appimage.zsync" ) > SHA256SUMS-linux.txt)
 echo "Linux release: $dist/$appimage, $dist/$tarball, $dist/SHA256SUMS-linux.txt"

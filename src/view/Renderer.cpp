@@ -208,6 +208,10 @@ void Renderer::initResources() {
   meshDepthPipe_ = makePipeline(meshLayout_, "mesh.vert", "mesh.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, mb, ma, 4, true, true, false, false, false, false);
   // see-through NURBS walls (above 0.6 opacity they still hide what is behind them, as setSurfMat's depthWrite)
   meshBlendWritePipe_ = makePipeline(meshLayout_, "mesh.vert", "mesh.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, mb, ma, 4, true, true, true, true, false);
+  // (05.12, GitHub #6: the meshes' pipelines again with their back faces culled — a mesh is drawn by these where Viewport::backCull says)
+  backCull_[meshPipe_] = makePipeline(meshLayout_, "mesh.vert", "mesh.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, mb, ma, 4, true, true, false, true, false, true, 0, VK_CULL_MODE_BACK_BIT);
+  backCull_[meshBlendPipe_] = makePipeline(meshLayout_, "mesh.vert", "mesh.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, mb, ma, 4, true, false, true, false, false, true, 0, VK_CULL_MODE_BACK_BIT);
+  backCull_[meshDepthPipe_] = makePipeline(meshLayout_, "mesh.vert", "mesh.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, mb, ma, 4, true, true, false, false, false, false, 0, VK_CULL_MODE_BACK_BIT);
 
   // lines take a colour per vertex: a mesh's wireframe gets a LineVertex buffer of its own
   VkVertexInputBindingDescription lb{0, sizeof(LineVertex), VK_VERTEX_INPUT_RATE_VERTEX};
@@ -223,11 +227,12 @@ void Renderer::initResources() {
   pointDepthPipe_ = makePipeline(pointLayout_, "point.vert", "point.frag", VK_PRIMITIVE_TOPOLOGY_POINT_LIST, pb, pa, 3, true, false, true, false, false);
 
   // textured meshes: two images per texture set (colour, opacity) — a descriptor set each pair, the sampler shared
-  VkDescriptorSetLayoutBinding tb[2]{};
-  for (uint32_t i = 0; i < 2; i++) { tb[i].binding = i; tb[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; tb[i].descriptorCount = 1; tb[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; }
-  VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; dl.bindingCount = 2; dl.pBindings = tb;
+  // (29.11: four — colour, opacity, roughness, metal)
+  VkDescriptorSetLayoutBinding tb[4]{};
+  for (uint32_t i = 0; i < 4; i++) { tb[i].binding = i; tb[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; tb[i].descriptorCount = 1; tb[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT; }
+  VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; dl.bindingCount = 4; dl.pBindings = tb;
   df_->vkCreateDescriptorSetLayout(dev, &dl, nullptr, &texSetLayout_);
-  VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048};
+  VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096};
   VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; dp.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; dp.maxSets = 1024; dp.poolSizeCount = 1; dp.pPoolSizes = &ps;
   df_->vkCreateDescriptorPool(dev, &dp, nullptr, &texPool_);
   VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -241,13 +246,19 @@ void Renderer::initResources() {
     df_->vkCreatePipelineLayout(dev, &li, nullptr, &texLayout_);
   }
   VkVertexInputBindingDescription tvb{0, sizeof(TexVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-  VkVertexInputAttributeDescription tva[3] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12}, {2, 0, VK_FORMAT_R32G32_SFLOAT, 24}};
-  texPipe_ = makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 3, true, true, false, true, false);
+  VkVertexInputAttributeDescription tva[4] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12}, {2, 0, VK_FORMAT_R32G32_SFLOAT, 24}, {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32}};   // (3: the tangent — 30.11)
+  texPipe_ = makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, true, true, false, true, false);
+  backCull_[texPipe_] = makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, true, true, false, true, false, true, 0, VK_CULL_MODE_BACK_BIT);
   // (see-through sets: blended and written to depth — three.js's transparent material; below 0.02 dropped)
-  texBlendPipe_ = makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 3, true, true, true, true, false);
+  texBlendPipe_ = makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, true, true, true, true, false);
+  // (02.12 rec, blocks on the see-through under-dress: blended and written to depth unsorted, the skirt's far wall showed through the near
+  //  one where it happened to be drawn first and was cut off where it came after — square patches by the order of the triangles. A
+  //  see-through part is drawn twice: its back faces first, then its front faces over them)
+  blendCull_[texBlendPipe_] = {makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, true, true, true, true, false, true, 0, VK_CULL_MODE_FRONT_BIT),
+                               makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, true, true, true, true, false, true, 0, VK_CULL_MODE_BACK_BIT)};
   // reference planes: blended, not written to depth; behind the model (drawn first, depth tested) or over it (no test)
-  rpBehindPipe_ = makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 3, true, false, true, false, false);
-  rpOverPipe_ = makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 3, false, false, true, false, false);
+  rpBehindPipe_ = makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, true, false, true, false, false);
+  rpOverPipe_ = makePipeline(texLayout_, "mesh_tex.vert", "mesh_tex.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, false, false, true, false, false);
   QImage w(1, 1, QImage::Format_RGBA8888); w.fill(Qt::white); white_ = uploadImage(w, false);
   // the shader mode: set 1 — the toon's maps (toon::Slot) and the parameters' uniform buffer — read by the outline's vertex shader too
   {
@@ -262,39 +273,93 @@ void Renderer::initResources() {
     VkPushConstantRange r{VF, 0, sizeof(MeshPC)}; VkDescriptorSetLayout sl[2] = {texSetLayout_, toonSetLayout_};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; li.setLayoutCount = 2; li.pSetLayouts = sl; li.pushConstantRangeCount = 1; li.pPushConstantRanges = &r;
     df_->vkCreatePipelineLayout(dev, &li, nullptr, &toonLayout_);
-    auto tp = [&](bool blend, int st) { return makePipeline(toonLayout_, "mesh_tex.vert", "toon.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 3, true, true, blend, true, false, true, st); };
+    auto tp = [&](bool blend, int st) { return makePipeline(toonLayout_, "mesh_tex.vert", "toon.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, true, true, blend, true, false, true, st); };
     toonPipe_ = tp(false, 2); toonBlendPipe_ = tp(true, 2); toonOverPipe_ = tp(false, 1); toonOverBlendPipe_ = tp(true, 1); toonHairPipe_ = tp(false, 4); toonHairBlendPipe_ = tp(true, 4);
-    toonOverDrawPipe_ = makePipeline(toonLayout_, "mesh_tex.vert", "toon.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 3, false, false, true, false, false, true, 3);
-    toonOutlinePipe_ = makePipeline(toonLayout_, "toon_outline.vert", "toon_outline.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 3, true, true, false, false, false, true, 2, VK_CULL_MODE_FRONT_BIT);
+    auto tpb = [&](int st) { return makePipeline(toonLayout_, "mesh_tex.vert", "toon.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, true, true, false, true, false, true, st, VK_CULL_MODE_BACK_BIT); };
+    backCull_[toonPipe_] = tpb(2); backCull_[toonOverPipe_] = tpb(1); backCull_[toonHairPipe_] = tpb(4);
+    auto tpc = [&](int st, VkCullModeFlags c) { return makePipeline(toonLayout_, "mesh_tex.vert", "toon.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, true, true, true, true, false, true, st, c); };
+    blendCull_[toonBlendPipe_] = {tpc(2, VK_CULL_MODE_FRONT_BIT), tpc(2, VK_CULL_MODE_BACK_BIT)}; blendCull_[toonOverBlendPipe_] = {tpc(1, VK_CULL_MODE_FRONT_BIT), tpc(1, VK_CULL_MODE_BACK_BIT)};
+    blendCull_[toonHairBlendPipe_] = {tpc(4, VK_CULL_MODE_FRONT_BIT), tpc(4, VK_CULL_MODE_BACK_BIT)};
+    toonOverDrawPipe_ = makePipeline(toonLayout_, "mesh_tex.vert", "toon.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, false, false, true, false, false, true, 3);
+    backCull_[toonOverDrawPipe_] = makePipeline(toonLayout_, "mesh_tex.vert", "toon.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tva, 4, false, false, true, false, false, true, 3, VK_CULL_MODE_BACK_BIT);
+    // (02.12: the outline reads the vertex's outline normal too — location 4)
+    VkVertexInputAttributeDescription tvo[5] = {tva[0], tva[1], tva[2], tva[3], {4, 0, VK_FORMAT_R32G32B32_SFLOAT, 48}};
+    toonOutlinePipe_ = makePipeline(toonLayout_, "toon_outline.vert", "toon_outline.frag", VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, tvb, tvo, 5, true, true, false, false, false, true, 2, VK_CULL_MODE_FRONT_BIT);
   }
 }
 
-// the shader mode's set 1 for a UV set: its toon maps (uploaded when their revision changes) and the parameters of the instance the
-// object's set wears; the same descriptor while neither changes
-VkDescriptorSet Renderer::toonDescriptor(int itemId, const QString& set) {
-  const auto& TV = w_->scene()->toonView; if (!toonPool_ || !toonSetLayout_) return VK_NULL_HANDLE;
-  const QString inst = TV.lib.instFor(itemId, set);
+// a library material's picture: a file the material names (read into toonView.files) or a SmartTexture — the Paint room's layers of a
+// UV set composed ("smart:<set>|<slot>", toonView.maps); uploaded when it changes, the one before freed
+QString Renderer::libTex(const QString& ref, bool srgb) {
+  if (ref.isEmpty()) return {};
+  const auto& TV = w_->scene()->toonView; QString key; const QImage* img = nullptr;
+  QString set; int slot = -1;
+  const Scene::ToonView::Parts* hint = nullptr; qint64 rev = 0;
+  if (toon::smartRef(ref, &set, &slot)) { const auto m = TV.maps.find(set); if (m == TV.maps.end() || slot < 0 || slot >= toon::SlotCount || m->second[size_t(slot)].first.isNull()) return {};
+    img = &m->second[size_t(slot)].first; rev = m->second[size_t(slot)].second; key = QString("lib:%1#%2").arg(ref).arg(rev);
+    if (const auto p = TV.parts.find(set); p != TV.parts.end()) hint = &p->second[size_t(slot)]; }
+  else { const auto f = TV.files.find(ref); if (f == TV.files.end() || f->second.isNull()) return {}; img = &f->second; key = QString("lib:%1#%2").arg(ref).arg(f->second.cacheKey()); }
+  key += srgb ? "s" : "l";
+  QString& cur = libTexCur_[ref + (srgb ? "#s" : "#l")]; QImage& last = libTexImg_[ref + (srgb ? "#s" : "#l")]; auto& shape = libTexShape_[ref + (srgb ? "#s" : "#l")];
+  // (02.12 rec, "still a delay": the picture sent was kept here to compare the next with — the maps' owner had to copy the 4K picture (64 MB)
+  //  before laying each stroke's part into it, 10–15 ms at every live refresh. A SmartTexture says where it changed (its steps): no picture
+  //  kept for it — only its size and format; a step not known — sent whole)
+  const bool smart = slot >= 0;
+  if (!texCache_.count(key)) {
+    // (01.12 rec 19:34: 0.13–0.29 s stalls as the brush paused — every new picture of a SmartTexture went up as a new 4K image, 64 MB and
+    //  its mips made whole. The texture already there is written in place now: only the 64-texel tiles that differ from the picture sent
+    //  before, their mips made anew there)
+    const auto old = cur.isEmpty() ? texCache_.end() : texCache_.find(cur); const uint32_t maxDim = w_->physicalDeviceProperties()->limits.maxImageDimension2D;
+    const bool inPlace = old != texCache_.end() && old->second.img && (smart ? shape.first == img->size() && shape.second == int(img->format()) : (!last.isNull() && last.size() == img->size() && last.format() == img->format())) && img->format() != QImage::Format_RGBA64
+                         && uint32_t(img->width()) <= maxDim && uint32_t(img->height()) <= maxDim && (img->format() == QImage::Format_ARGB32 || img->format() == QImage::Format_RGB32 || img->format() == QImage::Format_RGBA8888);
+    qint64& lastRev = libTexRev_[ref + (srgb ? "#s" : "#l")];
+    if (inPlace) {
+      const int W = img->width(), H = img->height(), A = 64; std::vector<QRect> rs;
+      // (02.12 rec, "a strong delay when painting": every map a stroke touched was compared whole with the one before — 4K pictures, 0.2 s
+      //  at each pause. The maps made of parts say where they changed: those parts written, nothing compared)
+      ProfScope pd("libTexDiff");
+      static const bool noHint = qEnvironmentVariableIsSet("HM_NOPARTHINT");   // (checks: compared whole, as before)
+      bool hinted = false;
+      if (hint && !noHint) { qint64 at = lastRev; std::vector<QRect> got; for (const auto& g : hint->segs) if (g.from == at) { got.insert(got.end(), g.rs.begin(), g.rs.end()); at = g.to; } if (at == rev) { rs = std::move(got); hinted = true; } }   // (the steps from the picture sent to this one)
+      if (!hinted && smart) rs.push_back(QRect(0, 0, W, H));
+      else if (!hinted) for (int ty = 0; ty < H; ty += A) { const int th = std::min(A, H - ty); int run = -1;
+        for (int tx = 0; tx <= W; tx += A) { bool diff = false;
+          if (tx < W) { const int tw = std::min(A, W - tx); for (int y = ty; y < ty + th && !diff; y++) diff = std::memcmp(img->constScanLine(y) + tx * 4, last.constScanLine(y) + tx * 4, size_t(tw) * 4) != 0; }
+          if (diff && run < 0) run = tx; else if (!diff && run >= 0) { rs.push_back(QRect(run, ty, std::min(W, tx) - run, th)); run = -1; } } }
+      if (!rs.empty()) { ProfScope pp("libTexPatch"); updateRegion(old->second, *img, rs, srgb); }
+      texCache_[key] = old->second; texCache_.erase(old);
+      if (auto s = texSets_.find(cur + "|"); s != texSets_.end()) { deadTex_.push_back({GpuTex{}, s->second, w_->concurrentFrameCount() + 1}); texSets_.erase(s); }   // (its descriptor: made again under the new name; the image stays)
+      cur = key; if (smart) last = QImage(); else last = *img; shape = {img->size(), int(img->format())}; lastRev = rev; return texCache_[key].view ? key : QString(); }
+    texCache_[key] = uploadImage(*img, srgb); if (smart) last = QImage(); else last = *img; shape = {img->size(), int(img->format())}; lastRev = rev; }
+  if (!cur.isEmpty() && cur != key) dropTex(cur); cur = key;
+  return texCache_[key].view ? key : QString();
+}
+// a part worn by a library material: toon — drawn by toon.frag with the material's set; standard — its colour, its map, its surface
+void Renderer::libPart(TexPart& p, const QString& key) {
+  const auto& TV = w_->scene()->toonView; const QJsonObject P = TV.lib.paramsOfKey(key);
+  p.lib = key; p.toon = toon::shaderOf(P) == "toon"; p.mapRef = toon::str(P, "mapBase");
+  p.transparent = !toon::str(P, "mapOpacity").isEmpty() || (toon::flag(P, "alphaFromBase") && !p.mapRef.isEmpty());   // (see-through: drawn with the blended ones)
+  p.flags = (p.mapRef.isEmpty() ? 0 : 1) | (p.transparent ? 8 : 0); toLinear(toon::col(P, "baseTint"), p.color); p.color[3] = 1;
+  const double r = std::clamp(toon::num(P, "roughness"), 0.0, 1.0), mt = std::clamp(toon::num(P, "metallic"), 0.0, 1.0), sp = std::clamp(toon::num(P, "specular"), 0.0, 1.0);
+  p.mat = float(1 + std::lround(r * 255) + std::lround(mt * 255) * 256 + std::lround(sp * 255) * 65536); p.pbr = !toon::flag(P, "clay");
+  p.ds = descriptorFor(QString(), QString());                    // (its map bound as it is drawn: a SmartTexture changes with every stroke)
+}
+
+// the toon material's set 1: its maps — files or SmartTextures — and its parameters; the same descriptor while neither changes
+VkDescriptorSet Renderer::toonDescriptor(const QString& libKey) {
+  const auto& TV = w_->scene()->toonView; if (!toonPool_ || !toonSetLayout_ || !TV.lib.hasKey(libKey)) return VK_NULL_HANDLE;
+  const QJsonObject P = TV.lib.paramsOfKey(libKey);
   std::array<QString, toon::SlotCount> keys; std::array<bool, toon::SlotCount> has{};
-  const auto mit = TV.maps.find(set);
-  for (int s = 0; s < toon::SlotCount; s++) {
-    if (mit == TV.maps.end() || mit->second[size_t(s)].first.isNull()) continue;
-    const auto& [img, rev] = mit->second[size_t(s)]; auto& tt = toonTex_[set + ":" + QString::number(s)];
-    if (tt.first != rev || tt.second.isEmpty() || !texCache_.count(tt.second)) {
-      dropTex(tt.second); tt.second = QString("toon:%1:%2:%3").arg(set).arg(s).arg(rev);
-      const bool srgb = s == toon::SBase || s == toon::SShade || s == toon::SEmission;
-      texCache_[tt.second] = uploadImage(img, srgb); tt.first = rev; }
-    if (texCache_[tt.second].view) { keys[size_t(s)] = tt.second; has[size_t(s)] = true; } }
-  { const QString path = toon::str(TV.lib.paramsOf(inst), "sdfPath"); const auto f = path.isEmpty() ? TV.files.end() : TV.files.find(path);   // (the face SDF: the material's picture, not a painted map)
-    if (f != TV.files.end() && !f->second.isNull()) { const QString key = "toonfile:" + path; if (!texCache_.count(key)) texCache_[key] = uploadImage(f->second, false); toonTex_["file:" + path] = {0, key};
-      if (texCache_[key].view) { keys[toon::SSdf] = key; has[toon::SSdf] = true; } } }
-  QByteArray sig = QByteArray::number(TV.rev) + "|" + inst.toUtf8(); for (const QString& k : keys) sig += "|" + k.toUtf8();
-  ToonDs& D = toonDs_[set + "|" + inst];
+  for (int s = 0; s < toon::SlotCount; s++) { const QString k = libTex(toon::str(P, toon::slotFileKey(s)), toon::slotSrgb(s)); if (!k.isEmpty()) { keys[size_t(s)] = k; has[size_t(s)] = true; } }
+  QByteArray sig = QByteArray::number(TV.rev) + "|" + libKey.toUtf8(); for (const QString& k : keys) sig += "|" + k.toUtf8();
+  const QString inst = libKey;
+  ToonDs& D = toonDs_[libKey];
   if (D.ds && D.sig == sig) return D.ds;
   if (D.ds) deadToon_.push_back({D.ds, D.ubo, w_->concurrentFrameCount() + 1});
   D = ToonDs{}; D.sig = sig;
   VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; ai.descriptorPool = toonPool_; ai.descriptorSetCount = 1; ai.pSetLayouts = &toonSetLayout_;
   if (df_->vkAllocateDescriptorSets(w_->device(), &ai, &D.ds) != VK_SUCCESS) { D.ds = VK_NULL_HANDLE; return VK_NULL_HANDLE; }
-  const auto u = toon::ubo(TV.lib.paramsOf(inst), has, TV.lib.head);
+  const auto u = toon::ubo(P, has, TV.lib.head); (void)inst;
   D.ubo = makeBuffer(u.data(), sizeof(float) * u.size(), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
   VkDescriptorImageInfo ii[toon::SlotCount]; VkWriteDescriptorSet wr[toon::SlotCount + 1]{};
   for (int s = 0; s < toon::SlotCount; s++) {
@@ -348,13 +413,20 @@ void Renderer::dropTex(const QString& k) {
 // an image to the GPU (device-local, optimal tiling) with its mip levels made by blits; colour maps in sRGB
 Renderer::GpuTex Renderer::uploadImage(const QImage& src, bool srgb) {
   GpuTex t; VkDevice dev = w_->device();
-  QImage img = src.convertToFormat(QImage::Format_RGBA8888);
+  // (01.12: the hair flows' coordinates are numbers, 16 bits a channel — kept so; no mips: a smaller copy would mix one strand's
+  //  coordinates with its neighbour's)
+  const bool deep = !srgb && src.format() == QImage::Format_RGBA64;
+  // (01.12 rec 14:52: 19 stalls, 3.2 s, in this function as the brush paused — every 4K map turned to RGBA byte by byte, a new 64 MB host
+  //  buffer asked for and freed each time. Qt's ARGB32 is the GPU's B8G8R8A8 as it lies in memory: sent as it is; one staging buffer kept)
+  const bool bgra = !deep && (src.format() == QImage::Format_ARGB32 || src.format() == QImage::Format_RGB32);
+  QImage img = deep || bgra ? src : src.convertToFormat(QImage::Format_RGBA8888);
   const uint32_t maxDim = w_->physicalDeviceProperties()->limits.maxImageDimension2D;
   if (uint32_t(img.width()) > maxDim || uint32_t(img.height()) > maxDim) img = img.scaled(int(std::min<uint32_t>(maxDim, uint32_t(img.width()))), int(std::min<uint32_t>(maxDim, uint32_t(img.height()))), Qt::KeepAspectRatio, Qt::SmoothTransformation);
   if (img.isNull() || !img.width() || !img.height()) return t;
   const uint32_t W = uint32_t(img.width()), H = uint32_t(img.height());
-  uint32_t mips = 1; for (uint32_t s = std::max(W, H); s > 1; s >>= 1) mips++;
-  const VkFormat fmt = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+  uint32_t mips = 1; if (!deep) for (uint32_t s = std::max(W, H); s > 1; s >>= 1) mips++;
+  const bool asBgra = bgra && img.format() == src.format();   // (a scaled copy keeps the format too — checked all the same)
+  const VkFormat fmt = deep ? VK_FORMAT_R16G16B16A16_UNORM : asBgra ? (srgb ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM) : srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
   VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ii.imageType = VK_IMAGE_TYPE_2D; ii.format = fmt; ii.extent = {W, H, 1}; ii.mipLevels = mips; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT;
   ii.tiling = VK_IMAGE_TILING_OPTIMAL; ii.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -369,7 +441,11 @@ Renderer::GpuTex Renderer::uploadImage(const QImage& src, bool srgb) {
   VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = req.size; ai.memoryTypeIndex = mt;
   if (df_->vkAllocateMemory(dev, &ai, nullptr, &t.mem) != VK_SUCCESS) { qWarning("texture memory failed"); df_->vkDestroyImage(dev, t.img, nullptr); return {}; }
   df_->vkBindImageMemory(dev, t.img, t.mem, 0);
-  Buf staging = makeBuffer(img.constBits(), VkDeviceSize(img.sizeInBytes()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+  // (the staging buffer kept from one upload to the next — the queue is waited for below, so it is free again by the next one)
+  const VkDeviceSize bytes = VkDeviceSize(img.sizeInBytes());
+  if (stage_.buf && stage_.size >= bytes) { void* p = nullptr; if (df_->vkMapMemory(dev, stage_.mem, 0, bytes, 0, &p) == VK_SUCCESS) { std::memcpy(p, img.constBits(), size_t(bytes)); df_->vkUnmapMemory(dev, stage_.mem); } }
+  else { if (stage_.buf) { df_->vkDestroyBuffer(dev, stage_.buf, nullptr); df_->vkFreeMemory(dev, stage_.mem, nullptr); } stage_ = makeBuffer(img.constBits(), bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT); }
+  const Buf staging = stage_;
 
   VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO}; ca.commandPool = w_->graphicsCommandPool(); ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; ca.commandBufferCount = 1;
   VkCommandBuffer cb; df_->vkAllocateCommandBuffers(dev, &ca, &cb);
@@ -399,7 +475,7 @@ Renderer::GpuTex Renderer::uploadImage(const QImage& src, bool srgb) {
   df_->vkQueueSubmit(w_->graphicsQueue(), 1, &sub, VK_NULL_HANDLE);
   { ProfScope pw("gpuWait"); df_->vkQueueWaitIdle(w_->graphicsQueue()); }
   df_->vkFreeCommandBuffers(dev, w_->graphicsCommandPool(), 1, &cb);
-  df_->vkDestroyBuffer(dev, staging.buf, nullptr); df_->vkFreeMemory(dev, staging.mem, nullptr);
+  (void)staging;
 
   VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO}; vi.image = t.img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = fmt;
   vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
@@ -418,7 +494,9 @@ void Renderer::updateRegion(GpuTex& t, const QImage& src, std::vector<QRect> rs,
   uint32_t mips = 1; for (uint32_t s = uint32_t(std::max(W, H)); s > 1; s >>= 1) mips++;
   // (all the rectangles' texels one after another in one buffer)
   QByteArray bytes; std::vector<VkBufferImageCopy> cps;
-  for (const QRect& r : rs) { const QImage part = src.copy(r).convertToFormat(QImage::Format_RGBA8888); VkBufferImageCopy cp{}; cp.bufferOffset = VkDeviceSize(bytes.size());
+  // (a picture uploadImage sent as it lies — Qt's ARGB32 as B8G8R8A8: its parts the same way, not turned to RGBA — 01.12)
+  const bool bgra = src.format() == QImage::Format_ARGB32 || src.format() == QImage::Format_RGB32;
+  for (const QRect& r : rs) { const QImage part = bgra ? src.copy(r) : src.copy(r).convertToFormat(QImage::Format_RGBA8888); VkBufferImageCopy cp{}; cp.bufferOffset = VkDeviceSize(bytes.size());
     cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; cp.imageOffset = {r.x(), r.y(), 0}; cp.imageExtent = {uint32_t(r.width()), uint32_t(r.height()), 1}; cps.push_back(cp);
     for (int y = 0; y < part.height(); y++) bytes.append(reinterpret_cast<const char*>(part.constScanLine(y)), qsizetype(part.width()) * 4); }
   Buf staging = makeBuffer(bytes.constData(), VkDeviceSize(bytes.size()), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -478,18 +556,18 @@ QString Renderer::textureFor(const looks::MapSrc& s, bool srgb) {
   return it->second.view ? key : QString();
 }
 
-VkDescriptorSet Renderer::descriptorFor(const QString& mapKey, const QString& alphaKey) {
-  QString key = mapKey + "|" + alphaKey;
+VkDescriptorSet Renderer::descriptorFor(const QString& mapKey, const QString& alphaKey, const QString& roughKey, const QString& metalKey) {
+  QString key = mapKey + "|" + alphaKey; if (!roughKey.isEmpty() || !metalKey.isEmpty()) key += "|" + roughKey + "|" + metalKey;
   auto it = texSets_.find(key); if (it != texSets_.end()) return it->second;
   VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; ai.descriptorPool = texPool_; ai.descriptorSetCount = 1; ai.pSetLayouts = &texSetLayout_;
   VkDescriptorSet ds = VK_NULL_HANDLE;
   if (df_->vkAllocateDescriptorSets(w_->device(), &ai, &ds) != VK_SUCCESS) { qWarning("descriptor set failed"); return VK_NULL_HANDLE; }
-  VkDescriptorImageInfo im[2]{};
-  for (int i = 0; i < 2; i++) { const QString& k = i ? alphaKey : mapKey; auto t = texCache_.find(k);
+  VkDescriptorImageInfo im[4]{};
+  for (int i = 0; i < 4; i++) { const QString& k = i == 0 ? mapKey : i == 1 ? alphaKey : i == 2 ? roughKey : metalKey; auto t = texCache_.find(k);
     im[i].sampler = sampler_; im[i].imageView = !k.isEmpty() && t != texCache_.end() && t->second.view ? t->second.view : white_.view; im[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
-  VkWriteDescriptorSet wr[2]{};
-  for (uint32_t i = 0; i < 2; i++) { wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstSet = ds; wr[i].dstBinding = i; wr[i].descriptorCount = 1; wr[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[i].pImageInfo = &im[i]; }
-  df_->vkUpdateDescriptorSets(w_->device(), 2, wr, 0, nullptr);
+  VkWriteDescriptorSet wr[4]{};
+  for (uint32_t i = 0; i < 4; i++) { wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstSet = ds; wr[i].dstBinding = i; wr[i].descriptorCount = 1; wr[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[i].pImageInfo = &im[i]; }
+  df_->vkUpdateDescriptorSets(w_->device(), 4, wr, 0, nullptr);
   texSets_.emplace(key, ds);
   return ds;
 }
@@ -503,11 +581,14 @@ void Renderer::syncTextured(const Item& it, std::set<QString>& usedTex, std::set
   if (keepTexVerts_) *keepTexVerts_ = d.verts;
   GpuTexMesh g; g.itemId = it.id; g.flat = L.value("flat").toBool();
   std::vector<uint32_t> idx;
+  const bool texOn = looks::shown(it);                             // (drawn here for a library material while the mesh's own textures are off: its other parts plain)
+  const QJsonObject libSlots = it.raw.value("libSlots").toObject(); const auto& TL = w_->scene()->toonView.lib;
   for (size_t i = 0; i < d.bySet.size(); i++) {
     if (d.bySet[i].empty()) continue;
     TexPart p; p.first = uint32_t(idx.size()); p.count = uint32_t(d.bySet[i].size()); idx.insert(idx.end(), d.bySet[i].begin(), d.bySet[i].end());
+    if (i < sets.size() && sets[i].mat >= 0) { const QString key = libSlots.value(sets[i].name).toString(); if (TL.hasKey(key)) { libPart(p, key); p.uvSet = sets[i].name; g.parts.push_back(p); continue; } }
     QString mk, ak;
-    bool on = int(i) < LS.size() && LS[int(i)].toObject().value("on").toBool(true);
+    bool on = texOn && int(i) < LS.size() && LS[int(i)].toObject().value("on").toBool(true);
     if (on) {
       mk = textureFor(looks::resolve(it, int(i), 0), true); ak = textureFor(looks::resolve(it, int(i), 1), false);
       bool hasMap = !mk.isEmpty(), hasAlpha = !ak.isEmpty(), mapAlpha = hasMap && looks::setAlpha(it, int(i));
@@ -580,8 +661,21 @@ void Renderer::syncPaintView(const Item& it, std::set<QString>& usedTex, std::se
   TexDraw d = buildTexDraw(m, sets, false);
   int k = -1; if (!set.isEmpty()) for (size_t i = 0; i < m.uvSetNames.size(); i++) if (m.uvSetNames[i] == set) k = int(i);
   std::vector<char> inFace(size_t(m.faceCount()), 0); std::vector<int> cornerFace(m.faceVerts.size(), 0);
+  // (the polygons whose library material is a toon one: drawn by it here too, as in the other rooms — its SmartTexture follows the strokes —
+  //  while the display is Standard; the other displays show the map itself. Before, the Paint room drew every painted polygon with the
+  //  canvas's picture and the standard light: a material switched to Toon changed nothing here — 29.11)
+  std::vector<QString> toonKey(d.bySet.size()); std::vector<char> faceToon(size_t(m.faceCount()), 0);
+  const bool hairDisp = w_->paintDisp.startsWith("hair");   // (the hair highlight's preview: the toon materials drawn, whatever map is shown)
+  if ((w_->paintDisp == "std" || w_->paintDisp == "wire" || hairDisp) && (w_->scene()->paintView.material || hairDisp)) {
+    const auto& TL = w_->scene()->toonView.lib; const QJsonObject libSlots = it.raw.value("libSlots").toObject();
+    for (size_t i = 0; i < d.bySet.size() && i < sets.size(); i++) { if (sets[i].mat < 0) continue; const QString key = libSlots.value(sets[i].name).toString();
+      if (TL.hasKey(key) && toon::shaderOf(TL.paramsOfKey(key)) == "toon") toonKey[i] = key; }
+    if (d.verts.size() == m.faceVerts.size()) for (int f = 0; f < m.faceCount(); f++) for (int c = m.faceStart[size_t(f)]; c < m.faceStart[size_t(f) + 1]; c++) cornerFace[size_t(c)] = f;
+    for (size_t i = 0; i < toonKey.size(); i++) if (!toonKey[i].isEmpty()) for (uint32_t c : d.bySet[i]) if (size_t(c) < cornerFace.size()) faceToon[size_t(cornerFace[size_t(c)])] = 1;
+  }
   if (d.verts.size() == m.faceVerts.size()) for (int f = 0; f < m.faceCount(); f++) {
     const int s = m.faceStart[size_t(f)], e = m.faceStart[size_t(f) + 1]; for (int c = s; c < e; c++) cornerFace[size_t(c)] = f;
+    if (faceToon[size_t(f)]) continue;                           // (its material's own UV: the one the polygon shows)
     const bool on = set.isEmpty() || (k >= 0 && size_t(f) < m.faceSets.size() && (m.faceSets[size_t(f)] >> k & 1)); inFace[size_t(f)] = on;
     if (on && k >= 0 && size_t(k) < m.setUV.size() && m.setUV[size_t(k)].size() == m.faceVerts.size() && !(size_t(f) < m.faceLive.size() && m.faceLive[size_t(f)] == k))
       for (int c = s; c < e; c++) { const auto& u = m.setUV[size_t(k)][size_t(c)]; d.verts[size_t(c)].uv[0] = u[0]; d.verts[size_t(c)].uv[1] = m.flipY ? 1 - u[1] : u[1]; }   // (the set's own UV where the polygon shows another's)
@@ -593,7 +687,7 @@ void Renderer::syncPaintView(const Item& it, std::set<QString>& usedTex, std::se
     int ni = -1; for (size_t i = 0; i < paintOtherNames_.size(); i++) if (paintOtherNames_[i] == name) ni = int(i); if (ni < 0) { ni = int(paintOtherNames_.size()); paintOtherNames_.push_back(name); }
     const int oi = int(otherKey.size()); otherKey.push_back(QString::number(ni));
     const bool own = size_t(k2) < m.setUV.size() && m.setUV[size_t(k2)].size() == m.faceVerts.size();
-    for (int f = 0; f < m.faceCount(); f++) { if (inFace[size_t(f)] || faceOther[size_t(f)] >= 0 || !(size_t(f) < m.faceSets.size() && (m.faceSets[size_t(f)] >> k2 & 1))) continue; faceOther[size_t(f)] = oi;
+    for (int f = 0; f < m.faceCount(); f++) { if (inFace[size_t(f)] || faceToon[size_t(f)] || faceOther[size_t(f)] >= 0 || !(size_t(f) < m.faceSets.size() && (m.faceSets[size_t(f)] >> k2 & 1))) continue; faceOther[size_t(f)] = oi;
       if (own && !(size_t(f) < m.faceLive.size() && m.faceLive[size_t(f)] == k2)) for (int c = m.faceStart[size_t(f)]; c < m.faceStart[size_t(f) + 1]; c++) { const auto& u = m.setUV[size_t(k2)][size_t(c)]; d.verts[size_t(c)].uv[0] = u[0]; d.verts[size_t(c)].uv[1] = m.flipY ? 1 - u[1] : u[1]; } } }
   if (keepTexVerts_) *keepTexVerts_ = d.verts;
   GpuTexMesh g; g.itemId = it.id; std::vector<uint32_t> idx;
@@ -605,7 +699,7 @@ void Renderer::syncPaintView(const Item& it, std::set<QString>& usedTex, std::se
     lookTr[i] = !textureFor(looks::resolve(it, int(i), 1), false).isEmpty() || (!textureFor(looks::resolve(it, int(i), 0), true).isEmpty() && looks::setAlpha(it, int(i))); }
   auto paintPart = [&](bool tr, const std::function<bool(int)>& in, int other) {
     TexPart p; p.first = uint32_t(idx.size());
-    for (size_t i = 0; i < d.bySet.size(); i++) { if (bool(lookTr[i]) != tr) continue; const auto& T = d.bySet[i];
+    for (size_t i = 0; i < d.bySet.size(); i++) { if (bool(lookTr[i]) != tr || !toonKey[i].isEmpty()) continue; const auto& T = d.bySet[i];
       for (size_t t = 0; t + 2 < T.size(); t += 3) if (size_t(T[t]) < cornerFace.size() && in(cornerFace[size_t(T[t])])) { idx.push_back(T[t]); idx.push_back(T[t + 1]); idx.push_back(T[t + 2]); } }
     p.count = uint32_t(idx.size()) - p.first; if (!p.count) return;
     p.flags = (other < 0 ? 1 | 32 : 1) | (tr ? 4 | 8 : 0); p.transparent = tr; toLinear(Qt::white, p.color); p.ds = plain; p.other = other;
@@ -617,6 +711,7 @@ void Renderer::syncPaintView(const Item& it, std::set<QString>& usedTex, std::se
     TexPart p; p.first = uint32_t(idx.size()); const auto& T = d.bySet[i];
     for (size_t t = 0; t + 2 < T.size(); t += 3) if (size_t(T[t]) < cornerFace.size() && !inFace[size_t(cornerFace[size_t(T[t])])] && faceOther[size_t(cornerFace[size_t(T[t])])] < 0) { idx.push_back(T[t]); idx.push_back(T[t + 1]); idx.push_back(T[t + 2]); }
     p.count = uint32_t(idx.size()) - p.first; if (!p.count) continue;
+    if (i < sets.size() && sets[i].mat >= 0) { const QString key = it.raw.value("libSlots").toObject().value(sets[i].name).toString(); if (w_->scene()->toonView.lib.hasKey(key)) { libPart(p, key); p.uvSet = sets[i].name; g.parts.push_back(p); continue; } }   // (a library material — a toon one on painted polygons too: toonKey above)
     QString mk, ak; const bool on = int(i) < LS.size() ? LS[int(i)].toObject().value("on").toBool(true) : false;
     if (on && i < sets.size()) { mk = textureFor(looks::resolve(it, int(i), 0), true); ak = textureFor(looks::resolve(it, int(i), 1), false);
       const bool hasMap = !mk.isEmpty(), hasAlpha = !ak.isEmpty(), mapAlpha = hasMap && looks::setAlpha(it, int(i));
@@ -745,10 +840,12 @@ bool Renderer::ensureOff(int W, int H) {
 
 void Renderer::releaseResources() {
   VkDevice dev = w_->device();
+  if (stage_.buf) { df_->vkDestroyBuffer(dev, stage_.buf, nullptr); df_->vkFreeMemory(dev, stage_.mem, nullptr); stage_ = {}; }   // (the textures' staging buffer)
   destroyOff(); if (offPass_) { df_->vkDestroyRenderPass(dev, offPass_, nullptr); offPass_ = VK_NULL_HANDLE; }
   for (auto& m : static_) if (!m.cached) retire(m);
   for (auto& m : shells_) retire(m);
-  for (auto& m : tubes_) retire(m);
+  for (auto& [id, TG] : tubeGpu_) { for (auto& m : TG.meshes) retire(m); retire(TG.guides.vb); retire(TG.loops.vb); retire(TG.wire.vb); }
+  tubeGpu_.clear();
   for (auto& m : crowns_) retire(m);
   for (auto& m : ribs_) retire(m);
   for (auto& m : ref_) retire(m);
@@ -774,6 +871,8 @@ void Renderer::releaseResources() {
   retire(rpVb_);
   for (auto& [k, D] : toonDs_) if (D.ds) deadToon_.push_back({D.ds, D.ubo, 0}); toonDs_.clear(); toonTex_.clear();
   collectGarbage(true);                 // (after the last retire: what was retired after it stayed queued, and was destroyed on the next device)
+  for (auto& [k, v] : blendCull_) for (VkPipeline q : v) if (q) df_->vkDestroyPipeline(dev, q, nullptr); blendCull_.clear();
+  for (auto& [k, q] : backCull_) if (q) df_->vkDestroyPipeline(dev, q, nullptr); backCull_.clear();
   for (VkPipeline* p : {&texPipe_, &texBlendPipe_, &rpBehindPipe_, &rpOverPipe_, &toonPipe_, &toonBlendPipe_, &toonOverPipe_, &toonOverBlendPipe_, &toonHairPipe_, &toonHairBlendPipe_, &toonOverDrawPipe_, &toonOutlinePipe_}) if (*p) { df_->vkDestroyPipeline(dev, *p, nullptr); *p = VK_NULL_HANDLE; }
   for (VkPipelineLayout* l : {&meshLayout_, &lineLayout_, &pointLayout_, &texLayout_, &toonLayout_}) if (*l) { df_->vkDestroyPipelineLayout(dev, *l, nullptr); *l = VK_NULL_HANDLE; }
   if (toonPool_) { df_->vkDestroyDescriptorPool(dev, toonPool_, nullptr); toonPool_ = VK_NULL_HANDLE; }
@@ -1061,7 +1160,7 @@ void Renderer::syncStatic() {
     const bool checker = !cageOnly && topoRoom && w_->uvo.c3d && w_->uvDispShown(id) && uv::has(*it.poly);   // (the object's UV checker — in every mode)
     const bool pview = !cageOnly && !checker && imesh && w_->room() == "paint" && w_->scene()->paintView.on && uv::has(*it.poly);   // (the Paint room: the map being painted, on the model)
     const bool collObj = it.headTag && !topoRoom;                // (a Head Collision object: shown plain — one colour, no textures, no material)
-    const bool textured = !cageOnly && !collObj && (checker || pview || (it.type == ItemType::IMesh && looks::shown(it) && !(topoRoom && w_->tdisp.noTex)));   // (Topology: No textures)
+    const bool textured = !cageOnly && !collObj && (checker || pview || (it.type == ItemType::IMesh && (looks::shown(it) || (!it.raw.value("libSlots").toObject().isEmpty() && looks::hasUV(it))) && !(topoRoom && w_->tdisp.noTex)));   // (a library material on it: drawn by its parts too)   // (Topology: No textures)
     const bool cacheable = imesh;                                // (an imported mesh: a new PolyMesh whenever it changes)
     // (polypaint: shown with the standard material only — a texture, the checker, a custom material, the silhouette, the
     // polygroups or the UV stretch take its place)
@@ -1070,7 +1169,11 @@ void Renderer::syncStatic() {
                        && !it.raw.value("pgView").toBool() && !(topoRoom && w_->uvo.s3d && w_->uvDispShown(id));
     if (textured) {
       QByteArray tkey = checker ? "checker" + QByteArray::number(w_->uvo.density) : pview ? "pview|" + w_->scene()->paintView.set.toUtf8() + paintOthersKey() + QJsonDocument(looks::lookOf(it)).toJson(QJsonDocument::Compact) + QByteArray::number(looks::revision()) : QJsonDocument(looks::lookOf(it)).toJson(QJsonDocument::Compact) + QByteArray::number(looks::revision());
-      tkey += flat ? "|f" : "|s";
+      tkey += flat ? "|f" : "|s"; tkey += QJsonDocument(it.raw.value("libSlots").toObject()).toJson(QJsonDocument::Compact);   // (which library materials its slots wear, which of them see-through)
+      { const auto& TLb = w_->scene()->toonView.lib; for (const QJsonValue& v : it.raw.value("libSlots").toObject()) { const QJsonObject P = TLb.paramsOfKey(v.toString());
+          tkey += !toon::str(P, "mapOpacity").isEmpty() || (toon::flag(P, "alphaFromBase") && !toon::str(P, "mapBase").isEmpty()) ? "t" : "o";
+          if (pview) tkey += toon::shaderOf(P) == "toon" ? "T" : "S"; }   // (the Paint room: a toon material's polygons are its part, not the canvas's)
+        if (pview) tkey += "|" + w_->paintDisp.toUtf8() + (w_->scene()->paintView.material ? "m" : "-"); }
       auto c = texMeshCache_.find(ck);
       if (cacheable && c != texMeshCache_.end() && c->second.poly.lock() == it.poly && c->second.key == tkey) {
         c->second.used = true; texMeshes_.push_back(c->second.g); texMeshes_.back().mat = pview ? 0.f : matCode(it, topoRoom); texMeshes_.back().unlit = it.raw.value("unlit").toBool() || (pview && w_->paintDisp != "std" && w_->paintDisp != "wire"); usedTex.insert(c->second.tex.begin(), c->second.tex.end()); usedSets.insert(c->second.sets.begin(), c->second.sets.end());
@@ -1131,6 +1234,7 @@ void Renderer::syncStatic() {
   for (const RefPlane& rp : sc.refPlanes) { QString mk = textureFor(refImage(rp), true); if (!mk.isEmpty()) usedTex.insert(mk); usedSets.insert(mk + "|"); }
   for (auto& [id, k] : sketchKey_) { usedTex.insert(k); usedSets.insert(k + "|"); }
   for (auto& [n, k] : paintOtherKey_) { usedTex.insert(k); usedSets.insert(k + "|"); }   // (the Paint room's other UV sets: freed where they are uploaded)
+  for (auto& [n, k] : libTexCur_) { usedTex.insert(k); usedSets.insert(k + "|"); }   // (the library materials' pictures: freed where they are uploaded)
   for (auto& [n, t] : toonTex_) usedTex.insert(t.second);       // (the shader mode's maps: freed where they are uploaded)   // (the ✏ drawings: freed by sketchTexture itself)
   // textures and their descriptor sets no mesh uses any more: freed once the frames in flight are done with them
   for (auto it = texSets_.begin(); it != texSets_.end();) { if (usedSets.count(it->first)) { ++it; continue; } deadTex_.push_back({GpuTex{}, it->second, w_->concurrentFrameCount() + 1}); it = texSets_.erase(it); }
@@ -1318,22 +1422,30 @@ void Renderer::syncRibs() { ProfScope prof_("syncRibs");
 // the curve modifiers: a see-through surface (#8f78e0 at 0.5; painted weights — per vertex, at 0.62), a fat guide along
 // the lock per profile point (its profile-editor colour, darker where masked) and a few loops across it
 void Renderer::syncTubes() { ProfScope prof_("syncTubes");
-  for (auto& m : tubes_) retire(m);
-  tubes_.clear();
-  LineBatch gl, ll, wl; gl.width = 3; ll.width = 1; wl.width = 1;
+  // (each tube / braid part uploaded on its own and kept while its version and its look stay: one braid changed — only it
+  // goes to the GPU again, not every braid of the scene with all its edges — 120–150 ms a frame with 26 braids, 28.11)
   const ViewOpts V = viewOpts();
   float loopC[4]; toLinear(QColor(0x2a, 0x1f, 0x48), loopC, float(0.6 * (1 - 0.6 * V.xray)));
+  std::set<int> seen;
   for (auto& [id, t] : w_->tubes()) {
-    const int n = t.n, NR = t.NR; if ((!t.mesh && (n < 3 || NR < 2)) || !V.showMods) continue;
+    seen.insert(id);
+    const int own0 = t.item >= 0 ? t.item : id;
+    QByteArray key = QByteArray::number(qulonglong(t.ver)) + "|" + QByteArray::number(int(w_->isItemSelected(own0))) + "|" + QByteArray::number(V.xray) + "|" + QByteArray::number(V.modOp) + "|" + QByteArray::number(int(V.showMods));
+    auto ex = tubeGpu_.find(id); if (ex != tubeGpu_.end() && ex->second.key == key) continue;
+    if (ex != tubeGpu_.end()) { for (auto& m : ex->second.meshes) retire(m); retire(ex->second.guides.vb); retire(ex->second.loops.vb); retire(ex->second.wire.vb); tubeGpu_.erase(ex); }
+    TubeGpu& TG = tubeGpu_[id]; TG.key = key;
+    LineBatch gl, ll, wl; gl.width = 3; ll.width = 1; wl.width = 1;
+    [&] {
+    const int n = t.n, NR = t.NR; if ((!t.mesh && (n < 3 || NR < 2)) || !V.showMods) return;
     PolyMesh pm; if (t.mesh) pm = *t.mesh; else { pm.pos = t.pos;
-      for (int i = 0; i + 1 < NR; i++) for (int j = 0; j < n; j++) { int j1 = (j + 1) % n, q[4] = {i * n + j, i * n + j1, (i + 1) * n + j1, (i + 1) * n + j}; pm.addFace(q, 4); } }
+      for (int i = 0; i + 1 < NR; i++) for (int j = 0; j < n; j++) { int j1 = (j + 1) % n, q[4] = {i * n + j, i * n + j1, (i + 1) * n + j1, (i + 1) * n + j}; if (t.flip) std::swap(q[1], q[3]); pm.addFace(q, 4); } }
     if (t.mesh) {   // (a surface of its own polygons: drawn solid, every edge of it over it)
       if (t.col.size() == pm.pos.size()) pm.col = t.col;   // (a braid of segments: its painted weights shown)
       MeshDraw dm = buildMeshDraw(pm, false); float c4[4]; toLinear(t.color.isValid() ? t.color : QColor(0x8f, 0x78, 0xe0), c4, 1.f); if (!pm.col.empty()) c4[0] = c4[1] = c4[2] = 1;
-      GpuMesh gm = uploadMesh(t.item >= 0 ? t.item : id, dm, c4, nullptr); gm.transparent = false; gm.hl = true; tubes_.push_back(gm);
+      GpuMesh gm = uploadMesh(t.item >= 0 ? t.item : id, dm, c4, nullptr); gm.transparent = false; gm.hl = true; TG.meshes.push_back(gm);
       float wc[4]; toLinear(QColor(0x30, 0x24, 0x48), wc, 0.45f);
       for (int f = 0; f < pm.faceCount(); f++) { const int s = pm.faceStart[size_t(f)], e = pm.faceStart[size_t(f) + 1]; for (int k = s; k < e; k++) for (int v : {pm.faceVerts[size_t(k)], pm.faceVerts[size_t(k + 1 < e ? k + 1 : s)]}) { const Vec3& p = pm.pos[size_t(v)]; wl.verts.push_back({{float(p.x), float(p.y), float(p.z)}, {wc[0], wc[1], wc[2], wc[3]}}); } }
-      continue; }
+      return; }
     MeshDraw d = buildMeshDraw(pm, false);
     bool painted = !t.col.empty();
     if (painted) for (size_t v = 0; v < d.verts.size() && v < t.col.size(); v++) std::memcpy(d.verts[v].c, t.col[v].data(), sizeof(float) * 3);
@@ -1342,7 +1454,7 @@ void Renderer::syncTubes() { ProfScope prof_("syncTubes");
     double op = std::min(1.0, (t.opacity >= 0 ? t.opacity : V.modOp) + (w_->isItemSelected(own) && V.modOp < 0.95 ? 0.15 : 0)) * (1 - 0.65 * V.xray);
     float color[4]; if (painted) { color[0] = color[1] = color[2] = 1; color[3] = float(op); } else toLinear(t.color.isValid() ? t.color : QColor(0x8f, 0x78, 0xe0), color, float(op));
     GpuMesh g = uploadMesh(own, d, color, nullptr); g.transparent = !(t.opacity >= 1); g.hl = true;
-    tubes_.push_back(g);
+    TG.meshes.push_back(g);
     if (t.guides) for (int j = 0; j < n; j++) {
       float pc[4]; toLinear(tube::profColor(j), pc, 0.95f);
       for (int i = 0; i + 1 < NR; i++) for (int v : {i * n + j, (i + 1) * n + j}) {
@@ -1351,17 +1463,20 @@ void Renderer::syncTubes() { ProfScope prof_("syncTubes");
         gl.verts.push_back({{float(p.x), float(p.y), float(p.z)}, {pc[0] * k, pc[1] * k, pc[2] * k, pc[3]}});
       }
     }
-    if (t.ringLines) { float lc[4]; toLinear(QColor(0xd8, 0xc8, 0xf0), lc, 0.5f); for (int i = 0; i < NR; i++) for (int j = 0; j < n; j++) for (int v : {i * n + j, i * n + (j + 1) % n}) { const Vec3& p = t.pos[size_t(v)]; wl.verts.push_back({{float(p.x), float(p.y), float(p.z)}, {lc[0], lc[1], lc[2], lc[3]}}); } continue; }   // (a braid's cocoon: its levels)
+    if (t.ringLines) { float lc[4]; toLinear(QColor(0xd8, 0xc8, 0xf0), lc, 0.5f); for (int i = 0; i < NR; i++) for (int j = 0; j < n; j++) for (int v : {i * n + j, i * n + (j + 1) % n}) { const Vec3& p = t.pos[size_t(v)]; wl.verts.push_back({{float(p.x), float(p.y), float(p.z)}, {lc[0], lc[1], lc[2], lc[3]}}); }  return; }   // (a braid's cocoon: its levels)
     if (t.wire) { float wc[4]; toLinear(QColor(0x30, 0x24, 0x48), wc, 0.45f); for (int i = 0; i < NR; i++) for (int j = 0; j < n; j++) for (int v : {i * n + j, i * n + (j + 1) % n}) { const Vec3& p = t.pos[size_t(v)]; wl.verts.push_back({{float(p.x), float(p.y), float(p.z)}, {wc[0], wc[1], wc[2], wc[3]}}); }
-      for (int j = 0; j < n; j++) for (int i = 0; i + 1 < NR; i++) for (int v : {i * n + j, (i + 1) * n + j}) { const Vec3& p = t.pos[size_t(v)]; wl.verts.push_back({{float(p.x), float(p.y), float(p.z)}, {wc[0], wc[1], wc[2], wc[3]}}); } continue; }
+      for (int j = 0; j < n; j++) for (int i = 0; i + 1 < NR; i++) for (int v : {i * n + j, (i + 1) * n + j}) { const Vec3& p = t.pos[size_t(v)]; wl.verts.push_back({{float(p.x), float(p.y), float(p.z)}, {wc[0], wc[1], wc[2], wc[3]}}); } return; }
     int ls = std::max(1, int(std::lround(NR / 16.0)));
     for (int i = 0; i < NR; i += ls) for (int j = 0; j < n; j++) for (int v : {i * n + j, i * n + (j + 1) % n}) {
       const Vec3& p = t.pos[size_t(v)]; ll.verts.push_back({{float(p.x), float(p.y), float(p.z)}, {loopC[0], loopC[1], loopC[2], loopC[3]}});
     }
+  
+    }();
+    uploadLines(TG.guides, gl); uploadLines(TG.loops, ll); uploadLines(TG.wire, wl); TG.wire.bias = 0.002f;
   }
-  uploadLines(tubeGuides_, gl);
-  uploadLines(tubeLoops_, ll);
-  uploadLines(tubeWire_, wl); tubeWire_.bias = 0.002f;
+  for (auto it = tubeGpu_.begin(); it != tubeGpu_.end();) { if (seen.count(it->first)) { ++it; continue; }
+    for (auto& m : it->second.meshes) retire(m); retire(it->second.guides.vb); retire(it->second.loops.vb); retire(it->second.wire.vb); it = tubeGpu_.erase(it); }
+  tubes_.clear(); for (auto& [id, TG] : tubeGpu_) tubes_.insert(tubes_.end(), TG.meshes.begin(), TG.meshes.end());
 }
 
 // the Topology room over the active mesh (Viewport::topoDraw): see-through polygons (unlit), lines, square points
@@ -1541,6 +1656,10 @@ void Renderer::startNextFrame() {
   if (w_->room() == "topo") syncVertPts();
   if (prof) tBefore = pt.nsecsElapsed();
   if (texRev_ != looks::revision()) { texRev_ = looks::revision(); staticRev_ = -1; }   // (the texture folder changed: linked maps read again)
+  if (w_->room() == "paint") { const auto& TL = w_->scene()->toonView.lib; QByteArray s = w_->paintDisp.toUtf8() + (w_->scene()->paintView.material ? "|m|" : "|-|");   // (a material switched Standard ↔ Toon: the Paint room's parts made anew)
+    for (const auto& mm : TL.mats) s += toon::shaderOf(TL.paramsOfKey("m:" + mm.id)) == "toon" ? 'T' : 'S';
+    for (const auto& ii : TL.insts) s += toon::shaderOf(TL.paramsOf(ii.id)) == "toon" ? 'T' : 'S';
+    if (s != paintLibSig_) { paintLibSig_ = s; staticRev_ = -1; } }
   if (staticRev_ != w_->staticRevision()) { syncStatic(); staticRev_ = w_->staticRevision(); }
   if (w_->takeAllWalls()) {
     for (auto& [id, m] : walls_) retire(m);
@@ -1752,20 +1871,24 @@ void Renderer::startNextFrame() {
     drawLines(floorP_[pi & 3], false, vp);
     if (auto pg = paneGrid_.find(pi); pg != paneGrid_.end()) drawLines(pg->second, false, vp, float(w_->paneFloor(pi).op));   // (this pane's infinite view grid: the Grid button's opacity too)
 
-    Vec3 lightPos = cam.pos + cam.upVec() * (cam.sceneScale * 3) + cam.right() * (cam.sceneScale * 1.5);
-    Vec3 L = (lightPos - cam.sceneCenter).normalized();
-    const bool topoRoom = w_->room() == "topo", unlitAll = topoRoom && w_->tdisp.unlit;
+    // (the viewport's light — the sun of the project, set by the icons at the views' corner: behind the camera in its axes, or fixed in
+    //  the world / to the head; its brightness scales the source, not the sky's ambient; switched off — the colours as they are)
+    const toon::Sun& SUN = w_->scene()->toonView.lib.sun;
+    Vec3 L; { const Vec3 f = cam.dir() * -1.0, u = cam.upVec(), r = cam.right(); const double F[3] = {f.x, f.y, f.z}, U[3] = {u.x, u.y, u.z}, Rr[3] = {r.x, r.y, r.z};
+      double d[3]; SUN.dir(w_->scene()->toonView.lib.head, d, F, U, Rr); L = Vec3(d[0], d[1], d[2]); }
+    const float sunK = float(1.7 * std::clamp(SUN.bright, 0.0, 4.0));
+    const bool topoRoom = w_->room() == "topo", unlitAll = (topoRoom && w_->tdisp.unlit) || !SUN.on;
     // (this view's wireframe: a mesh shown as wire has no polygons here — its opacity 0 in this view only)
     const Viewport::PaneWire pw = w_->paneWire(pi);
-    auto opOf = [&](int id) { if (pw.only && wireDisp_.count(id)) return 0.0; return topoRoom ? w_->topoOpacity(id) : 1.0; };
     const bool hairRoom = w_->room() == "hair";
+    auto opOf = [&](int id) { if (pw.only && wireDisp_.count(id)) return 0.0; return topoRoom || hairRoom ? w_->topoOpacity(id) : 1.0; };
     auto haloHere = [&](int id) { if (!hairRoom || id < 0) return false; const Item* it = w_->scene()->item(id); return it && it->type == ItemType::IMesh; };   // (the Hair room's imported meshes: grey, the halo when picked)
     auto drawMesh = [&](const GpuMesh& m, bool wall = false) {
       if (!m.triCount || offHere(m.itemId)) return;
       MeshPC pc{}; std::memcpy(pc.viewProj, vp.constData(), 64);
       std::memcpy(pc.color, m.color, 16);
       pc.lightDir[0] = float(L.x); pc.lightDir[1] = float(L.y); pc.lightDir[2] = float(L.z); pc.lightDir[3] = m.mat;
-      pc.params[0] = unlitAll || m.unlit ? 1.f : 0.f; pc.params[1] = 1.3f; pc.params[2] = 1.7f;
+      pc.params[0] = unlitAll || m.unlit ? 1.f : 0.f; pc.params[1] = 1.3f; pc.params[2] = sunK;
       const bool two = topoRoom && w_->topoTwoTone(m.itemId);
       pc.params[3] = float((two ? 1 : 0) | (cam.ortho() ? 2 : 0));
       pc.extra[0] = float(cam.pos.x); pc.extra[1] = float(cam.pos.y); pc.extra[2] = float(cam.pos.z); pc.extra[3] = topoRoom ? float(w_->topoPdo(m.itemId)) : 0.f;
@@ -1794,20 +1917,31 @@ void Renderer::startNextFrame() {
     const bool nav = w_->navigating() && !staticNav_.empty();   // (the camera moving: heavy meshes by their LOD)
     if (nav && active) w_->lodFrames++;
     const std::vector<GpuMesh>& S = nav ? staticNav_ : static_; const std::vector<GpuTexMesh>& TM = nav ? texNav_ : texMeshes_;
-    for (const GpuMesh& m : S) if (!seeThrough(m) && plainShown(m)) drawMesh(m);
+    // (the backface culling preview — GitHub #6: a mesh this view or its own switch culls drawn by the culled twin of the pipeline)
+    auto cullHere = [&](int id) { return w_->backCull(id, pi); };
+    { VkPipeline cur = meshPipe_;
+      for (const GpuMesh& m : S) if (!seeThrough(m) && plainShown(m)) { const VkPipeline want = cullHere(m.itemId) ? culled(meshPipe_) : meshPipe_;
+        if (want != cur) { df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, want); cur = want; } drawMesh(m); }
+      if (cur != meshPipe_) df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe_); }
     for (auto& [id, m] : walls_) if (!m.transparent) drawMesh(m, true);
     for (const GpuMesh& m : crowns_) if (!m.transparent) drawMesh(m);
     for (const GpuMesh& m : tubes_) if (!m.transparent) drawMesh(m);   // (the braids: solid — the strands one over another clean)
     // textured meshes: the opaque sets, then the see-through ones (blended)
     // (the shader mode: the parts that know their UV set drawn by toon.frag — the set's toon maps and the instance its object's set wears)
-    const bool toonMode = w_->scene()->toonView.on && toonPipe_ && toonBlendPipe_ && (topoRoom || w_->room() == "paint");
+    // (the library materials: a part's material read as it is drawn — its colour, surface, map; a toon one drawn by toon.frag)
+    const bool toonMode = toonPipe_ && toonBlendPipe_;
+    std::map<QString, QJsonObject> libP; auto libParams = [&](const QString& k) -> const QJsonObject& { auto f = libP.find(k); if (f == libP.end()) f = libP.emplace(k, w_->scene()->toonView.lib.paramsOfKey(k)).first; return f->second; };
+    auto isToon = [&](const TexPart& p) { return !p.lib.isEmpty() && toon::shaderOf(libParams(p.lib)) == "toon"; };
     if (!toonMode && !toonDs_.empty()) toonDropAll();              // (switched off: its maps and buffers freed after the frames in flight)
     // (role: 0 — an ordinary part, 1 — over the hair, 2 — hair; pass: 0 — drawn, 1 — the over parts again where the stencil says they
     //  were seen, 2 — the outline)
     const toon::Lib& TL = w_->scene()->toonView.lib;
-    auto roleOf = [&](const GpuTexMesh& m, const TexPart& p) { if (!toonMode || p.uvSet.isEmpty()) return 0; const QString r = TL.roleFor(m.itemId, p.uvSet); return r == "over" ? 1 : r == "hair" ? 2 : 0; };
+    const Vec3 Lt = L;                                            // (the shader mode's sun: the viewport's light)
+    auto roleOf = [&](const GpuTexMesh& m, const TexPart& p) { (void)m; (void)TL; if (!toonMode || !isToon(p)) return 0; const QJsonObject& P = libParams(p.lib); if (!toon::flag(P, "overOn")) return 0;
+      const int r = int(toon::num(P, "role") + 0.5); return r == 2 ? 1 : r == 1 ? 2 : 0; };   // (the material's role: 1 — over the hair, 2 — hair)
     bool anyOver = false;
     if (toonMode) for (const GpuTexMesh& m : TM) for (const TexPart& p : m.parts) if (p.count && roleOf(m, p) == 1) anyOver = true;
+    int cullSide = 0;   // (the see-through parts: 1 — their back faces, 2 — their front faces; 0 — both at once)
     auto drawTex = [&](bool transparent, int role, int pass) {
       VkPipeline bound = VK_NULL_HANDLE;
       for (const GpuTexMesh& m : TM) {
@@ -1815,7 +1949,10 @@ void Renderer::startNextFrame() {
         for (const TexPart& p : m.parts) {
           if (p.transparent != transparent || !p.count || !p.ds) continue;
           if (role >= 0 && roleOf(m, p) != role) continue;
-          const VkDescriptorSet tds = toonMode && !p.uvSet.isEmpty() ? toonDescriptor(m.itemId, p.uvSet) : VK_NULL_HANDLE;
+          const VkDescriptorSet tds = toonMode && isToon(p) ? toonDescriptor(p.lib) : VK_NULL_HANDLE;
+          VkDescriptorSet toonSet0 = VK_NULL_HANDLE; int toonAlpha = 0;   // (a toon material's opacity: its map in set 0, the base map's alpha)
+          if (tds) { const QJsonObject& P = libParams(p.lib); const QString ak = libTex(toon::str(P, "mapOpacity"), false); toonSet0 = descriptorFor(QString(), ak);
+            toonAlpha = (ak.isEmpty() ? 0 : 2) | (toon::flag(P, "alphaFromBase") && !toon::str(P, "mapBase").isEmpty() ? 4 : 0) | (p.transparent ? 8 : 0); }
           if (pass > 0 && !tds) continue;
           const int rl = roleOf(m, p);
           VkPipeline want = transparent ? texBlendPipe_ : texPipe_;
@@ -1824,15 +1961,31 @@ void Renderer::startNextFrame() {
             else if (rl == 1) want = transparent ? toonOverBlendPipe_ : toonOverPipe_; else if (rl == 2) want = transparent ? toonHairBlendPipe_ : toonHairPipe_;
             else want = transparent ? toonBlendPipe_ : toonPipe_; }
           const VkPipelineLayout lay = tds ? toonLayout_ : texLayout_;
+          if (cullSide && transparent) if (const auto cv = blendCull_.find(want); cv != blendCull_.end() && cv->second[size_t(cullSide - 1)]) want = cv->second[size_t(cullSide - 1)];
+          if (pass != 2 && cullHere(m.itemId)) {                  // (culled: a see-through part's back-face pass skipped — its front-face one culls them already)
+            if (transparent && cullSide == 1) continue;
+            if (!(transparent && cullSide == 2)) want = culled(want); }
           if (!want) continue;
           if (bound != want) { df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
           MeshPC pc{}; std::memcpy(pc.viewProj, vp.constData(), 64); std::memcpy(pc.color, p.color, 16);
-          pc.lightDir[0] = float(L.x); pc.lightDir[1] = float(L.y); pc.lightDir[2] = float(L.z); pc.lightDir[3] = m.mat;
-          pc.params[0] = m.flat || unlitAll || m.unlit ? 1.f : 0.f; pc.params[1] = 1.3f; pc.params[2] = 1.7f; pc.params[3] = float((p.flags & 15) | (cam.ortho() ? 16 : 0));
+          VkDescriptorSet libDs = VK_NULL_HANDLE; float libMat = -1; bool libPbr = false, libDsHasMap = false; int libAlpha = 0;
+          if (!p.lib.isEmpty() && !tds) { const QJsonObject& P = libParams(p.lib);   // (a standard library material: its colour, its map, its surface)
+            toLinear(toon::col(P, "baseTint"), pc.color); pc.color[3] = 1;
+            const QString mk = libTex(toon::str(P, "mapBase"), true), ak = libTex(toon::str(P, "mapOpacity"), false);
+            const QString rk = libTex(toon::str(P, "mapRoughness"), false), tk = libTex(toon::str(P, "mapMetallic"), false);   // (its Roughness / Metallic maps: in place of the values)
+            libDs = descriptorFor(mk, ak, rk, tk); libDsHasMap = !mk.isEmpty();
+            libAlpha = (ak.isEmpty() ? 0 : 2) | (!mk.isEmpty() && toon::flag(P, "alphaFromBase") ? 4 : 0) | (p.transparent ? 8 : 0) | (rk.isEmpty() ? 0 : 64) | (tk.isEmpty() ? 0 : 128);
+            const double r = std::clamp(toon::num(P, "roughness"), 0.0, 1.0), mt = std::clamp(toon::num(P, "metallic"), 0.0, 1.0), sp = std::clamp(toon::num(P, "specular"), 0.0, 1.0);
+            libMat = float(1 + std::lround(r * 255) + std::lround(mt * 255) * 256 + std::lround(sp * 255) * 65536); libPbr = !toon::flag(P, "clay"); }
+          { const Vec3& Lp = tds ? Lt : L; pc.lightDir[0] = float(Lp.x); pc.lightDir[1] = float(Lp.y); pc.lightDir[2] = float(Lp.z); pc.lightDir[3] = libMat >= 0 ? libMat : m.mat; }
+          pc.params[0] = ((m.flat || m.unlit) && p.lib.isEmpty()) || unlitAll ? 1.f : 0.f; pc.params[1] = libPbr ? -1.3f : 1.3f; pc.params[2] = tds ? float(std::clamp(SUN.bright, 0.0, 4.0)) : sunK;
+          pc.params[3] = float((libDs ? ((libDsHasMap ? 1 : 0) | libAlpha) : (p.flags & 15)) | (cam.ortho() ? 16 : 0));   // (params[1] < 0: the standard surface, not the clay look)   // (params[2] — the light's strength: toon.frag takes it over the material's)
           if (pass == 1) pc.params[1] = 2.f;                       // (toon.frag: the over-the-hair pass)
           else if (tds) pc.params[1] = 0.f;
           if (pass == 2) { pc.params[1] = float(R.width() / dpr); pc.params[2] = float(R.height() / dpr); }   // (the outline's width in the pane's pixels)
-          VkDescriptorSet ds = (p.flags & 32) && paintDs_ ? paintDs_ : p.ds;
+          VkDescriptorSet ds = (p.flags & 32) && paintDs_ ? paintDs_ : libDs ? libDs : toonSet0 ? toonSet0 : p.ds;
+          if (toonSet0) pc.params[3] = float(toonAlpha | (cam.ortho() ? 16 : 0));
+          if (tds && w_->room() == "paint" && w_->paintDisp.startsWith("hair")) pc.params[3] = float(int(pc.params[3]) | 32 | (w_->paintDisp == "hairgrid" ? 64 : 0));   // (the preview: neutral, the highlight; the flow's grid)
           if (p.other >= 0 && size_t(p.other) < paintOtherNames_.size()) { const auto f = paintOtherDs_.find(paintOtherNames_[size_t(p.other)]); if (f != paintOtherDs_.end()) ds = f->second; }
           pc.extra[0] = float(cam.pos.x); pc.extra[1] = float(cam.pos.y); pc.extra[2] = float(cam.pos.z); pc.extra[3] = topoRoom ? float(w_->topoPdo(m.itemId)) : 0.f;
           { const double op = opOf(m.itemId); if (op < 0.995) { pc.color[3] *= float(op); pc.params[3] = float(int(pc.params[3]) | 8); } }
@@ -1847,45 +2000,56 @@ void Renderer::startNextFrame() {
         }
       }
     };
-    if (!toonMode) { drawTex(false, -1, 0); drawTex(true, -1, 0); }
-    else {
+    {
       if (anyOver) {                                             // (the stencil cleared in this pane: its marks are the over parts' of this frame)
         VkClearAttachment ca{}; ca.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT; ca.clearValue.depthStencil = {1.f, 0};
         VkClearRect cr{}; cr.rect = sc; cr.baseArrayLayer = 0; cr.layerCount = 1; df_->vkCmdClearAttachments(cb, 1, &ca, 1, &cr); }
       drawTex(false, 1, 0); drawTex(false, 0, 0); drawTex(false, 2, 0);
       drawTex(false, -1, 2);                                     // (the outline round the solid parts)
-      drawTex(true, 1, 0); drawTex(true, 0, 0); drawTex(true, 2, 0);
+      for (cullSide = 1; cullSide <= 2; cullSide++) { drawTex(true, 1, 0); drawTex(true, 0, 0); drawTex(true, 2, 0); } cullSide = 0;
       if (anyOver) { drawTex(false, 1, 1); drawTex(true, 1, 1); }
     }
-    // (a see-through mesh: its depth first — then only its surface nearest the camera blended in; its far side and its
-    // inner layers not seen through it)
-    for (const GpuMesh& m : S) if (seeThrough(m) && plainShown(m) && opOf(m.itemId) >= 0.01) { df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshDepthPipe_); drawMesh(m);
-      df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshBlendPipe_); drawMesh(m); }
-    // (the Topology room's Object mode: a halo round each selected mesh — which of them are picked, seen at a glance)
-    // (drawn after the Inspector's lines too — the hard edges' 3 px lines on a silhouette would cover it)
-    // (the Hair room: its imported meshes too — they stay grey as in the Topology room, picked ones get the halo; 20.11, the author:
-    // "the mesh's colour must be grey as in the Topology room" — the orange glow of the selection had tinted eleven of them)
-    auto drawHalo = [&] { if ((topoRoom && w_->topoMode == "object") || w_->room() == "hair") {
-      // (a mesh drawn at no opacity has no depth: the halo shader would then paint all of it — its depth alone first)
-      for (const GpuMesh& m : S) if (m.triCount && w_->isItemSelected(m.itemId) && (topoRoom || haloHere(m.itemId)) && opOf(m.itemId) < 0.01) { df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshDepthPipe_); drawMesh(m); }
-      df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe_);   // (after the see-through meshes: their depth there — the halo round them, not over them)
-      const double wpp = w_->worldPerPixelAt(cam.pivot), dp = std::max(1e-9, cam.pos.distanceTo(cam.pivot)); float hc[4]; toLinear(QColor(0xb0, 0x6c, 0xff), hc);
-      for (const GpuMesh& m : S) { if (!m.triCount || !w_->isItemSelected(m.itemId) || (!topoRoom && !haloHere(m.itemId))) continue;
-        MeshPC pc{}; std::memcpy(pc.viewProj, vp.constData(), 64); std::memcpy(pc.color, hc, 16);
-        const Vec3 vd = cam.dir(); pc.lightDir[0] = float(vd.x); pc.lightDir[1] = float(vd.y); pc.lightDir[2] = float(vd.z);
-        pc.params[0] = 1; pc.params[1] = float(0.75 * wpp / dp); pc.params[2] = float(0.75 * wpp); pc.params[3] = float(64 | (cam.ortho() ? 2 : 0));
-        pc.extra[0] = float(cam.pos.x); pc.extra[1] = float(cam.pos.y); pc.extra[2] = float(cam.pos.z); pc.extra[3] = 0;
-        df_->vkCmdPushConstants(cb, meshLayout_, VF, 0, sizeof(pc), &pc); df_->vkCmdBindVertexBuffers(cb, 0, 1, &m.vb.buf, &zero);
-        df_->vkCmdBindIndexBuffer(cb, m.ib.buf, 0, VK_INDEX_TYPE_UINT32); df_->vkCmdDrawIndexed(cb, m.triCount, 1, 0, 0, 0); } } };
-    // the NURBS walls and crowns see-through (the NURBS opacity, X-ray): after the solid scene
+    // the NURBS walls and crowns see-through (the NURBS opacity, X-ray), and the see-through braids: after the solid scene and
+    // before the see-through meshes — those write their depth first, so a wall drawn after them was cut away wherever it lay
+    // behind one (26.11, rec: "если включить прозрачность на меше то волосы обрезаются")
     for (bool write : {true, false}) {
       bool bound = false;
       auto tr = [&](const GpuMesh& m, bool wall = false) { if (!m.transparent || m.depthWrite != write) return; if (!bound) { df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, write ? meshBlendWritePipe_ : meshBlendPipe_); bound = true; } drawMesh(m, wall); };
       for (auto& [id, m] : walls_) tr(m, true);
       for (const GpuMesh& m : crowns_) tr(m);
     }
+    { bool bound = false; for (const GpuMesh& m : tubes_) if (m.transparent) { if (!bound) { df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshBlendPipe_); bound = true; } drawMesh(m); } }
+    // (a see-through mesh: its depth first — then only its surface nearest the camera blended in; its far side and its
+    // inner layers not seen through it)
+    for (const GpuMesh& m : S) if (seeThrough(m) && plainShown(m) && opOf(m.itemId) >= 0.01) { const bool cu = cullHere(m.itemId);
+      df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cu ? culled(meshDepthPipe_) : meshDepthPipe_); drawMesh(m);
+      df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cu ? culled(meshBlendPipe_) : meshBlendPipe_); drawMesh(m); }
+    // (the Topology room's Object mode: a halo round each selected mesh — which of them are picked, seen at a glance)
+    // (drawn after the Inspector's lines too — the hard edges' 3 px lines on a silhouette would cover it)
+    // (the Hair room: its imported meshes too — they stay grey as in the Topology room, picked ones get the halo; 20.11, the author:
+    // "the mesh's colour must be grey as in the Topology room" — the orange glow of the selection had tinted eleven of them)
+    auto drawHalo = [&] { if ((topoRoom && w_->topoMode == "object") || w_->room() == "hair") {
+      // (a mesh drawn at no opacity has no depth: the halo shader would then paint all of it — its depth alone first)
+      for (const GpuMesh& m : S) if (m.triCount && w_->isItemSelected(m.itemId) && (topoRoom || haloHere(m.itemId)) && opOf(m.itemId) < 0.01) { df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cullHere(m.itemId) ? culled(meshDepthPipe_) : meshDepthPipe_); drawMesh(m); }
+      VkPipeline hcur = meshPipe_; df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe_);   // (after the see-through meshes: their depth there — the halo round them, not over them)
+      const double wpp = w_->worldPerPixelAt(cam.pivot), dp = std::max(1e-9, cam.pos.distanceTo(cam.pivot)); float hc[4]; toLinear(QColor(0xb0, 0x6c, 0xff), hc);
+      for (const GpuMesh& m : S) { if (!m.triCount || !w_->isItemSelected(m.itemId) || (!topoRoom && !haloHere(m.itemId))) continue;
+        { const VkPipeline want = cullHere(m.itemId) ? culled(meshPipe_) : meshPipe_; if (want != hcur) { df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, want); hcur = want; } }   // (culled: its halo too — else it fills the faces not drawn)
+        MeshPC pc{}; std::memcpy(pc.viewProj, vp.constData(), 64); std::memcpy(pc.color, hc, 16);
+        const Vec3 vd = cam.dir(); pc.lightDir[0] = float(vd.x); pc.lightDir[1] = float(vd.y); pc.lightDir[2] = float(vd.z);
+        pc.params[0] = 1; pc.params[1] = float(0.75 * wpp / dp); pc.params[2] = float(0.75 * wpp); pc.params[3] = float(64 | (cam.ortho() ? 2 : 0));
+        pc.extra[0] = float(cam.pos.x); pc.extra[1] = float(cam.pos.y); pc.extra[2] = float(cam.pos.z); pc.extra[3] = 0;
+        df_->vkCmdPushConstants(cb, meshLayout_, VF, 0, sizeof(pc), &pc); df_->vkCmdBindVertexBuffers(cb, 0, 1, &m.vb.buf, &zero);
+        df_->vkCmdBindIndexBuffer(cb, m.ib.buf, 0, VK_INDEX_TYPE_UINT32); df_->vkCmdDrawIndexed(cb, m.triCount, 1, 0, 0, 0); }
+      if (hcur != meshPipe_) df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe_); } };
     const bool dispWire = V.showMeshWire || pw.wire || pw.only;   // (the Display's Wire — every view; ⬡ / ▦ — this one)
-    auto drawWire = [&](const GpuMesh& m) { if (!m.wireCount || !(m.wireOn || (dispWire && wireDisp_.count(m.itemId))) ||  offHere(m.itemId) || (topoRoom && w_->topoTwoTone(m.itemId))) return; GpuLines g; g.vb = m.wb; g.count = m.wireCount; if (topoRoom) g.width = 1.6f; drawLines(g, false, vp, 1, topoRoom ? float(w_->topoPdo(m.itemId)) : 0.f); };
+    auto drawWire = [&](const GpuMesh& m) { if (!m.wireCount || !(m.wireOn || (dispWire && wireDisp_.count(m.itemId))) ||  offHere(m.itemId) || (topoRoom && w_->topoTwoTone(m.itemId))) return; GpuLines g; g.vb = m.wb; g.count = m.wireCount; if (topoRoom) g.width = 1.6f;
+      // (30.11 rec 21:58, the author: "on black maps the wire is not seen — it must show on any colour": in the Paint room a light line a
+      //  little wider under the dark one — dark on light maps, light edges on dark ones; no wide lines — one mid gray instead)
+      if (w_->room() == "paint") { float lc[4];
+        if (wideLines_) { GpuLines u = g; u.width = g.width + 1.5f; toLinear(QColor(0xd8, 0xd8, 0xe2), lc, 0.32f); drawLines(u, false, vp, 1, 0.f, lc); }
+        else { toLinear(QColor(0x80, 0x80, 0x88), lc, 0.55f); drawLines(g, false, vp, 1, 0.f, lc); return; } }
+      drawLines(g, false, vp, 1, topoRoom ? float(w_->topoPdo(m.itemId)) : 0.f); };
     for (const GpuMesh& m : S) drawWire(m);
     for (auto& [id, m] : walls_) drawWire(m);
     for (const GpuMesh& m : crowns_) drawWire(m);
@@ -1911,16 +2075,15 @@ void Renderer::startNextFrame() {
     drawLines(curves_, false, vp);
     drawLines(rings_, false, vp);
     drawLines(axesP_[pi & 3], false, vp);
-    drawLines(tubeLoops_, false, vp);
+    for (auto& [id, TG] : tubeGpu_) drawLines(TG.loops, false, vp);
     if (!shells_.empty() || !tubes_.empty() || !ribs_.empty() || !ref_.empty()) {                  // (see-through shells and modifiers over the opaque scene)
       df_->vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, meshBlendPipe_);
-      for (const GpuMesh& m : tubes_) if (m.transparent) drawMesh(m);
       for (const GpuMesh& m : ribs_) drawMesh(m);
       for (const GpuMesh& m : ref_) drawMesh(m);
       for (const GpuMesh& m : shells_) drawMesh(m);
     }
-    drawLines(tubeGuides_, false, vp);
-    drawLines(tubeWire_, false, vp);
+    for (auto& [id, TG] : tubeGpu_) drawLines(TG.guides, false, vp);
+    for (auto& [id, TG] : tubeGpu_) drawLines(TG.wire, false, vp);
     drawLines(ribLines_, false, vp);
     drawPlanes(true);                                          // (over the model)
     drawLines(ringsBack_, true, vp);

@@ -32,6 +32,10 @@ public:
   bool editMask = false;                      // the brush writes into the active layer's mask
   bool showMask = false;                      // the active layer's mask shown in place of the map (double-click / Alt+click on its picture in the layer's row, as Photoshop)
   int gradPick = 0;                           // a live gradient's point waiting for a click on the model: 1 — the start, 2 — the end (any tool)
+  // (03.12, the recolor kit) while the gradient's pick is on: every colour the pipette takes off the model (V, Alt + click) goes into the
+  // selected stop of the gradient shown in the Layers panel too (set by that panel; null — off)
+  std::function<void(const QColor&)> pipetteTo; bool stopPick = false;
+  bool ringPlace = false;                     // (03.12: the ring layer's Place by hand — a rectangle dragged over the hair lays a piece of the ring)
   int sphereSel = -1;                         // the colour sphere picked in the active spheres layer (the Layers panel, the Fill tool)
   QString tool = "brush";                     // the tool in hand (the left column's): brush | eraser | blur | smudge | recolor | fill | text | select | toposym
   // how a painting tool (brush, eraser, blur, smudge, recolor — and the freeze mask painted with them) is laid:
@@ -40,6 +44,7 @@ public:
   // lasso / rect / ellipse — what is outlined takes the tool's effect at once (drawThrough: what is hidden behind, too;
   // shapeOutline — a rectangle / an ellipse: only its outline, as a stroke); faces — whole polygons of the mesh passed over
   QString drawMode = "stroke"; bool drawFlat = false, drawThrough = false, lineSmooth = false, shapeOutline = false;
+  bool oneLock = true;                        // (01.12: a stroke on the model keeps to the lock it began on — off: everything under the brush; Through keeps to it always)
   // drawThrough is also the brush's own mode on the model (Y: a tap switches it, held — only while the key is down): off — the
   // stroke paints only what the camera sees; on — the walls behind the seen surface too, as far behind as the brush's radius
   // (both sides of a thin lock at once, the far side of a sleeve) — not the hair farther back. The ring says which (doubled, amber)
@@ -90,6 +95,29 @@ public:
   // emission, opacity, matid, height, bakemask, flow) | normalBump (the Normal mode's result: the bake through its mask + the painted
   // bump) | bake:<name>. The layers shown, the layer a "＋" makes and what the brush writes all follow it
   QString view = "color";
+  // the brush's maps (29.11, as 3D-Coat's brush channels): what one stroke writes into the active paint layer — its colour, a relief, a
+  // highlight, metal… — each map on or off, each with its own ink: a colour map its colour (Base colour: the palette's), a gray map its
+  // value 0…1, the relief its depth −1…1 (Ctrl inverts it). Kept between sessions. None on — Base colour
+  struct MapInk { bool on = false; QColor col = Qt::white; float val = 1; };
+  // the Normal mode (one map — 30.11): the brush paints the bump, or (normalBake) where the bake from the high-poly is taken — the Bake mask;
+  // the result is the one normal map, shown and worn as the SmartTexture
+  bool normalBake = false;
+  std::map<paint::Channel, MapInk> inks;
+  static const std::vector<paint::Channel>& inkMaps();   // (the maps a brush writes, in the list's order — not the flow: combed in its own mode)
+  std::vector<paint::Channel> brushMaps() const;         // (the ones on, in that order)
+  std::vector<paint::Channel> strokeMaps;                // (the maps the stroke going / last laid writes — 02.12: the flow composed again only when it was painted)
+  // (30.11 rec 14:28) the colour map that takes the palette's colour: the one shown if the brush writes it; else the base colour if it is
+  // written; else the first colour map written (Base colour shown, only Shade colour on — the shade is painted with the palette's colour,
+  // not its own violet: the strokes were invisible on the violet Tint). Count — none
+  paint::Channel paletteMap() const;
+  // (30.11 rec) the map the pipette reads: the colour map shown (the Shade colour, emission, the ID), else the base colour; its ground where
+  // nothing is painted — the Shade colour's: the set's Tint (invalid — none)
+  paint::Channel pickChannel() const;
+  QColor pickGround() const;
+  QColor inkOf(paint::Channel ch) const;                 // (a colour map: its colour; a gray map: its value as gray; the relief: its depth as gray round 128)
+  void setInk(paint::Channel ch, bool on);
+  void saveInks() const;
+  paint::BrushMode modeFor(paint::Channel ch) const;     // (the brush's mode as that map takes it: the relief raises / lowers, a colour map paints)
   bool onModel = true;                        // the map shown on the meshes, the brush paints on them (the canvas window's "On the model")
   paint::Channel modeChannel() const;         // the map the mode paints (normalBump: the bump)
   void setView(const QString& key);           // (the mode switched: the topmost layer of its map becomes the active one)
@@ -118,6 +146,16 @@ public:
   // the source stops changing (a stroke going: not at every dab)
   int addEffect(int srcId, const QString& type);
   void requestFx(int delayMs = 350);
+  // ---- the maps painted alone (30.11, the author: "SDF has its own approach — painted only by itself; seeing it from other modes is
+  //  fine, mixing it with them is not"): the Face SDF, the Material ID, the flow, the bake mask. One of them on — the brush writes it
+  //  alone, into its own layer, and the layers' list gives way to that map's own panel ----
+  static bool soloKind(paint::Channel c);     // (FaceSdf, MatId, Flow, BakeMask)
+  paint::Channel soloMap() const;             // (the one painted alone now — Count: none)
+  int soloLayer(bool make);                   // (its layer — the SDF's: the base or the step at the angle shown; made when asked) → id, −1
+  void enterSolo();                           // (the solo map's layer made the active one — what the brush, the fill and the texture window write)
+  bool sdfTop = true;                         // (the SDF's list: the shadow (true) or the base (false) painted)
+  void sdfSetView(float deg);                 // (the shadow's slider: the angle shown — and painted)
+  void requestSdf(int delayMs = 500);         // (the SDF made again in the background a moment after its steps stop changing)
   // a live shadow other objects cast onto the UV set shown (19.11, recording Cloth_2: the hair's shadow on the shoulders painted with
   // the hair hidden; the author: "живая тень объекта", its own light each): a Multiply layer of its own, made again in the background
   // when its light, softness or casters change; casters — scene objects by name (hidden ones cast too). -> the layer, -1
@@ -168,6 +206,12 @@ public:
   // in the island it began on (islandLock), the alpha may lie along the strand (its island's long axis)
   std::function<const paint::IslandMap*()> islands;
   bool islandLock = false;
+  // what the stroke stays in (25.11, Staf: a highlight on a narrow metal rim ran onto the next face — 9, 7, 6 undos; the author:
+  // "only this detail", by a switch): "piece" — the polygons joined to the place it began on (a ring, a frame, a link), "island" —
+  // its UV island, "object" — its mesh. parts — the map of a kind (the viewport's); lockMap — the one islandLock uses now
+  QString lockBy = "island";
+  std::function<const paint::IslandMap*(const QString&)> parts;
+  const paint::IslandMap* lockMap() const { if (lockBy != "island" && parts) return parts(lockBy); return islands ? islands() : nullptr; }
   bool ovDark = true, ovEdge = true, ovWire = false; QColor ovColor = QColor(11, 16, 48, 215);   // (the texture's island overlay: the dark ground outside, the outlines, the wire)
   // the alphas: a brush keeps its own tip, and another alpha can stand in for it for a while — the rest of the brush stays (3D-Coat's way
   // and Photoshop's both). Keys: "made:<TipKind>" (round, cylinder, square, gradient — made at the brush's size), "lib:<set>/<name>" — the
@@ -193,6 +237,12 @@ public:
   void saveFilesAsync(const QString& projectPath, bool own = true, std::function<void(bool)> done = {});
   bool saving() const { return saving_; }
   int edits = 0;                              // (bumped by every change of the pixels or the layers: what "unsaved" and the autosave look at)
+  // (30.11) a map's ground in a UV set given by the materials: the Shade colour's — the Tint of the material the set wears (the bottom
+  // layer of the shadows' tint map); invalid — the map's own. setMapGround: the base layer's colour of it changed — the material's Tint
+  std::function<QColor(paint::Channel, const QString& set)> mapGround;
+  std::function<void(const QString& which)> openHairPanel;      // (01.12: "flows" — Hair flows, "shape" — Highlight shape: from the Map list)
+  std::function<void(paint::Channel, const QString& set, const QColor&)> setMapGround;
+  std::function<void()> edited;               // (a step of the author's pushed — a stroke (projected too), a layer: the main window's)
   void loadFiles(const QString& projectPath);
   static QString sideFolder(const QString& projectPath) { return projectPath + ".paint"; }
 
@@ -203,7 +253,9 @@ public:
   // back in all of them at once)
   // (list: the whole layer list as it was — a delete / merge / mask command's step; active: the active layer then; extra: the bytes only
   //  this step keeps alive — the pictures the command dropped or changed)
-  struct Undo { int layer = -1; bool mask = false; QImage img; std::vector<paint::Stroke::Tile> tiles; int id = 0; QString set; std::vector<std::pair<QString, QImage>> multi;
+  // (ch: a sheet of the layer — another map than its own, −1 its own; multiCh: the same for each of multi; group: the steps of one
+  //  stroke that wrote several maps — one Ctrl+Z takes them all)
+  struct Undo { int layer = -1; bool mask = false; QImage img; std::vector<paint::Stroke::Tile> tiles; int id = 0; QString set; std::vector<std::pair<QString, QImage>> multi; int ch = -1; std::vector<int> multiCh; int group = 0;
     std::shared_ptr<std::vector<paint::Layer>> list; int active = -1; qint64 extra = 0;
     qint64 bytes() const { qint64 n = img.sizeInBytes() + extra; for (const auto& t : tiles) n += t.img.sizeInBytes(); for (const auto& m : multi) n += m.second.sizeInBytes(); return n; } };
   // a command that changes the layer list or drops pixels (delete, merge down, a mask applied / removed, convert): the list kept before
@@ -219,6 +271,8 @@ public:
   int pushUndo(Undo u);                       // (onto the stack, the redo dropped; the oldest steps let go past 40 or past the memory the stack may hold) → its id
   Undo* undoById(int id);                     // (a step still on the stack, else null)
   static qint64 undoBudget();                 // bytes the undo stack may hold: an eighth of the machine's memory, 512 MB … 4 GB
+  static inline bool testShift = false;     // (checks: Shift taken as held by the brush — the 'shifthold' command)
+  static bool shiftHeld();
   bool undoStroke();
   // Match colour (the author, 18.11: an AI layer's tones fitted to the old painting by Hue/Saturation for half a minute): the layer's colours
   // moved so their mean and spread (in Lab) are those of what lies under it, at the same texels — then evened by hand. A Ctrl+Z step;
@@ -226,6 +280,7 @@ public:
   QString matchColourBelow(int id);                          // true — something was undone
   bool redoStroke();
   // (layer effects: the debounce, what each effect layer was last made from by the UV set, the surfaces' frames by the set and the light)
+  class QTimer* sdfTimer_ = nullptr; int sdfGen_ = 0;
   class QTimer* fxTimer_ = nullptr; std::map<std::pair<int, QString>, quint64> fxKey_; std::map<QString, std::pair<quint64, std::shared_ptr<const paint::FxFrame>>> fxFrames_; std::map<QString, std::shared_ptr<const paint::ShadowFrame>> shFrames_; int fxGen_ = 0;
   void runFx();
 signals:

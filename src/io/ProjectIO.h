@@ -20,6 +20,9 @@ Anchor anchorFromJson(const QJsonObject& r);
 Item itemFromJson(const QJsonObject& o, const QString& projectPath, LoadResult& res);
 // an imported mesh's source ({ ext, text | b64 | ref }) read and parsed
 std::shared_ptr<PolyMesh> readMeshSource(const QJsonObject& src, const QString& projectPath, QString* error = nullptr);
+// an imported mesh's record about to hold a packed source: the textures, colours and see-through of the file's own
+// materials put into its look (where the look has none of its own) — true when something was put
+bool bakeOwnMaps(QJsonObject& record, const PolyMesh& geometry);
 
 // What the file takes besides the scene: the camera, the File window's preview (a data: URL, empty — the old one kept),
 // the cocoons as they are now (live ones reshaped since they were read)

@@ -95,6 +95,7 @@ public:
   void move(const QPointF& p, float pressure = 1);
   void end() {}
   QRect takeDirty() { QRect r = dirty_; dirty_ = {}; return r; }
+  const QImage* sampleIds = nullptr;                // (01.12: Blur / Smudge read only texels of the written texel's own island — IslandMap::ids; null: anywhere)
   const QImage* clipIds = nullptr; std::vector<quint32> clipAllow;   // (the stroke kept in its island: only texels whose island (IslandMap::ids) is one of these)
   std::function<float(const QPointF&)> strandAngle; // (orient 2: the strand's direction at a point of the target, degrees; NaN — not known there)
   float softenK = 1;                               // (Blur / Smudge: their strength multiplied — Shift's blur by the brush's shiftBlur)
@@ -102,6 +103,7 @@ public:
   bool oilCarry = false;                           // (Smudge as oil paint: a load of colour carried by the brush, picking up a little of what it passes over at every dab)
   float sizeScale = 1;                             // (the brush's size multiplied: a brush sized on the screen — the texels a screen pixel covers where the stroke is now)
   bool maskInk = false;   // (a mask painted as Photoshop: towards the colour's gray — black hides, white shows; Erase still hides)
+  bool flowErase = false;                          // (a flow stroke that erases: the directions' strength taken off, they themselves kept)
   bool lockAlpha = false;                          // (the layer's transparency kept: the colour changes only where something is painted already)
   std::function<std::vector<QPointF>(const QPointF&)> mirrors;   // (Symmetry with several mirrors / turns: every dab at each of these too)
   std::function<QPointF(const QPointF&)> mirror;   // (Symmetry: every dab also at mirror(point) — a left ↔ right mirror)
@@ -121,6 +123,10 @@ private:
   float ink_[3] = {1, 1, 1};                       // (the brush's colour now: the colour, its stroke jitter, what it took on from the canvas)
   QColor dabColour(const QPointF& c, float size);  // (this dab's colour: jitter, the wet mix with what is under it)
   QImage snap_, cov_; int tw_ = 0, th_ = 0; std::vector<char> seen_; std::vector<int> touched_;
+  // (02.12: Blur's picture as it was, averaged in cells of bc_ texels — per cell its own island's sum; then each cell's blur — the cells
+  //  round it of the same island — filled in as the dabs reach them; a texel takes its four cells' blur, interpolated)
+  int bc_ = 0, bcw_ = 0, bch_ = 0, bcR_ = 0; std::vector<float> bcS_, bcB_; std::vector<int> bcN_; std::vector<quint32> bcId_; std::vector<char> bcHas_, bcBHas_;
+  void blurCells(int x0, int y0, int x1, int y1, const QImage* ids);
   void reach(int x0, int y0, int x1, int y1);      // (the tiles under a dab: kept as they are, their coverage cleared, before it writes)
   QPointF last_, dir_{1, 0}, trail_; float lastP_ = 1, carry_ = 0; bool started_ = false, dirKnown_ = false; QRect dirty_;   // (trail_: the point the stroke's direction is taken from — kept a rope's length behind)
   float load_[4] = {0, 0, 0, 0}; bool loaded_ = false;   // (oilCarry: the brush's load — premultiplied 0…255, alpha 0…1)

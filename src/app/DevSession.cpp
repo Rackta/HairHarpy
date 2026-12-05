@@ -404,15 +404,15 @@ void DevSession::annotate() {
   auto* v = new QVBoxLayout(&d); auto* canvas = new DrawCanvas(shot); v->addWidget(canvas, 1);
   auto* tools = new QHBoxLayout; v->addLayout(tools);
   tools->addWidget(new QLabel(QObject::tr("Draw with the mouse:")));
-  for (auto [c, n] : {std::pair{QColor(0xff, 0x30, 0x30), "Red"}, std::pair{QColor(0xff, 0xd0, 0x20), "Yellow"}, std::pair{QColor(0x30, 0xd0, 0xff), "Cyan"}, std::pair{QColor(0x40, 0xff, 0x60), "Green"}}) {
+  for (auto [c, n] : {std::pair{QColor(0xff, 0x30, 0x30), QT_TRANSLATE_NOOP("QObject", "Red")}, std::pair{QColor(0xff, 0xd0, 0x20), QT_TRANSLATE_NOOP("QObject", "Yellow")}, std::pair{QColor(0x30, 0xd0, 0xff), QT_TRANSLATE_NOOP("QObject", "Cyan")}, std::pair{QColor(0x40, 0xff, 0x60), QT_TRANSLATE_NOOP("QObject", "Green")}}) {
     auto* b = new QPushButton(QObject::tr(n)); b->setStyleSheet(QString("color:%1").arg(c.name())); QColor cc = c; QObject::connect(b, &QPushButton::clicked, &d, [canvas, cc] { canvas->pen = cc; }); tools->addWidget(b); }
   auto* un = new QPushButton(QObject::tr("Undo stroke")); QObject::connect(un, &QPushButton::clicked, &d, [canvas] { canvas->undo(); }); tools->addWidget(un);
   auto* cl = new QPushButton(QObject::tr("Clear")); QObject::connect(cl, &QPushButton::clicked, &d, [canvas] { canvas->clear(); }); tools->addWidget(cl); tools->addStretch(1);
   // (what kind of a note it is — one click instead of words: a note with no text still says what it is about)
   auto* tagRow = new QHBoxLayout; v->addLayout(tagRow); tagRow->addWidget(new QLabel(QObject::tr("What is it:"))); std::vector<std::pair<QString, QPushButton*>> tagBtns;
-  for (auto [key, n, tip] : {std::tuple{"lag", "Slow / freezes", "The program was slow or stopped here"}, std::tuple{"wrong", "Wrong result", "It did not do what was expected"}, std::tuple{"artifact", "Artifact", "Something looks broken on the screen or on the model"},
-                             std::tuple{"awkward", "Inconvenient", "It works, but it is awkward: too many steps, hard to find, in the way"}, std::tuple{"missing", "Missing", "A function that is needed here and is not there"},
-                             std::tuple{"idea", "Idea", "A thought on how it could be"}, std::tuple{"good", "Good", "This is convenient — keep it"}}) {
+  for (auto [key, n, tip] : {std::tuple{"lag", QT_TRANSLATE_NOOP("QObject", "Slow / freezes"), QT_TRANSLATE_NOOP("QObject", "The program was slow or stopped here")}, std::tuple{"wrong", QT_TRANSLATE_NOOP("QObject", "Wrong result"), QT_TRANSLATE_NOOP("QObject", "It did not do what was expected")}, std::tuple{"artifact", QT_TRANSLATE_NOOP("QObject", "Artifact"), QT_TRANSLATE_NOOP("QObject", "Something looks broken on the screen or on the model")},
+                             std::tuple{"awkward", QT_TRANSLATE_NOOP("QObject", "Inconvenient"), QT_TRANSLATE_NOOP("QObject", "It works, but it is awkward: too many steps, hard to find, in the way")}, std::tuple{"missing", QT_TRANSLATE_NOOP("QObject", "Missing"), QT_TRANSLATE_NOOP("QObject", "A function that is needed here and is not there")},
+                             std::tuple{"idea", QT_TRANSLATE_NOOP("QObject", "Idea"), QT_TRANSLATE_NOOP("QObject", "A thought on how it could be")}, std::tuple{"good", QT_TRANSLATE_NOOP("QObject", "Good"), QT_TRANSLATE_NOOP("QObject", "This is convenient — keep it")}}) {
     auto* b = new QPushButton(QObject::tr(n)); b->setCheckable(true); b->setToolTip(QObject::tr(tip)); b->setFocusPolicy(Qt::NoFocus); tagRow->addWidget(b); tagBtns.push_back({QString(key), b}); }
   tagRow->addStretch(1);
   v->addWidget(new QLabel(QObject::tr("Note:"))); auto* note = new QPlainTextEdit; note->setFixedHeight(90); note->setPlaceholderText(QObject::tr("What is wrong here, what was expected…")); v->addWidget(note);

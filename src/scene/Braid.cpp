@@ -1,4 +1,4 @@
-#include "scene/TopoEdit.h"
+﻿#include "scene/TopoEdit.h"
 #include "scene/Braid.h"
 #include "scene/Edit.h"
 #include "scene/Network.h"
@@ -37,7 +37,9 @@ Vec3 rotateFromTo(const Vec3& a, const Vec3& b, const Vec3& v) {
 struct Frame { Vec3 p, T, N, B; };
 // frames along the curve as the Tube modifier makes them: the start normal outwards from the model's vertical axis, then
 // carried along without twisting; turned by rot round the curve
-std::vector<Frame> framesAlong(const std::vector<Vec3>& P, const Vec3& center, double rot) {
+// (mir, 05.12: the across axis turned over — B = T × N: everything built on these frames is the mirror image across the
+//  curve's own plane, the rotation going the other way with it)
+std::vector<Frame> framesAlong(const std::vector<Vec3>& P, const Vec3& center, double rot, bool mir = false) {
   const size_t n = P.size(); std::vector<Vec3> T(n);
   for (size_t i = 0; i < n; i++) { const Vec3 t = P[std::min(i + 1, n - 1)] - P[i ? i - 1 : 0]; T[i] = t.lengthSq() > 1e-20 ? t.normalized() : Vec3(0, -1, 0); }
   const Vec3 h(P[0].x - center.x, 0, P[0].z - center.z); Vec3 N = perp(h, T[0]);
@@ -46,8 +48,16 @@ std::vector<Frame> framesAlong(const std::vector<Vec3>& P, const Vec3& center, d
   N = N.normalized(); std::vector<Frame> out; out.reserve(n); const double c = std::cos(rot * PI / 180), s = std::sin(rot * PI / 180);
   for (size_t i = 0; i < n; i++) {
     if (i) { N = rotateFromTo(T[i - 1], T[i], N); N = perp(N, T[i]); if (N.lengthSq() < 1e-12) N = perp(Vec3(0, 1, 0), T[i]); N = N.normalized(); }
-    const Vec3 B = N.cross(T[i]).normalized(); out.push_back({P[i], T[i], N * c + B * s, B * c - N * s}); }
+    const Vec3 B = N.cross(T[i]).normalized() * (mir ? -1.0 : 1.0); out.push_back({P[i], T[i], N * c + B * s, B * c - N * s}); }
   return out;
+}
+// a ring: frames carried along a closed curve don't come back turned as they left — the twist spread evenly along it,
+// so the last frame is the first
+void closeFrames(std::vector<Frame>& F, bool mir = false) {
+  if (F.size() < 3) return; const Frame a = F.front(); const Vec3 n = perp(F.back().N, a.T).normalized(); if (n.lengthSq() < 1e-12) return;
+  const double ang = std::atan2(n.cross(a.N).dot(a.T), n.dot(a.N));
+  for (size_t i = 0; i < F.size(); i++) { const double t = ang * double(i) / double(F.size() - 1), c = std::cos(t), s = std::sin(t); Frame& f = F[i];
+    f.N = (f.N * c + f.T.cross(f.N) * s).normalized(); f.B = f.N.cross(f.T).normalized() * (mir ? -1.0 : 1.0); }
 }
 tube::Profile defaultProfile() { tube::Profile p; for (int k = 0; k < 8; k++) p.push_back({std::cos(k * PI / 4 - PI / 2), std::sin(k * PI / 4 - PI / 2) * 0.72}); return p; }
 QString oldEnd(const QString& k) { return k == "cut" ? "separate" : k == "ring" || k == "band" ? "shared" : k == "point" ? "point" : k; }   // (saves before the rework)
@@ -74,8 +84,10 @@ struct Weave {
     record(K);
   }
   int phases() const { return N % 2 ? N : N + 1; }
+  double per = 0;                                        // (a ring: the waves a whole number — each strand comes back to its own place)
+  double periodsOf() const { return std::max(0.25, double(K) * std::max(1, N / 2) / (N * (N - 1))); }
   double theta(int i, double s) const {                  // (classic / Dutch: the strand's wave phase)
-    const double periods = std::max(0.25, double(K) * std::max(1, N / 2) / (N * (N - 1)));
+    const double periods = per > 0 ? per : periodsOf();
     return 2 * PI * periods * std::clamp(s, 0.0, 1.0) + 2 * PI * i / phases();
   }
   std::array<double, 2> at(int i, double s) const {
@@ -111,13 +123,15 @@ struct Weave {
 
 // everything a braid is made from: its frames along the curve, the weave, the shape along it, the ends
 struct Ctx {
+  bool mir = false;                                      // (mirrored along its curve: its frames' across axis turned over)
+  bool loop = false;                                     // (a ring: no ends — nothing gathered, no connectors)
   Params P; int N = 3, K = 8; double width = 1, len = 1, r = 0.3; Weave W; std::vector<Frame> F; std::vector<tube::Profile> prof;
   std::vector<double> warp;                              // (the weave's place along it: density applied)
   double ringR() const { return N >= 3 ? r / std::sin(PI / N) * 0.97 : N == 2 ? r : 0; }
   Frame frameAt(double t) const {
     const double x = std::clamp(t, 0.0, 1.0) * double(F.size() - 1); const size_t i = std::min(size_t(std::floor(x)), F.size() - 2); const double f = x - double(i);
     const Frame& a = F[i]; const Frame& b = F[i + 1];
-    Frame o; o.p = a.p.lerp(b.p, f); o.T = a.T.lerp(b.T, f).normalized(); o.N = perp(a.N.lerp(b.N, f), o.T).normalized(); o.B = o.N.cross(o.T).normalized(); return o;
+    Frame o; o.p = a.p.lerp(b.p, f); o.T = a.T.lerp(b.T, f).normalized(); o.N = perp(a.N.lerp(b.N, f), o.T).normalized(); o.B = o.N.cross(o.T).normalized() * (mir ? -1.0 : 1.0); return o;
   }
   // a start / middle / end setting at t: straight between them, or rounded
   double key(const double k[3], double t) const {
@@ -125,16 +139,16 @@ struct Ctx {
     return t < 0.5 ? k[0] + (k[1] - k[0]) * h : k[1] + (k[2] - k[1]) * h;
   }
   void makeWarp() {
-    warp.assign(257, 0.0); for (int i = 1; i <= 256; i++) warp[size_t(i)] = warp[size_t(i - 1)] + std::max(0.05, key(P.dk, (i - 0.5) / 256));
+    warp.assign(257, 0.0); for (int i = 1; i <= 256; i++) warp[size_t(i)] = warp[size_t(i - 1)] + std::max(0.05, key(P.dk, (i - 0.5) / 256) * P.gd((i - 0.5) / 256));
     const double tot = warp.back(); for (double& x : warp) x /= tot;
   }
   double warpAt(double t) const { const double x = std::clamp(t, 0.0, 1.0) * 256; const size_t i = std::min(size_t(std::floor(x)), size_t(255)); return warp[i] + (warp[i + 1] - warp[i]) * (x - double(i)); }
   // strand i at t: across, in depth, its thickness ×
   std::array<double, 3> local(int i, double t) const {
-    const double s = warpAt(t); auto q = W.at(i, s); const double wk = std::max(0.05, key(P.wk, t)); q[0] *= wk; if (W.pat == "rope") q[1] *= wk;
-    double rs = std::max(0.02, key(P.tk, t));
-    if (P.sharp > 0) rs *= 1 + (W.lobe(i, s) - 1) * std::clamp(P.sharp, 0.0, 1.0);
-    for (int e = 0; e < 2; e++) {
+    const double s = warpAt(t); auto q = W.at(i, s); const double wk = std::max(0.05, key(P.wk, t) * P.gw(t)); q[0] *= wk; if (W.pat == "rope") q[1] *= wk;
+    double rs = std::max(0.02, key(P.tk, t) * P.gt(t));
+    if (P.sharp > 0) rs *= 1 + (W.lobe(i, s) - 1) * std::clamp(P.sharp * P.gsh(t), 0.0, 1.0);
+    for (int e = 0; e < 2 && !loop; e++) {
       const QString kind = e ? P.end1 : P.end0; if (kind == "separate") continue; const double te = e ? 1 - t : t, conv = std::max(0.005, P.conv);
       const double ang = 2 * PI * i / N + PI / 2, R = kind == "point" ? 0 : ringR(), w = ease(1 - te / conv);
       q = {q[0] + (R * std::cos(ang) - q[0]) * w, q[1] + (R * std::sin(ang) - q[1]) * w};
@@ -234,12 +248,17 @@ std::optional<Ctx> context(const Scene& sc, const CurveCache& cc, const Item& b,
   const auto& S = ci->second.p; c.len = 0; for (size_t i = 1; i < S.size(); i++) c.len += S[i].distanceTo(S[i - 1]); if (!(c.len > 0)) return std::nullopt;
   c.width = c.P.width > 0 ? c.P.width : tube::autoTubeRadius(sc, cc, src) * 3;
   const double g = c.width / c.N; c.r = g * 0.72 * std::max(0.05, c.P.size);
-  c.W.N = c.N; c.W.K = c.K; c.W.pat = c.P.pattern; c.W.g = g; c.W.r = c.r; c.W.h = c.r * (1.05 - 0.45 * std::clamp(c.P.tight, 0.0, 1.0)); c.W.depth = c.P.depth; c.W.cross = c.P.cross; c.W.make();
+  c.W.N = c.N; c.W.K = c.K; c.W.pat = c.P.pattern; c.W.g = g; c.W.r = c.r; c.W.h = c.r * (1.05 - 0.45 * std::clamp(c.P.tight, 0.0, 1.0)); c.W.depth = c.P.depth; c.W.cross = c.P.cross;
+  c.loop = c.P.loop;
+  if (c.loop) {   // (a ring: the weave a whole number of its own periods round it — the strands meet their own start, or the next strand's)
+    if (c.W.pat == "rope") c.W.cross = std::max(2.0, 2 * std::round(c.P.cross / 2));
+    else if (c.W.pat == "classic" || c.W.pat == "dutch") c.W.per = std::max(1.0, std::round(c.W.periodsOf())); }
+  c.W.make();
   c.makeWarp();
-  c.F = framesAlong(resample(S, std::max(samples, 8)), center, c.P.rot); c.prof = profilesOf(b, c.N);
+  c.mir = c.P.mirror; c.F = framesAlong(resample(S, std::max(samples, 8)), center, c.P.rot, c.mir); if (c.loop) closeFrames(c.F, c.mir); c.prof = profilesOf(b, c.N);
   for (int e = 0; e < 2; e++) { c.ends[e].kind = endKindOf(b, e); c.ends[e].st.resize(size_t(c.N)); }
-  // (the connectors as they are now — in the end's own frame)
-  for (const QJsonValue& x : b.raw.value("conns").toArray()) {
+  // (the connectors as they are now — in the end's own frame; a ring has none)
+  if (!c.loop) for (const QJsonValue& x : b.raw.value("conns").toArray()) {
     const Item* k = sc.item(x.toInt(-1)); if (!k || k->type != ItemType::Curve) continue; const int e = k->raw.value("end").toInt(-1), slot = k->raw.value("strand").toInt(-1); if (e != 0 && e != 1) continue;
     auto ki = cc.find(k->id); if (ki == cc.end() || ki->second.p.size() < 3) continue;
     auto& E = c.ends[e]; const Frame f = c.frameAt(e); std::vector<std::array<double, 2>> poly; std::vector<double> axl;
@@ -289,22 +308,13 @@ struct Out {
       std::reverse(m.faceVerts.begin() + a, m.faceVerts.begin() + e); std::reverse(m.cornerUV.begin() + a, m.cornerUV.begin() + e); }
   }
 };
-// (segments) the radius of an ellipse (a across, b in depth) at the angle th from across; a connector end's own ring
-// (the core's end: its share Tie of the half-width there, the depth ratio as the segments'); a point end's shape
-double ellipseR(double a, double b, double th) { const double c = std::cos(th), s = std::sin(th), d = std::sqrt((b * c) * (b * c) + (a * s) * (a * s)); return d > 1e-300 ? a * b / d : 0; }
-std::vector<double> segOutline(const Ctx& c, const SegParams& S, int e) {
-  const double R = c.width * std::max(0.05, c.key(c.P.wk, e)) / 2 * std::max(0.05, S.tie), dr = std::clamp(S.depth, 0.05, 3.0);
-  std::vector<double> G; for (int a = 0; a < Ctx::NA; a++) G.push_back(ellipseR(R, R * dr, 2 * PI * a / Ctx::NA)); return G;
-}
-double tipShape(double x, double round) { x = std::clamp(x, 0.0, 1.0); const double dome = std::sqrt(x * (2 - x)); return x + (dome - x) * std::clamp(round, 0.0, 1.0); }
-const int SEG_NS = 360;                                  // (the frames' samples along a braid of segments: its connectors read in the same ones)
 bool collapsed(const std::vector<Vec3>& ring, double eps) { Vec3 c; for (auto& p : ring) c += p; c = c * (1.0 / ring.size()); for (auto& p : ring) if (p.distanceTo(c) > eps) return false; return true; }
 }  // namespace
 
 Params paramsOf(const Item& b) {
   const QJsonObject p = b.raw.value("p").toObject(); Params o;
   o.strands = int(num(p, "strands", o.strands)); o.pattern = p.value("pattern").toString(o.pattern); o.cross = num(p, "cross", o.cross); o.width = num(p, "width", 0);
-  o.depth = num(p, "depth", o.depth); o.size = num(p, "size", o.size); o.tight = num(p, "tight", o.tight); o.rot = num(p, "rot", 0);
+  o.depth = num(p, "depth", o.depth); o.size = num(p, "size", o.size); o.tight = num(p, "tight", o.tight); o.rot = num(p, "rot", 0); o.mirror = p.value("mirror").toVariant().toBool();
   for (int k = 0; k < 3; k++) { o.wk[k] = num(p, qPrintable(QString("w%1").arg(k)), 1); o.dk[k] = num(p, qPrintable(QString("d%1").arg(k)), 1); o.tk[k] = num(p, qPrintable(QString("t%1").arg(k)), 1); }
   if (!p.contains("t0")) { o.tk[0] = num(p, "r0", 1); o.tk[2] = num(p, "r1", 1); o.tk[1] = 1; }   // (saves before the rework: the thickness at the start / end)
   o.round = num(p, "round", 1); o.sharp = num(p, "sharp", 0); o.squash = num(p, "squash", 0);
@@ -312,6 +322,8 @@ Params paramsOf(const Item& b) {
   o.cocoon = p.value("cocoon").toString(o.cocoon); o.prev = int(num(p, "prev", o.prev));
   o.caps = p.value("caps").toBool(false); o.shared = p.value("shared").toBool(true);
   o.lockAnchors = int(num(p, "lockAnchors", o.lockAnchors)); o.lockTip = p.value("lockTip").toBool(true); o.lockR = num(p, "lockR", 1);
+  o.loop = p.value("loop").toBool(false);
+  o.gw = pgraph::of(p, "w"); o.gt = pgraph::of(p, "t"); o.gd = pgraph::of(p, "d"); o.gsh = pgraph::of(p, "sharp");
   return o;
 }
 std::vector<tube::Profile> profilesOf(const Item& b, int n) {
@@ -324,6 +336,7 @@ std::vector<int> braids(const Scene& sc) {
   std::vector<const Item*> v; for (auto& [id, it] : sc.items) if (it.type == ItemType::Braid) v.push_back(&it);
   std::sort(v.begin(), v.end(), [](auto* a, auto* b) { return a->order < b->order; }); std::vector<int> out; for (auto* it : v) out.push_back(it->id); return out;
 }
+bool onBraidCurve(const Scene& sc, int anchor) { for (int b : braids(sc)) if (const Item* c = sc.item(sc.item(b)->raw.value("src").toInt(-1))) if (std::find(c->anchors.begin(), c->anchors.end(), anchor) != c->anchors.end()) return true; return false; }
 int braidOfCurve(const Scene& sc, int curve) { for (int b : braids(sc)) if (sc.item(b)->raw.value("src").toInt(-1) == curve) return b; return -1; }
 int braidOfItem(const Scene& sc, int id) {
   const Item* it = sc.item(id); if (!it) return -1;
@@ -353,29 +366,57 @@ std::optional<Built> build(const Scene& sc, const CurveCache& cc, const Item& b,
   if (out.each) for (auto& S : out.strands) { const size_t n = S.mid.size();
     for (size_t k = 0; k < n; k++) { Vec3 T = S.mid[std::min(k + 1, n - 1)] - S.mid[k ? k - 1 : 0]; if (T.lengthSq() < 1e-20) continue; T = T.normalized();
       for (auto& p : S.rings[k]) p = S.mid[k] + rotateFromTo(out.lv[k].T, T, p - S.mid[k]); } }
+  // a ring: each strand's end goes on as a strand's start — its own (the rope, the classic and Dutch: a whole number of
+  // periods), or the one that started in the lane it ends in (the plait patterns); what is left between them (the waves'
+  // smoothing at the ends) taken up over the last eighth of the way, so the last ring is exactly that start ring
+  if (c->loop) {
+    const int N = c->N; out.loop = true; out.next.resize(size_t(N));
+    for (int i = 0; i < N; i++) out.next[size_t(i)] = (c->W.pat == "rope" || c->W.pat == "classic" || c->W.pat == "dutch") ? i : std::clamp(c->W.laneAt[size_t(c->K)][size_t(i)], 0, N - 1);
+    std::vector<std::vector<Vec3>> d(static_cast<size_t>(N)); std::vector<Vec3> dm(static_cast<size_t>(N)); std::vector<double> dr(static_cast<size_t>(N));
+    for (int i = 0; i < N; i++) { const auto& Si = out.strands[size_t(i)]; const auto& Sj = out.strands[size_t(out.next[size_t(i)])];
+      if (Si.rings.back().size() != Sj.rings.front().size()) { out.next[size_t(i)] = -1; continue; }
+      for (size_t q = 0; q < Si.rings.back().size(); q++) d[size_t(i)].push_back(Sj.rings.front()[q] - Si.rings.back()[q]);
+      dm[size_t(i)] = Sj.mid.front() - Si.mid.back(); dr[size_t(i)] = Sj.r.front() - Si.r.back(); }
+    const double bw = 0.125;
+    for (int i = 0; i < N; i++) { if (out.next[size_t(i)] < 0) continue; auto& S = out.strands[size_t(i)];
+      for (int k = 0; k < NR; k++) { const double t = double(k) / (NR - 1); if (t <= 1 - bw) continue; const double w = ease((t - (1 - bw)) / bw);
+        for (size_t q = 0; q < S.rings[size_t(k)].size() && q < d[size_t(i)].size(); q++) S.rings[size_t(k)][q] += d[size_t(i)][q] * w;
+        S.mid[size_t(k)] += dm[size_t(i)] * w; S.r[size_t(k)] += dr[size_t(i)] * w; } }
+  }
   return out;
 }
 
 PolyMesh tubesMesh(const Scene& sc, const CurveCache& cc, const Item& b, const Vec3& center) {
   Out o; auto B = build(sc, cc, b, center); if (!B) return {};   // (as the preview shows it)
   const Params P = paramsOf(b); const auto prof = profilesOf(b, int(B->strands.size())); const double eps = B->width * 1e-6;
-  for (size_t i = 0; i < B->strands.size(); i++) {
-    const auto& S = B->strands[i]; const auto& pr = prof[i]; const int n = int(pr.size()), NR = int(S.rings.size()); const int g = o.group(QString("Strand %1").arg(i + 1)), f0 = o.m.faceCount();
-    // (glued profile points — one vertex, its edges along the strand hard)
-    std::vector<int> cols; std::vector<char> hard;
+  // (a ring: every strand's points made first — its last ring is the next strand's first, they share its points)
+  const size_t NS = B->strands.size(); std::vector<std::vector<std::vector<int>>> VV(NS); std::vector<std::vector<int>> COLS(NS); std::vector<std::vector<char>> HARD(NS);
+  for (size_t i = 0; i < NS; i++) {
+    const auto& S = B->strands[i]; const auto& pr = prof[i]; const int n = int(pr.size()), NR = int(S.rings.size());
+    std::vector<int>& cols = COLS[i]; std::vector<char>& hard = HARD[i];
     for (int j = 0; j < n; j++) { if (tube::samePt(pr[size_t(j)], pr[size_t((j + n - 1) % n)]) && !cols.empty()) { hard.back() = 1; continue; } cols.push_back(j); hard.push_back(0); }
     if (tube::samePt(pr[size_t(cols.front())], pr[size_t(n - 1)]) && cols.size() < size_t(n)) hard.front() = 1;
-    const int nu = int(cols.size()); double rmax = 0; for (double r : S.r) rmax = std::max(rmax, r);
-    std::vector<std::vector<int>> V(static_cast<size_t>(NR));
-    for (int k = 0; k < NR; k++) { std::vector<Vec3> ring; for (int j : cols) ring.push_back(S.rings[size_t(k)][size_t(j)]);
+    const int nu = int(cols.size()); auto& V = VV[i]; V.resize(size_t(NR));
+    const bool closesOn = B->loop && i < B->next.size() && B->next[i] >= 0;
+    for (int k = 0; k < NR - (closesOn ? 1 : 0); k++) { std::vector<Vec3> ring; for (int j : cols) ring.push_back(S.rings[size_t(k)][size_t(j)]);
       if (collapsed(ring, eps)) { Vec3 c; for (auto& p : ring) c += p; V[size_t(k)].assign(size_t(nu), o.vert(c * (1.0 / nu))); }
-      else for (auto& p : ring) V[size_t(k)].push_back(o.vert(p)); }
+      else for (auto& p : ring) V[size_t(k)].push_back(o.vert(p)); } }
+  for (size_t i = 0; i < NS; i++) if (B->loop && i < B->next.size() && B->next[i] >= 0) {
+    const size_t j = size_t(B->next[i]); auto& last = VV[i].back();
+    if (COLS[j].size() == COLS[i].size() && !VV[j].empty() && !VV[j].front().empty()) last = VV[j].front();
+    else { const auto& S = B->strands[i]; for (int jj : COLS[i]) last.push_back(o.vert(S.rings.back()[size_t(jj)])); } }
+  for (size_t i = 0; i < NS; i++) {
+    const auto& S = B->strands[i]; const auto& pr = prof[i]; const int NR = int(S.rings.size()); const int g = o.group(QString("Strand %1").arg(i + 1)), f0 = o.m.faceCount();
+    // (glued profile points — one vertex, its edges along the strand hard)
+    const std::vector<int>& cols = COLS[i]; const std::vector<char>& hard = HARD[i];
+    const int nu = int(cols.size()); double rmax = 0; for (double r : S.r) rmax = std::max(rmax, r);
+    const std::vector<std::vector<int>>& V = VV[i];
     const float vs = float(B->len / (2 * PI * std::max(rmax, 1e-9)));
     for (int k = 0; k + 1 < NR; k++) { const float v0 = float(k) / (NR - 1) * vs, v1 = float(k + 1) / (NR - 1) * vs;
       for (int q = 0; q < nu; q++) { const int q1 = (q + 1) % nu; const float u0 = float(q) / nu, u1 = float(q + 1) / nu;
         o.face({V[size_t(k)][size_t(q)], V[size_t(k)][size_t(q1)], V[size_t(k + 1)][size_t(q1)], V[size_t(k + 1)][size_t(q)]}, {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}}, g); } }
     for (int q = 0; q < nu; q++) if (hard[size_t(q)]) for (int k = 0; k + 1 < NR; k++) if (V[size_t(k)][size_t(q)] != V[size_t(k + 1)][size_t(q)]) o.m.hardEdges.push_back({V[size_t(k)][size_t(q)], V[size_t(k + 1)][size_t(q)]});
-    if (P.caps) for (int e = 0; e < 2; e++) { const auto& R = V[size_t(e ? NR - 1 : 0)]; if (std::set<int>(R.begin(), R.end()).size() < 3) continue;
+    if (P.caps && !B->loop) for (int e = 0; e < 2; e++) { const auto& R = V[size_t(e ? NR - 1 : 0)]; if (std::set<int>(R.begin(), R.end()).size() < 3) continue;
       std::vector<int> f(R.begin(), R.end()); std::vector<std::array<float, 2>> uv; for (int q = 0; q < nu; q++) uv.push_back({0.5f + 0.5f * float(pr[size_t(cols[size_t(q)])][0]), 0.5f + 0.5f * float(pr[size_t(cols[size_t(q)])][1])});
       if (!e) { std::reverse(f.begin(), f.end()); std::reverse(uv.begin(), uv.end()); } o.face(f, uv, g); }
     // (outward: away from the strand's centre line)
@@ -409,11 +450,16 @@ QString createBraids(Scene& sc, const CurveCache& cc, Selection& sel, const Vec3
                                   {"end0", "separate"}, {"end1", "point"}, {"conv", 0.08}, {"tip0", 0.5}, {"tip1", 0.5}, {"cocoon", "shared"}, {"prev", 10}, {"caps", false}, {"shared", true},
                                   {"lockAnchors", 3}, {"lockTip", true}, {"lockR", 1}, {"mode", mode == "segments" ? "segments" : "weave"}});
     b.raw.insert("profs", QJsonArray{tube::profileJson(defaultProfile())}); b.raw.insert("conns", QJsonArray());
+    if (mode == "segments") { double L = 0; const auto& S = cc.find(cid)->second.p; for (size_t i = 1; i < S.size(); i++) L += S[i].distanceTo(S[i - 1]);
+      QJsonObject q = b.raw.value("p").toObject(); const QJsonObject d = segDefaults(L, w * 0.75); for (auto k = d.begin(); k != d.end(); ++k) q.insert(k.key(), k.value());
+      q.insert("cen", QJsonArray{center.x, center.y, center.z});   // (the centre it turns its front away from, kept: the scene's box centre moves — on reopening, on adding things — and the braid turned with it)
+      b.raw.insert("p", q); }
     { auto& ch = sc.item(gid)->children; ch.erase(std::remove(ch.begin(), ch.end(), id), ch.end()); ch.insert(ch.begin(), id); }
     updateConnectors(sc, cc, id, center);
     made.push_back(id);
   }
   sc.reindex(); sel.items = made; sel.anchors.clear();
+  if (mode == "segments") return made.size() == 1 ? QObject::tr("Braid of segments made on %1 — its settings: select its folder").arg(sc.item(cs[0])->name) : QObject::tr("%1 braids of segments made").arg(made.size());
   return made.size() == 1 ? QObject::tr("Braid made on %1 — its settings in the Braid panel; move a strand's end ring and the tube follows").arg(sc.item(cs[0])->name)
                           : QObject::tr("%1 braids made").arg(made.size());
 }
@@ -421,7 +467,10 @@ QString createBraids(Scene& sc, const CurveCache& cc, Selection& sel, const Vec3
 QString makeMesh(Scene& sc, const CurveCache& cc, Selection& sel, int id, const Vec3& center) {
   const Item* b = sc.item(id); if (!b || b->type != ItemType::Braid) return QObject::tr("!Select a braid");
   const bool seg = segMode(*b); PolyMesh m;
-  if (seg) { if (auto SB = buildSegments(sc, cc, *b, center)) m = std::move(SB->mesh); } else m = tubesMesh(sc, cc, *b, center);
+  if (seg) { if (auto SB = buildSegments(sc, cc, *b, center)) { m = std::move(SB->mesh);   // (a polygroup per segment — "Segment N · strand k", the author's wish for the meshes)
+      int ns = 0; for (int s : SB->faceSeg) ns = std::max(ns, s + 1); m.groupNames.clear(); for (int s = 0; s < ns; s++) m.groupNames.push_back(QObject::tr("Segment %1 · strand %2").arg(s / 2 + 1).arg(s % 2 + 1));
+      m.faceGroup.assign(SB->faceSeg.begin(), SB->faceSeg.end()); } }
+  else m = tubesMesh(sc, cc, *b, center);
   if (m.faceCount() <= 0) return QObject::tr("!The braid's curve is gone — nothing to build");
   tedit::makeManifold(m);                                        // (no edge of three polygons, no parts touching at a vertex only)
   const QString name = b->name + (seg ? QObject::tr(" · segments") : QObject::tr(" · tubes")); const int parent = b->parent; const int faces = m.faceCount();
@@ -456,8 +505,10 @@ QString toLocks(Scene& sc, const CurveCache& cc, Selection& sel, int id, const V
     std::vector<int> as; for (const Vec3& p : resample(S.mid, nA)) as.push_back(sc.addAnchor(p).id); sc.item(cid)->anchors = as;
     const int num = edit::nextNumber(sc, ItemType::Tube);
     Item& t = sc.addItem(ItemType::Tube, gid, QString("Modifier %1 (%2)").arg(num).arg(sc.item(cid)->name));
-    t.raw = QJsonObject{{"src", cid}, {"profile", tube::profileJson(prof[i])},
-                        {"p", QJsonObject{{"r0", r0}, {"r1", rmid * lr}, {"r2", r2}, {"rRef", rmid * lr}, {"rot0", P.rot}, {"rot1", P.rot}, {"rot2", P.rot}, {"collapse", collapse}, {"tipLen", tipLen}}}};
+    tube::Profile pr = prof[i]; double rot = P.rot;                    // (mirrored: the strand's cut mirrored, its turn the other way — the tube has no mirror of its own)
+    if (P.mirror) { for (auto& q : pr) q[0] = -q[0]; std::reverse(pr.begin(), pr.end()); rot = -rot; }
+    t.raw = QJsonObject{{"src", cid}, {"profile", tube::profileJson(pr)},
+                        {"p", QJsonObject{{"r0", r0}, {"r1", rmid * lr}, {"r2", r2}, {"rRef", rmid * lr}, {"rot0", rot}, {"rot1", rot}, {"rot2", rot}, {"collapse", collapse}, {"tipLen", tipLen}}}};
     curves.push_back(cid);
   }
   if (tg && tg->raw.value("braidGroup").toBool()) sc.item(top)->visible = false; else sc.item(id)->visible = false;
@@ -469,7 +520,8 @@ std::vector<int> syncConnectors(Scene& sc, const CurveCache& cc, const Vec3& cen
   std::vector<int> moved;
   for (int id : braids(sc)) {
     Item* b = sc.item(id); const QJsonArray conns = b->raw.value("conns").toArray(); if (conns.isEmpty()) continue;
-    auto c = context(sc, cc, *b, center, segMode(*b) ? SEG_NS : 200); if (!c) continue;
+    if (segMode(*b)) { auto m = segSyncConnectors(sc, cc, id, center); moved.insert(moved.end(), m.begin(), m.end()); continue; }
+    auto c = context(sc, cc, *b, center, 200); if (!c) continue;
     QJsonArray fr = b->raw.value("frames").toArray(); bool changed = false;
     for (int e = 0; e < 2; e++) {
       const Frame f = c->frameAt(e); const QJsonArray o = fr.size() == 2 ? fr[e].toArray() : QJsonArray();
@@ -494,7 +546,12 @@ std::vector<int> syncConnectors(Scene& sc, const CurveCache& cc, const Vec3& cen
 QString updateConnectors(Scene& sc, const CurveCache& cc, int id, const Vec3& center, bool reset) {
   Item* b = sc.item(id); if (!b || b->type != ItemType::Braid) return "!";
   b->raw.insert("connVer", 3);   // (looked at by this version — even if there is nothing to build)
-  auto c = context(sc, cc, *b, center, segMode(*b) ? SEG_NS : 200); if (!c) return "!";
+  if (segMode(*b)) return segUpdateConnectors(sc, cc, id, center);
+  if (loopOf(*b)) {   // (a ring: no ends — its connectors gone)
+    std::vector<int> ks; for (const QJsonValue& x : b->raw.value("conns").toArray()) if (const Item* k = sc.item(x.toInt(-1)); k && k->raw.value("braidOf").toInt(-1) == id) ks.push_back(k->id);
+    for (int kid : ks) if (sc.item(kid)) { std::vector<int> s, a; Network net(sc, cc, s, a); net.deleteItem(kid); net.pruneAnchors(); }
+    b = sc.item(id); b->raw.insert("conns", QJsonArray()); sc.reindex(); return QString(); }
+  auto c = context(sc, cc, *b, center, 200); if (!c) return "!";
   sc.reindex();
   auto kill = [&](int kid) { std::vector<int> s, a; Network net(sc, cc, s, a); net.deleteItem(kid); net.pruneAnchors(); };
   std::map<std::pair<int, int>, int> have; std::vector<int> drop;
@@ -503,14 +560,13 @@ QString updateConnectors(Scene& sc, const CurveCache& cc, int id, const Vec3& ce
     const std::pair<int, int> key{k->raw.value("end").toInt(-1), k->raw.value("strand").toInt(-1)};
     if ((key.first != 0 && key.first != 1) || have.count(key)) drop.push_back(k->id); else have[key] = k->id; }
   std::vector<std::pair<int, int>> want;
-  const bool seg = segMode(*b); const SegParams SP = segParamsOf(*b);
   for (int e = 0; e < 2; e++) { const QString kind = c->ends[e].kind; if (kind == "shared") want.push_back({e, -1}); else if (kind == "separate") for (int i = 0; i < c->N; i++) want.push_back({e, i}); }
   for (auto& [key, kid] : have) if (std::find(want.begin(), want.end(), key) == want.end()) drop.push_back(kid);
   for (int kid : drop) if (sc.item(kid)) kill(kid);
   QJsonArray conns;
   for (auto [e, slot] : want) {
     const Frame f = c->frameAt(e); std::array<double, 2> rc{0, 0}; std::vector<double> G;
-    if (slot < 0) G = seg ? segOutline(*c, SP, e) : c->ringOutline(e); else { const auto q = c->local(slot, e); rc = {q[0], q[1]}; G = c->strandOutline(e, slot); }
+    if (slot < 0) G = c->ringOutline(e); else { const auto q = c->local(slot, e); rc = {q[0], q[1]}; G = c->strandOutline(e, slot); }
     auto at = [&](double x, double y, double ax) { return f.p + f.B * x + f.N * y + f.T * ax; };
     auto local2 = [&](const Vec3& p) { const Vec3 d = p - f.p; return std::array<double, 3>{d.dot(f.B), d.dot(f.N), d.dot(f.T)}; };
     auto hk = have.find({e, slot}); int kid = hk != have.end() && sc.item(hk->second) ? hk->second : -1;
@@ -573,238 +629,27 @@ QString endReport(const Scene& sc, const CurveCache& cc, const Item& b, const Ve
   return out;
 }
 
-// ---------- segments ----------
+// ---------- segments (the rest in BraidSeg.cpp) ----------
 bool segMode(const Item& b) { return b.raw.value("p").toObject().value("mode").toString() == "segments"; }
-SegParams segParamsOf(const Item& b) {
-  const QJsonObject p = b.raw.value("p").toObject(); SegParams o;
-  o.type = p.value("stype").toString(o.type); if (o.type != "twist") o.type = "chevron";
-  if (o.type == "twist") { o.depth = 1; o.span = 1.1; o.tw = 0; o.spin = 90; o.bulge = 0.5; o.sharp = 0.1; o.core = 0.35; o.crease = 0.9; o.along = 10; }   // (Type 2's own: the lemons stacked point to point, each twisted a quarter turn)
-  if (o.type == "chevron") { o.around = 10; o.along = 16; o.flat = 0.25; o.stagger = 0; o.lean = 0.4; }   // (a band: long — more rings along it)
-  o.segs = int(std::lround(num(p, "segs", o.segs))); o.lobes = int(std::lround(num(p, "lobes", o.lobes)));
-  o.around = int(std::lround(num(p, "around", o.around))); o.along = int(std::lround(num(p, "along", o.along)));
-  o.depth = num(p, "sdepth", o.depth); o.span = num(p, "span", o.span); o.bulge = num(p, "bulge", o.bulge); o.sharp = num(p, "ssharp", o.sharp); o.flat = num(p, "flat", o.flat);
-  o.wrap = num(p, "wrap", o.wrap); o.stagger = num(p, "stagger", o.stagger); o.tw = num(p, "stw", o.tw); o.spin = num(p, "spin", o.spin);
-  o.core = num(p, "core", o.core); o.tie = num(p, "tie", o.tie); o.lean = num(p, "lean", o.lean); o.crease = num(p, "crease", o.crease); o.shingle = num(p, "shingle", o.shingle);
-  o.flip = p.value("flip").toBool(false); o.coreOn = p.value("coreOn").toBool(false); o.back = p.value("back").toBool(true);
-  o.segs = std::clamp(o.segs, 0, 400); o.lobes = std::clamp(o.lobes, 1, 4); o.around = std::clamp(o.around, 3, 48); o.along = std::clamp(o.along, 1, 64);
-  return o;
-}
 QString endKindOf(const Item& b, int e) {
-  const QJsonObject p = b.raw.value("p").toObject(); const QString k = oldEnd(p.value(e ? "end1" : "end0").toString(e ? "point" : "separate"));
-  return !segMode(b) ? k : k == "point" ? QString("point") : QString("shared");
+  if (segMode(b)) return "shared";
+  const QJsonObject p = b.raw.value("p").toObject(); return oldEnd(p.value(e ? "end1" : "end0").toString(e ? "point" : "separate"));
 }
-
-std::array<EndFrame, 2> segEnds(const Scene& sc, const CurveCache& cc, const Item& b, const Vec3& center) {
-  std::array<EndFrame, 2> out; auto c = context(sc, cc, b, center, SEG_NS); if (!c) return out;
-  for (int e = 0; e < 2; e++) {
-    if (c->ends[e].kind != "shared") continue; const Frame f = c->frameAt(e);
-    out[size_t(e)] = {true, f.p, f.T, f.N, f.B, c->width * std::max(0.05, c->key(c->P.wk, e)), -1};
-    for (const QJsonValue& x : b.raw.value("conns").toArray()) if (const Item* k = sc.item(x.toInt(-1)); k && k->raw.value("end").toInt(-1) == e && k->raw.value("strand").toInt(-1) < 0) out[size_t(e)].conn = k->id;
-  }
+std::vector<CFrame> framesOnCurve(const std::vector<Vec3>& pts, int samples, const Vec3& center, double rot, bool loop, bool mirror) {
+  std::vector<CFrame> out; if (pts.size() < 2) return out;
+  auto F = framesAlong(resample(pts, std::max(samples, 2)), center, rot, mirror); if (loop) closeFrames(F, mirror);
+  for (const Frame& f : F) out.push_back({f.p, f.T, f.N, f.B});
   return out;
 }
 
-std::optional<SegBuilt> buildSegments(const Scene& sc, const CurveCache& cc, const Item& b, const Vec3& center, const std::vector<Vec3>* L0, const std::vector<Vec3>* L1) {
-  auto cx = context(sc, cc, b, center, SEG_NS); if (!cx) return std::nullopt; const Ctx& c = *cx;
-  const SegParams S = segParamsOf(b); const bool twist = S.type == "twist";
-  const double len = c.len, W = c.width, dr = std::clamp(S.depth, 0.05, 3.0), conv = std::max(0.005, c.P.conv);
-  const bool shared[2] = {c.ends[0].kind == "shared", c.ends[1].kind == "shared"};
-  // the path with the extra modifiers (Noise, Curls — moved; Twist — turned; Thickness), let go towards a connector end:
-  // there the end stays on its ring
-  std::vector<Vec3> base; for (const Frame& f : c.F) base.push_back(f.p);
-  std::vector<double> tw, th; std::vector<Vec3> path = tube::extrasPath(sc, b.id, base, center, tw, th);
-  const int n = int(base.size()); if (n < 2 || int(path.size()) != n) return std::nullopt;
-  for (int i = 0; i < n; i++) { const double t = double(i) / (n - 1); double w = 0; for (int e = 0; e < 2; e++) if (shared[e]) w = std::max(w, c.endWeight(e, t));
-    path[size_t(i)] = base[size_t(i)] + (path[size_t(i)] - base[size_t(i)]) * (1 - w); tw[size_t(i)] *= 1 - w; th[size_t(i)] = 1 + (th[size_t(i)] - 1) * (1 - w); }
-  std::vector<Frame> F = framesAlong(path, center, c.P.rot);
-  for (int i = 0; i < n; i++) { const double a = tw[size_t(i)]; if (a == 0) continue; Frame& f = F[size_t(i)]; const Vec3 N = f.N * std::cos(a) + f.B * std::sin(a), B = f.B * std::cos(a) - f.N * std::sin(a); f.N = N; f.B = B; }
-  auto frameAt = [&](double t) {
-    const double x = std::clamp(t, 0.0, 1.0) * double(n - 1); const size_t i = std::min(size_t(std::floor(x)), size_t(n - 2)); const double f = x - double(i);
-    const Frame& a = F[i]; const Frame& q = F[i + 1]; Frame o; o.p = a.p.lerp(q.p, f); o.T = a.T.lerp(q.T, f).normalized(); o.N = perp(a.N.lerp(q.N, f), o.T).normalized(); o.B = o.N.cross(o.T).normalized(); return o; };
-  auto thickAt = [&](double t) { const double x = std::clamp(t, 0.0, 1.0) * double(n - 1); const size_t i = std::min(size_t(std::floor(x)), size_t(n - 2)); return th[i] + (th[i + 1] - th[i]) * (x - double(i)); };
-  auto Rat = [&](double t) { return W / 2 * std::max(0.05, c.key(c.P.wk, t)) * std::max(0.02, thickAt(t)); };   // (half the width there)
-  auto Tat = [&](double t) { return std::max(0.05, c.key(c.P.tk, t)); };                                        // (the lobes' thickness ×)
-  auto te = [](int e, double t) { return e ? 1 - t : t; };
-  // the lobes: into the core towards a connector end (a band of bare core before its ring), to a point at a point end
-  auto envLobe = [&](double t) { double g = 1; for (int e = 0; e < 2; e++) { const double x = te(e, t) / conv; g *= shared[e] ? ease(std::clamp(x * 1.25 - 0.25, 0.0, 1.0)) : tipShape(x, e ? c.P.tip1 : c.P.tip0); } return g; };
-  auto envCore = [&](double t) { double g = 1; for (int e = 0; e < 2; e++) if (!shared[e]) g *= tipShape(te(e, t) / conv, e ? c.P.tip1 : c.P.tip0); return g; };
-  // the segments' places: x 0…X over the lobes' stretch (the Density keys spacing them)
-  // (Segments 0 — as many as the video's proportions give: a segment about as long as the braid is wide)
-  const int segs = S.segs > 0 ? S.segs : std::clamp(int(std::lround(len / std::max(W * (twist ? 0.9 : 0.5), 1e-9))) + (twist ? 0 : 1), 2, 300), m = twist ? S.lobes : 2;
-  const double span = std::clamp(S.span, 0.2, 6.0), stag = twist ? 0.0 : std::clamp(S.stagger, 0.0, 1.0), X = (segs - 1) + span + stag + (!twist && S.back ? 0.5 : 0.0);
-  const double tLo = shared[0] ? 0.2 * conv : 0, tHi = shared[1] ? 1 - 0.2 * conv : 1, wLo = c.warpAt(tLo), wHi = c.warpAt(tHi);
-  auto tOf = [&](double x) {
-    const double w = wLo + (wHi - wLo) * std::clamp(x / X, 0.0, 1.0); const auto& Wp = c.warp;
-    size_t i = size_t(std::upper_bound(Wp.begin(), Wp.end(), w) - Wp.begin()); i = std::clamp<size_t>(i, 1, Wp.size() - 1);
-    const double d = Wp[i] - Wp[i - 1]; return std::clamp((double(i - 1) + (d > 1e-15 ? (w - Wp[i - 1]) / d : 0)) / double(Wp.size() - 1), 0.0, 1.0); };
-  auto hAt = [&](double x) { const double a = std::max(0.0, x - 0.5), q = std::min(X, x + 0.5); return q > a ? len * (tOf(q) - tOf(a)) / (q - a) : len / X; };   // (one segment's length there)
-  // model space: x across, y in depth (squashed by Depth on the way out), z along the braid's length
-  auto world = [&](const Vec3& q) { const Frame f = frameAt(q.z / len); return f.p + f.B * q.x + f.N * (q.y * dr); };
-  Out o; std::vector<float> vt; SegBuilt out; out.width = W; out.len = len; out.segs = segs;
-  auto vert = [&](const Vec3& p, double t) { vt.push_back(float(std::clamp(t, 0.0, 1.0))); return o.vert(p); };
-  const int around = S.around, along = S.along;
-  const double pw = 0.3 + 1.4 * std::clamp(S.sharp, 0.0, 1.0), wrap = std::clamp(S.wrap, 20.0, 340.0) * PI / 180, twr = S.tw * PI / 180, spin = S.spin * PI / 180;
-  const double bulge = std::clamp(S.bulge, 0.0, 1.5), flat = std::clamp(S.flat, 0.0, 0.95), lean = std::clamp(S.lean, -1.0, 1.0);
-  auto prof = [&](double a) { return std::pow(std::max(0.0, std::sin(PI * std::clamp(a, 0.0, 1.0))), pw); };
+bool loopOf(const Item& b) { return b.raw.value("p").toObject().value("loop").toBool(false); }
 
-  // a lobe: its middle line C(a), a 0…1 from tip to tip (model space), its half-width rw and half-thickness rt round it, the
-  // direction out from the braid's axis at a; rings across it, the tips single points; a closed surface
-  struct Lobe { std::function<Vec3(double)> C; std::function<double(double)> rw, rt, phi; double tilt = 0; };   // (tilt: shingled — the lower part out, the upper in)
-  auto lobe = [&](const Lobe& L, int g) {
-    double big = 0; for (int i = 1; i <= along; i++) big = std::max(big, L.rw(double(i) / (along + 1))); if (big < W * 1e-4) return;   // (gone at an end)
-    const int f0 = o.m.faceCount(); std::vector<std::vector<int>> R; std::vector<Vec3> mid;
-    const Vec3 c0 = L.C(0), c1 = L.C(1); const int t0 = vert(world(c0), c0.z / len), t1 = vert(world(c1), c1.z / len); mid.push_back(world(c0));
-    for (int i = 1; i <= along; i++) {
-      const double a = double(i) / (along + 1), e = 1e-3; const Vec3 C = L.C(a); Vec3 tau = L.C(std::min(1.0, a + e)) - L.C(std::max(0.0, a - e)); tau = tau.lengthSq() > 1e-24 ? tau.normalized() : Vec3(0, 0, 1);
-      const double ph = L.phi(a); Vec3 rr = perp(Vec3(std::cos(ph), std::sin(ph), 0), tau); if (rr.lengthSq() < 1e-12) rr = perp(Vec3(1, 0, 0), tau); rr = rr.normalized(); const Vec3 bb = tau.cross(rr);
-      const double w = L.rw(a), h = L.rt(a); std::vector<int> ring;
-      for (int j = 0; j < around; j++) { const double ps = 2 * PI * j / around; const Vec3 e = bb * (w * std::cos(ps)) + rr * (h * std::sin(ps)); ring.push_back(vert(world(C + e + rr * (L.tilt * e.z)), C.z / len)); }
-      R.push_back(std::move(ring)); mid.push_back(world(C)); }
-    mid.push_back(world(c1));
-    auto V = [&](int i) { return float(i) / float(along + 1); };
-    for (int j = 0; j < around; j++) { const int j1 = (j + 1) % around; const float u0 = float(j) / around, u1 = float(j + 1) / around;
-      o.face({t0, R[0][size_t(j)], R[0][size_t(j1)]}, {{(u0 + u1) / 2, 0}, {u0, V(1)}, {u1, V(1)}}, g);
-      for (int i = 0; i + 1 < along; i++) o.face({R[size_t(i)][size_t(j)], R[size_t(i + 1)][size_t(j)], R[size_t(i + 1)][size_t(j1)], R[size_t(i)][size_t(j1)]}, {{u0, V(i + 1)}, {u0, V(i + 2)}, {u1, V(i + 2)}, {u1, V(i + 1)}}, g);
-      o.face({t1, R[size_t(along - 1)][size_t(j1)], R[size_t(along - 1)][size_t(j)]}, {{(u0 + u1) / 2, 1}, {u1, V(along)}, {u0, V(along)}}, g); }
-    o.orientOut(f0, [&](const Vec3& p) { size_t bi = 0; double bd = 1e300; for (size_t k = 0; k < mid.size(); k++) { const double d = (mid[k] - p).lengthSq(); if (d < bd) { bd = d; bi = k; } } return mid[bi]; });
-    out.lobes++;
-  };
-  if (!twist) {
-    // Type 1 (as in the video): a segment is each strand's band — the left one round the left side, the right one its
-    // mirror (Mirror −X) at the same height. On the front each is half of a diamond: from its side down to the middle, so
-    // the two make a V-shape (the video's cups); on the back the same, half a segment lower (Back leaves). The bands are
-    // laid as roof tiles (Shingle): each one's lower side out, its upper side under the one above — the steps between the
-    // V-shapes. Stagger moves the right strand along; V up turns the V-shapes the other way
-    const double bandP = 0.15 + 0.7 * std::clamp(S.sharp, 0.0, 1.0);
-    for (int side = 0; side < 2; side++) {
-      const int g = o.group(QObject::tr("Strand %1").arg(side + 1));
-      for (int layer = 0; layer < (S.back ? 2 : 1); layer++) for (int k = 0; k < segs; k++) {
-        const double x0 = k + (side ? stag : 0.0) + (layer ? 0.5 : 0.0); if (x0 + span > X + 1e-9) continue;
-        // (half way from its side to the front / back middle, and which way round it runs from the side to the middle)
-        const double mid = side ? (layer ? -PI / 4 : PI / 4) : (layer ? 5 * PI / 4 : 3 * PI / 4), dir = side ? (layer ? -1 : 1) : (layer ? 1 : -1);
-        Lobe L;
-        L.phi = [=](double a) { return mid + (a - 0.5) * dir * wrap + k * twr; };
-        auto xAt = [=](double a) { return x0 + (S.flip ? 1 - a : a) * span; };
-        L.rw = [&, xAt](double a) { const double x = xAt(a), t = tOf(x); return hAt(x) * (0.55 + 0.5 * bulge) * Tat(t) * envLobe(t) * std::pow(std::max(0.0, std::sin(PI * std::pow(a, 0.75))), bandP); };   // (widest nearer its side: round there, coming to a point at the middle — half a diamond)
-        L.rt = [&, rw = L.rw](double a) { return rw(a) * 0.8 * (1 - flat); };
-        L.tilt = (S.flip ? -1 : 1) * std::clamp(S.shingle, -2.0, 2.0);
-        L.C = [&, xAt, phi = L.phi, rt = L.rt](double a) { const double t = tOf(xAt(a)), rho = std::max(0.0, Rat(t) - rt(a) * (1 - lean)), ph = phi(a); return Vec3(rho * std::cos(ph), rho * std::sin(ph), t * len); };
-        lobe(L, g);
-      }
-    }
-  } else {
-    // Type 2 (as in the video): a segment is one body — two hexagonal cylinders side by side joined into a figure eight
-    // across (Crease: how deep the dent between them), closed to a point on the axis at the top and the bottom (a lemon);
-    // the segments stacked point to point (Lobe length over ×1 — into each other), each twisted along itself by Spiral
-    // (the dent runs round it), each next one turned by Turn. Lobes 1 — round beads, 3–4 — so many cylinders round it
-    const int MB = std::clamp(around * 2, 6, 64), gS = o.group(QObject::tr("Segments"));
-    const double cr = std::clamp(S.crease, 0.0, 0.95), off = m >= 2 ? 0.5 * cr : 0.0, rad = 1 - off, bodyP = 0.5 + 0.8 * std::clamp(S.sharp, 0.0, 1.0);
-    auto outline = [&](double th) {                          // (the union of m circles round the middle: how far it reaches at th, × the half-width)
-      if (m < 2) return 1.0; double best = 0;
-      for (int j = 0; j < m; j++) { const double d = th - 2 * PI * j / m, s = std::sin(d), q = rad * rad - off * off * s * s; if (q >= 0) best = std::max(best, off * std::cos(d) + std::sqrt(q)); }
-      return best; };
-    std::vector<double> OL; for (int j = 0; j < MB; j++) OL.push_back(outline(2 * PI * j / MB));
-    for (int k = 0; k < segs; k++) {
-      const double x0 = k; const int f0 = o.m.faceCount(); std::vector<std::vector<int>> R; std::vector<Vec3> mid;
-      auto tA = [&](double a) { return tOf(x0 + a * span); };
-      double big = 0;
-      for (int i = 1; i <= along; i++) {
-        const double a = double(i) / (along + 1), t = tA(a), ph = k * twr + (a - 0.5) * spin;
-        const double r0 = Rat(t) * (0.85 + 0.3 * bulge) * 1.12 * Tat(t) * envLobe(t) * std::pow(std::max(0.0, std::sin(PI * a)), bodyP); big = std::max(big, r0);
-        std::vector<int> ring; for (int j = 0; j < MB; j++) { const double th = 2 * PI * j / MB + ph, r = r0 * OL[size_t(j)]; ring.push_back(vert(world(Vec3(r * std::cos(th), r * std::sin(th), t * len)), t)); }
-        R.push_back(std::move(ring)); mid.push_back(world(Vec3(0, 0, t * len))); }
-      if (big < W * 1e-4) { continue; }
-      const double ta = tA(0), tb = tA(1); const int t0 = vert(world(Vec3(0, 0, ta * len)), ta), t1 = vert(world(Vec3(0, 0, tb * len)), tb);
-      mid.insert(mid.begin(), world(Vec3(0, 0, ta * len))); mid.push_back(world(Vec3(0, 0, tb * len)));
-      auto V = [&](int i) { return float(i) / float(along + 1); };
-      for (int j = 0; j < MB; j++) { const int j1 = (j + 1) % MB; const float u0 = float(j) / MB, u1 = float(j + 1) / MB;
-        o.face({t0, R[0][size_t(j)], R[0][size_t(j1)]}, {{(u0 + u1) / 2, 0}, {u0, V(1)}, {u1, V(1)}}, gS);
-        for (int i = 0; i + 1 < along; i++) o.face({R[size_t(i)][size_t(j)], R[size_t(i + 1)][size_t(j)], R[size_t(i + 1)][size_t(j1)], R[size_t(i)][size_t(j1)]}, {{u0, V(i + 1)}, {u0, V(i + 2)}, {u1, V(i + 2)}, {u1, V(i + 1)}}, gS);
-        o.face({t1, R[size_t(along - 1)][size_t(j1)], R[size_t(along - 1)][size_t(j)]}, {{(u0 + u1) / 2, 1}, {u1, V(along)}, {u0, V(along)}}, gS); }
-      o.orientOut(f0, [&](const Vec3& p) { size_t bi = 0; double bd = 1e300; for (size_t q = 0; q < mid.size(); q++) { const double d = (mid[q] - p).lengthSq(); if (d < bd) { bd = d; bi = q; } } return mid[bi]; });
-      out.lobes++;
-    }
-  }
-
-  // the core: a tube along the middle, inside the lobes; at a connector end it widens onto the connector's ring (or the
-  // given lock's end loop — that loop's points are its last ring), at a point end it closes to the tip
-  if (S.coreOn || shared[0] || shared[1]) {
-    const int gC = o.group(QObject::tr("Core")), f0 = o.m.faceCount(), M = std::clamp(around * 2, 8, 64);
-    struct Ang { std::vector<double> th, r, ax; std::vector<Vec3> exact; std::vector<int> ord; bool loop = false; };
-    auto uniformSet = [&] { Ang A; for (int j = 0; j < M; j++) A.th.push_back(2 * PI * j / M); return A; };
-    auto loopSet = [&](int e, const std::vector<Vec3>& L) {
-      Ang A; A.loop = true; const Frame f = c.frameAt(e); std::vector<std::pair<double, int>> idx;
-      for (size_t q = 0; q < L.size(); q++) { const Vec3 d = L[q] - f.p; double a = std::atan2(d.dot(f.N), d.dot(f.B)); if (a < 0) a += 2 * PI; idx.push_back({a, int(q)}); }
-      std::sort(idx.begin(), idx.end());
-      for (auto& [a, q] : idx) { const Vec3 d = L[size_t(q)] - f.p; A.th.push_back(a); A.r.push_back(std::hypot(d.dot(f.B), d.dot(f.N))); A.ax.push_back(d.dot(f.T)); A.exact.push_back(L[size_t(q)]); A.ord.push_back(q); }
-      return A; };
-    const Ang set0 = L0 && shared[0] && L0->size() >= 3 ? loopSet(0, *L0) : uniformSet(), set1 = L1 && shared[1] && L1->size() >= 3 ? loopSet(1, *L1) : uniformSet();
-    const bool same = !set0.loop && !set1.loop;
-    std::vector<double> G[2]; for (int e = 0; e < 2; e++) G[e] = c.ends[e].on ? c.ends[e].C : segOutline(c, S, e);
-    const int NRc = std::clamp(std::max(int(std::lround(X * std::max(2, along / 2))) + 2 * along, int(std::ceil(along / conv))), 16, 3000);
-    // (Core on — one tube the whole length; off — only a collar at each connector end: from its ring into the braid,
-    // closing to a point inside the lobes)
-    struct Piece { double t0, t1; int e; };
-    std::vector<Piece> pieces; const double Lc = std::min(0.45, conv * 1.6);
-    if (S.coreOn) pieces.push_back({0, 1, -1});
-    else { if (shared[0]) pieces.push_back({0, Lc, 0}); if (shared[1]) pieces.push_back({1 - Lc, 1, 1}); }
-    std::vector<Vec3> spine; std::vector<std::vector<int>> endRows[2];
-    for (const Piece& P : pieces) {
-      const int NR = std::max(along + 4, int(std::lround(NRc * (P.t1 - P.t0))) + 1);
-      std::vector<std::vector<int>> CR; std::vector<const Ang*> AS; std::vector<double> rmean;
-      for (int i = 0; i < NR; i++) {
-        const double t = P.t0 + (P.t1 - P.t0) * double(i) / (NR - 1); const Ang& A = P.e == 0 ? set0 : P.e == 1 ? set1 : t <= 0.5 ? set0 : set1; const int eA = P.e >= 0 ? P.e : t <= 0.5 ? 0 : 1;
-        const bool at0 = i == 0 && P.t0 <= 0 && shared[0], at1 = i == NR - 1 && P.t1 >= 1 && shared[1], atEnd = at0 || at1;
-        const Frame f = at0 ? c.frameAt(0) : at1 ? c.frameAt(1) : frameAt(t);
-        double shrink = 1;                                   // (a collar's inner end: closed round, past the gathering)
-        if (P.e == 0 && t > conv) shrink = tipShape((P.t1 - t) / std::max(P.t1 - conv, 1e-9), 1);
-        if (P.e == 1 && t < 1 - conv) shrink = tipShape((t - P.t0) / std::max(1 - conv - P.t0, 1e-9), 1);
-        const double R = Rat(t) * std::max(0.0, S.core) * envCore(t) * shrink;
-        double wsum = 0; for (int e = 0; e < 2; e++) if (shared[e]) wsum += c.endWeight(e, t);
-        std::vector<int> ring; double rs = 0;
-        if (R < W * 1e-7 && wsum <= 0) { const int v = vert(f.p, t); ring.assign(A.th.size(), v); }   // (a point end's tip, a collar's inner end)
-        else for (size_t j = 0; j < A.th.size(); j++) {
-          const double a = A.th[j]; double r = ellipseR(R, R * dr, a), ax = 0;
-          for (int e = 0; e < 2; e++) { if (!shared[e]) continue; const double w = c.endWeight(e, t); if (w <= 0) continue;
-            double re, ae;
-            if (A.loop && e == eA) { re = A.r[j]; ae = A.ax[j]; }
-            else { re = Ctx::polar(G[e], a); ae = c.ends[e].on && !c.ends[e].A.empty() ? Ctx::polar(c.ends[e].A, a) : 0; }
-            r += (re - r) * w; ax += ae * w; }
-          rs += r; ring.push_back(vert(atEnd && A.loop ? A.exact[j] : f.p + f.B * (r * std::cos(a)) + f.N * (r * std::sin(a)) + f.T * ax, t)); }
-        if (at0) endRows[0].push_back(ring);
-        if (at1) endRows[1].push_back(ring);
-        CR.push_back(std::move(ring)); AS.push_back(&A); spine.push_back(f.p); rmean.push_back(rs / double(std::max<size_t>(1, A.th.size())));
-      }
-      double rm = 0; for (double r : rmean) rm = std::max(rm, r); const float vs = float(len * (P.t1 - P.t0) / (2 * PI * std::max(rm, 1e-9)));
-      for (int i = 0; i + 1 < NR; i++) {
-        const float v0 = float(i) / (NR - 1) * vs, v1 = float(i + 1) / (NR - 1) * vs; const Ang& A = *AS[size_t(i)]; const Ang& B = *AS[size_t(i + 1)];
-        const auto& ra = CR[size_t(i)]; const auto& rb = CR[size_t(i + 1)];
-        if (&A == &B || same) {
-          const int k = int(ra.size());
-          for (int j = 0; j < k; j++) { const int j1 = (j + 1) % k; const float u0 = float(A.th[size_t(j)] / (2 * PI)), u1 = j1 ? float(A.th[size_t(j1)] / (2 * PI)) : 1.f;
-            o.face({ra[size_t(j)], ra[size_t(j1)], rb[size_t(j1)], rb[size_t(j)]}, {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}}, gC); }
-          continue; }
-        // (two rings of different points: zipped by their angles — inside the lobes, out of sight)
-        const int na = int(ra.size()), nb = int(rb.size()); int ia = 0, ib = 0;
-        auto angA = [&](int q) { return A.th[size_t(q % na)] + 2 * PI * (q / na); }; auto angB = [&](int q) { return B.th[size_t(q % nb)] + 2 * PI * (q / nb); };
-        while (ia < na || ib < nb) {
-          const bool stepA = ib >= nb || (ia < na && angA(ia + 1) < angB(ib + 1));
-          if (stepA) { o.face({ra[size_t(ia % na)], ra[size_t((ia + 1) % na)], rb[size_t(ib % nb)]}, {{float(angA(ia) / (2 * PI)), v0}, {float(angA(ia + 1) / (2 * PI)), v0}, {float(angB(ib) / (2 * PI)), v1}}, gC); ia++; }
-          else { o.face({ra[size_t(ia % na)], rb[size_t((ib + 1) % nb)], rb[size_t(ib % nb)]}, {{float(angA(ia) / (2 * PI)), v0}, {float(angB(ib + 1) / (2 * PI)), v1}, {float(angB(ib) / (2 * PI)), v1}}, gC); ib++; }
-        }
-      }
-    }
-    for (int e = 0; e < 2; e++) {
-      if (!shared[e] || endRows[e].empty()) continue; const auto& R = endRows[e].front(); const Ang& A = e ? set1 : set0;
-      out.endRing[e].assign(R.size(), -1); for (size_t j = 0; j < R.size(); j++) out.endRing[e][A.loop ? size_t(A.ord[j]) : j] = R[j];
-      if (c.P.caps && !A.loop && std::set<int>(R.begin(), R.end()).size() >= 3) {   // (Close the cut ends: an n-gon over the ring)
-        std::vector<int> f(R.begin(), R.end()); std::vector<std::array<float, 2>> uv; for (size_t j = 0; j < R.size(); j++) uv.push_back({0.5f + 0.5f * float(std::cos(A.th[j])), 0.5f + 0.5f * float(std::sin(A.th[j]))});
-        if (!e) { std::reverse(f.begin(), f.end()); std::reverse(uv.begin(), uv.end()); } o.face(f, uv, gC); }
-    }
-    o.orientOut(f0, [&](const Vec3& p) { size_t bi = 0; double bd = 1e300; for (size_t k = 0; k < spine.size(); k++) { const double d = (spine[k] - p).lengthSq(); if (d < bd) { bd = d; bi = k; } } return spine[bi]; });
-  }
-  out.mesh = std::move(o.m); out.t = std::move(vt);
-  return out;
+QString setLoop(Scene& sc, const CurveCache& cc, int id, bool on, const Vec3& center) {
+  Item* b = sc.item(id); if (!b || b->type != ItemType::Braid) return QObject::tr("!Select a braid");
+  QJsonObject p = b->raw.value("p").toObject(); p.insert("loop", on); b->raw.insert("p", p);
+  if (Item* c = sc.item(b->raw.value("src").toInt(-1))) { c->closed = on; c->raw.insert("closed", on); }
+  updateConnectors(sc, cc, id, center);
+  return on ? QObject::tr("The braid closed into a ring: its curve closed, its end stitched to its start, no connectors") : QObject::tr("The braid opened: its curve open again, its connectors made");
 }
 
 }  // namespace hm::braid

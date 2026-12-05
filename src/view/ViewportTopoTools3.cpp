@@ -1,7 +1,8 @@
 // The Topology room's shaping and cleaning tools (the others: ViewportTopoTools.cpp, ViewportTopoTools2.cpp):
 //  Edge Shaper — selects as the Select Cursor; a drag in empty space shapes the selected chains of edges by how far it
 //   goes (→): LMB — even spacing, the shape kept; RMB — Edge Flow (each vertex where the edges across it carry on
-//   smoothly); Shift+LMB — flat on a plane (the chain's ends on it; three vertices picked — the plane through them);
+//   smoothly); Shift+LMB — flat on a plane (the chain's ends on it; three vertices picked — the plane through them;
+//   the options: a scene plane XY / XZ / YZ instead, through the middle of what is flattened);
 //   Shift+RMB — straight (Straighten).
 //  Slide — selects as the Select Cursor; a drag in empty space slides the selected vertices along their edges: LMB
 //   proportionally (the same share of each edge), RMB in parallel (the same distance).
@@ -10,6 +11,7 @@
 //   drag — the weld distance's circle), Collapse Edge, Relax (Ctrl+R), Snap to the references, Mirror (by an axis,
 //   round it, a kaleidoscope, half a flower) and the group with a virtual symmetry.
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include "scene/Subdiv.h"
 #include "ui/Pie.h"
 #include "view/SceneGeometry.h"
@@ -85,6 +87,8 @@ bool Viewport::shapePress(const QPointF& mp, bool rmb, bool shift, bool ctrl) {
     if (auto r = tPick(mp, topoMeshes()); r && r->m != m) { tNormalsCopy(r->m); return true; }
     ui::toast(tr("Copy normals: click another mesh — try again from the menu")); return true;
   }
+  if (tool_ == "tnormals" && tt_.arm == "naxis") {                // (03.12, Tube: the axis drawn as it is seen — on the plane through the selection's middle)
+    tt_.arm.clear(); tt_.m = m; tt_.press = mp; tt_.moved = false; tt_.axisScr = {mp}; tt_.drag = 17; td_ = {}; td_.type = 20; drag_ = Drag::Topo; return true; }
   if (tool_ == "tnormals" && tt_.arm != "nturn") return false;
   if (tool_ == "tnormals") tt_.arm.clear();
   if (ctrl && !rmb && (tool_ == "tshaper" || tool_ == "tslide" || tool_ == "tnormals")) return false;   // (Ctrl + LMB: the selection, as the Cursor)
@@ -118,6 +122,14 @@ bool Viewport::shapePress(const QPointF& mp, bool rmb, bool shift, bool ctrl) {
   // Shift: flat on the plane the rim lies nearest, the grid evened out on it; RMB: every line of edges across it a smooth
   // curve (each vertex at its share along it — as a Smooth EdgeChain curve on each line, all at once); LMB: a smooth
   // surface spanned by the rim (each inner vertex the middle of its neighbours, till it settles) ----
+  // (Flat on a scene plane — the options: XY / XZ / YZ in place of the plane the edges lie nearest; it goes through their
+  // middle; the mesh's own matrix taken into account — its normal and that middle in the mesh's coordinates)
+  const QString sp = ttools.shapePlane; const bool scenePl = sp == "xy" || sp == "xz" || sp == "yz";
+  const Affine Mw = meshmods::meshMatrix(*scene_, *it); const Vec3 nW = sp == "xy" ? Vec3(0, 0, 1) : sp == "xz" ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
+  Vec3 nSc(nW.dot(Mw.lin(Vec3(1, 0, 0))), nW.dot(Mw.lin(Vec3(0, 1, 0))), nW.dot(Mw.lin(Vec3(0, 0, 1))));
+  if (nSc.lengthSq() > 0) nSc = nSc.normalized(); else nSc = Vec3(0, 1, 0);
+  auto midOf = [](const std::vector<Vec3>& P) { Vec3 c; for (auto& p : P) c += p; return c * (1.0 / double(std::max<size_t>(1, P.size()))); };
+  const QString plName = scenePl ? sp.toUpper() : QString();
   std::set<int> polyS; const char key0 = tKey();
   if (tsel_.id == m) {
     if (key0 == 'f') polyS.insert(tsel_.f.begin(), tsel_.f.end());
@@ -136,7 +148,7 @@ bool Viewport::shapePress(const QPointF& mp, bool rmb, bool shift, bool ctrl) {
     auto relax = [&](int n, const Vec3* o, const Vec3* nrm) { for (int it2 = 0; it2 < n; it2++) for (int v : in) { Vec3 s; int c = 0; for (int w : A[size_t(v)]) { s += X[size_t(w)]; c++; } if (!c) continue;
         Vec3 p = s * (1.0 / c); if (o) p = p - *nrm * (p - *o).dot(*nrm); X[size_t(v)] = p; } };
     if (shift) { std::vector<Vec3> R; Vec3 o; for (int v : rim) { R.push_back(B.pos[size_t(v)]); o += B.pos[size_t(v)]; } o = o * (1.0 / double(std::max<size_t>(1, R.size())));
-      Vec3 nrm = planeNormal(R, o); if (nrm.lengthSq() <= 0) { ui::toast(tr("The rim lies on a line — no plane")); return true; } nrm = nrm.normalized();
+      Vec3 nrm = scenePl ? nSc : planeNormal(R, o); if (nrm.lengthSq() <= 0) { ui::toast(tr("The rim lies on a line — no plane")); return true; } nrm = nrm.normalized();
       for (int v : in) X[size_t(v)] = B.pos[size_t(v)] - nrm * (B.pos[size_t(v)] - o).dot(nrm);
       relax(300, &o, &nrm); op4 = 2; }                               // (on the plane, the grid evened out — no creases left in it)
     else if (rmb) {                                                   // (the lines: walked from the rim across the inside, straight on through each
@@ -167,7 +179,7 @@ bool Viewport::shapePress(const QPointF& mp, bool rmb, bool shift, bool ctrl) {
     if (tgt.empty()) { ui::toast(tr("Nothing to shape here")); return true; }
     for (auto& [v, p] : tgt) { tt_.verts.push_back(v); tt_.tgt.push_back(p); }
     tt_.shapeOp = op4; tt_.drag = 13; td_ = {}; td_.type = 20; drag_ = Drag::Topo;
-    const char* N[] = {"", "", "Flat", "", "Smooth", "Smooth lines"}; ui::hud(tr("%1 — the rim kept — drag →").arg(tr(N[op4]))); return true;
+    const char* N[] = {"", "", QT_TRANSLATE_NOOP("QObject", "Flat"), "", QT_TRANSLATE_NOOP("QObject", "Smooth"), QT_TRANSLATE_NOOP("QObject", "Smooth lines")}; ui::hud(tr("%1 — the rim kept — drag →").arg(QObject::tr(N[op4]) + (op4 == 2 && scenePl ? " " + plName : QString()))); return true;
   }
   // ---- Edge Shaper: the selected chains, each vertex's target at full strength ----
   std::vector<tedit::EK> es; const char key = tKey();
@@ -180,7 +192,8 @@ bool Viewport::shapePress(const QPointF& mp, bool rmb, bool shift, bool ctrl) {
   std::map<int, Vec3> tgt;
   // (three vertices picked, a plane: through them, the vertices on the shortest ways between them)
   if (op == 2 && key == 'v' && tsel_.id == m && tsel_.v.size() == 3) {
-    std::vector<int> a(tsel_.v.begin(), tsel_.v.end()); const Vec3 o = B.pos[size_t(a[0])]; Vec3 n = (B.pos[size_t(a[1])] - o).cross(B.pos[size_t(a[2])] - o);
+    std::vector<int> a(tsel_.v.begin(), tsel_.v.end()); Vec3 o = B.pos[size_t(a[0])]; Vec3 n = (B.pos[size_t(a[1])] - o).cross(B.pos[size_t(a[2])] - o);
+    if (scenePl) { o = midOf({B.pos[size_t(a[0])], B.pos[size_t(a[1])], B.pos[size_t(a[2])]}); n = nSc; }   // (a scene plane: through their middle)
     if (n.lengthSq() <= 0) { ui::toast(tr("The three vertices are in one line — no plane")); return true; } n = n.normalized();
     for (int k = 0; k < 3; k++) if (auto p = topo::path(*T, B.pos, 'v', a[size_t(k)], a[size_t((k + 1) % 3)])) for (int v : *p) tgt[v] = B.pos[size_t(v)] - n * (B.pos[size_t(v)] - o).dot(n);
   } else {
@@ -207,7 +220,8 @@ bool Viewport::shapePress(const QPointF& mp, bool rmb, bool shift, bool ctrl) {
         }
       } else if (op == 2) {                                         // (flat: the plane holding the chain's ends, nearest the rest)
         Vec3 o = P[0]; Vec3 nrm;
-        if (!ch.closed && n >= 3) { const Vec3 d = (P.back() - P.front()).normalized(); std::vector<Vec3> R; for (auto& p : P) { Vec3 r = p - o; R.push_back(o + (r - d * r.dot(d))); }
+        if (scenePl) { o = midOf(P); nrm = nSc; }                  // (a scene plane: through the chain's middle)
+        else if (!ch.closed && n >= 3) { const Vec3 d = (P.back() - P.front()).normalized(); std::vector<Vec3> R; for (auto& p : P) { Vec3 r = p - o; R.push_back(o + (r - d * r.dot(d))); }
           Vec3 c; for (auto& p : R) c += p; c = c * (1.0 / double(R.size())); Vec3 e1; double best = -1;
           for (auto& p : R) { Vec3 x = p - o; if (x.lengthSq() > best) { best = x.lengthSq(); e1 = x; } }
           nrm = e1.lengthSq() > 0 ? d.cross(e1.normalized()) : planeNormal(P, o); }
@@ -224,7 +238,7 @@ bool Viewport::shapePress(const QPointF& mp, bool rmb, bool shift, bool ctrl) {
   if (tgt.empty()) { ui::toast(tr("Nothing to shape here")); return true; }
   for (auto& [v, p] : tgt) { tt_.verts.push_back(v); tt_.tgt.push_back(p); }
   tt_.shapeOp = op; tt_.drag = 13; td_ = {}; td_.type = 20; drag_ = Drag::Topo;
-  const char* N[] = {"Even spacing", "Edge Flow", "Flat", "Straight", "Smooth", "Smooth lines"}; ui::hud(tr("%1 — drag →").arg(tr(N[op])));
+  const char* N[] = {QT_TRANSLATE_NOOP("QObject", "Even spacing"), QT_TRANSLATE_NOOP("QObject", "Edge Flow"), QT_TRANSLATE_NOOP("QObject", "Flat"), QT_TRANSLATE_NOOP("QObject", "Straight"), QT_TRANSLATE_NOOP("QObject", "Smooth"), QT_TRANSLATE_NOOP("QObject", "Smooth lines")}; ui::hud(tr("%1 — drag →").arg(QObject::tr(N[op]) + (op == 2 && scenePl ? " " + plName : QString())));
   return true;
 }
 
@@ -232,11 +246,12 @@ void Viewport::shapeMove(const QPointF& mp) {
   const int m = tt_.m; Item* it = m >= 0 ? scene_->item(m) : nullptr; if (!it || !it->base) return;
   const double dx = mp.x() - tt_.press.x(), dy = mp.y() - tt_.press.y(); tt_.moved = tt_.moved || std::hypot(dx, dy) >= 3;
   if (tt_.drag == 16) { ttools.optWeld = std::max(1e-6, std::max(1.0, tt_.adj0 + dx) * worldPerPixelAt(cam_.pivot)); ui::hud(tr("Weld distance: %1 mm").arg(ttools.optWeld * 10, 0, 'g', 3)); overlayRev_++; requestUpdate(); return; }
+  if (tt_.drag == 17) { if (tt_.axisScr.empty() || std::hypot(mp.x() - tt_.axisScr.back().x(), mp.y() - tt_.axisScr.back().y()) > 6) tt_.axisScr.push_back(mp); overlayRev_++; requestUpdate(); return; }
   if (!tt_.moved) return;                                           // (under 3 px: the mesh left as it is — a release then writes no step)
   if (tt_.drag == 13) {
     const double t = std::clamp(dx / 150, 0.0, 1.0); std::vector<Vec3> P = tt_.base;
     for (size_t i = 0; i < tt_.verts.size(); i++) P[size_t(tt_.verts[i])] = tt_.base[size_t(tt_.verts[i])] + (tt_.tgt[i] - tt_.base[size_t(tt_.verts[i])]) * t;
-    topoLive(m, P); const char* N[] = {"Even spacing", "Edge Flow", "Flat", "Straight", "Smooth", "Smooth lines"}; ui::hud(tr("%1: %2%").arg(tr(N[tt_.shapeOp])).arg(int(std::lround(t * 100)))); return;
+    topoLive(m, P); const char* N[] = {QT_TRANSLATE_NOOP("QObject", "Even spacing"), QT_TRANSLATE_NOOP("QObject", "Edge Flow"), QT_TRANSLATE_NOOP("QObject", "Flat"), QT_TRANSLATE_NOOP("QObject", "Straight"), QT_TRANSLATE_NOOP("QObject", "Smooth"), QT_TRANSLATE_NOOP("QObject", "Smooth lines")}; ui::hud(tr("%1: %2%").arg(QObject::tr(N[tt_.shapeOp])).arg(int(std::lround(t * 100)))); return;
   }
   if (tt_.drag == 14) {                                             // (Slide: the lead vertex's side by the drag; the others the way most like it)
     Projector Pr = projector(); const Affine M = meshmods::meshMatrix(*scene_, *it); const QPointF d(dx, dy);
@@ -271,6 +286,7 @@ void Viewport::shapeMove(const QPointF& mp) {
 void Viewport::shapeRelease() {
   const int m = tt_.m; Item* it = m >= 0 ? scene_->item(m) : nullptr; const int kind = tt_.drag; tt_.drag = 0; ui::hud({});
   if (kind == 16) { saveModelPrefs(); overlayRev_++; emit topoState(); return; }
+  if (kind == 17) { const auto s = tt_.axisScr; tt_.axisScr.clear(); overlayRev_++; tubeAxisFromScreen(m, s); return; }
   if (!it || !tt_.moved) { if (kind == 15) tt_.before.reset(); ttTouch(); return; }   // (the normals' source mesh let go too)
   if (kind == 15) { tt_.before.reset(); scene_->revision++; commit(true); emit topoState(); return; }
   topoWrite(m, baseSp(*it)); commit(false); emit topoState(); ttTouch();
@@ -282,7 +298,7 @@ QString Viewport::tReverseNormals() {
   const int m = topoMesh(); Item* it = m >= 0 ? scene_->item(m) : nullptr; if (!it) return "!";
   const PolyMesh& B = *baseOf(*it); MeshEd E = MeshEd::from(B); auto fs = tSelFaces(m); if (fs.empty()) { fs.resize(E.f.size()); std::iota(fs.begin(), fs.end(), 0); }
   for (int f : fs) { auto& F = E.f[size_t(f)]; std::reverse(F.v.begin(), F.v.end()); std::reverse(F.uv.begin(), F.uv.end()); std::reverse(F.n.begin(), F.n.end()); for (auto& q : F.n) q = {-q[0], -q[1], -q[2]}; }
-  return ttDone(m, E, B, tr("Normals reversed: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s"), topoMode == "poly" ? 'f' : 0, fs);
+  return ttDone(m, E, B, tr("Normals reversed: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")), topoMode == "poly" ? 'f' : 0, fs);
 }
 
 // each joined piece of the selected polygons turned one way (as its polygon facing out the most); none selected — all
@@ -309,7 +325,7 @@ QString Viewport::tAlignNormals() {
     for (int f : piece) flipped += turned[size_t(f)];
   }
   if (!flipped) { ui::toast(tr("The normals already face one way")); return "!"; }
-  return ttDone(m, E, B, tr("Normals aligned: %1 polygon%2 turned").arg(flipped).arg(flipped == 1 ? "" : "s"), topoMode == "poly" ? 'f' : 0, fs);
+  return ttDone(m, E, B, tr("Normals aligned: %1 polygon%2 turned").arg(flipped).arg(flipped == 1 ? "" : hm::pl("s")), topoMode == "poly" ? 'f' : 0, fs);
 }
 
 // the averaged normals of the polygons fs (their vertices) as the tool's mode makes them — Smoothed shape, Sphere, Face
@@ -322,6 +338,39 @@ std::map<int, Vec3> Viewport::normTarget(const Item& it, const PolyMesh& d, cons
       for (int k = s + 1; k + 1 < e; k++) avgN += (d.pos[size_t(d.faceVerts[size_t(k)])] - d.pos[size_t(d.faceVerts[size_t(s)])]).cross(d.pos[size_t(d.faceVerts[size_t(k + 1)])] - d.pos[size_t(d.faceVerts[size_t(s)])]); }
     const Vec3 o = c - (avgN.lengthSq() > 0 ? avgN.normalized() : Vec3()) * (r * 0.6);   // (the middle set back inside the shape)
     for (auto& [v, p] : P) vn[v] = (p - o).normalized();
+  } else if (ttools.normMode == "tube") {
+    // (03.12, the tails and the braids: the normals out from the lock's own axis, as a tube's — a curved line through the middle of the
+    //  selection, found by itself (the selection cut into slices along its longest direction, each slice's middle, smoothed) or drawn by
+    //  hand; past the axis' ends they round off as a dome — the tip shades round, not cut off)
+    std::vector<Vec3> A;
+    if (ttools.normAxisM == it.id && ttools.normAxis.size() >= 2) A = ttools.normAxis;
+    else {
+      Vec3 c; for (auto& [v, p] : P) c += p; c = c * (1.0 / double(P.size()));
+      double C[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+      for (auto& [v, p] : P) { const double q[3] = {p.x - c.x, p.y - c.y, p.z - c.z}; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) C[i][j] += q[i] * q[j]; }
+      Vec3 e(0.3, 1, 0.2); for (int it2 = 0; it2 < 40; it2++) { const Vec3 x(C[0][0] * e.x + C[0][1] * e.y + C[0][2] * e.z, C[1][0] * e.x + C[1][1] * e.y + C[1][2] * e.z, C[2][0] * e.x + C[2][1] * e.y + C[2][2] * e.z); if (x.lengthSq() < 1e-30) break; e = x.normalized(); }
+      double t0 = 1e300, t1 = -1e300; for (auto& [v, p] : P) { const double t = (p - c).dot(e); t0 = std::min(t0, t); t1 = std::max(t1, t); }
+      const double sm = std::clamp(ttools.normSmooth, 0.0, 1.0);
+      const int K = std::clamp(int(std::lround(4 + (1 - sm) * 14)), 2, std::max(2, int(P.size() / 6)));
+      std::vector<Vec3> sumB(static_cast<size_t>(K)); std::vector<double> cntB(static_cast<size_t>(K), 0.0);
+      for (auto& [v, p] : P) { const int b = std::clamp(int((((p - c).dot(e)) - t0) / std::max(1e-12, t1 - t0) * K), 0, K - 1); sumB[size_t(b)] += p; cntB[size_t(b)] += 1; }
+      for (int b = 0; b < K; b++) if (cntB[size_t(b)] > 0) A.push_back(sumB[size_t(b)] * (1.0 / cntB[size_t(b)]));
+      for (int pass = 0; pass < 2 && A.size() > 2; pass++) { const std::vector<Vec3> B0 = A; for (size_t i = 1; i + 1 < A.size(); i++) A[i] = (B0[i - 1] + B0[i] * 2.0 + B0[i + 1]) * 0.25; }
+      if (A.size() < 2) A = {c - e * ((t1 - t0) * 0.5), c + e * ((t1 - t0) * 0.5)};
+      else {                                                         // (the slices' middles stop half a slice short: the axis carried on to the lock's own ends — the dome only past them)
+        auto reach = [&](Vec3& end, const Vec3& prev, double tEnd) { const Vec3 dir = end - prev; const double dt = dir.dot(e); if (std::abs(dt) < 1e-12) return; const double k = (tEnd - (end - c).dot(e)) / dt; if (k > 0) end = end + dir * k; };
+        reach(A.back(), A[A.size() - 2], t1); reach(A.front(), A[1], t0); }
+    }
+    tubeAxisShow_ = A; tubeAxisShowM_ = it.id;
+    Vec3 avgN; for (int f : fs) { const int s = d.faceStart[size_t(f)], e2 = d.faceStart[size_t(f) + 1];
+      for (int k = s + 1; k + 1 < e2; k++) avgN += (d.pos[size_t(d.faceVerts[size_t(k)])] - d.pos[size_t(d.faceVerts[size_t(s)])]).cross(d.pos[size_t(d.faceVerts[size_t(k + 1)])] - d.pos[size_t(d.faceVerts[size_t(s)])]); }
+    const Vec3 fb = avgN.lengthSq() > 0 ? avgN.normalized() : Vec3(0, 1, 0);
+    for (auto& [v, p] : P) { double bd = 1e300; Vec3 q, tg; bool end = false;
+      for (size_t i = 0; i + 1 < A.size(); i++) { const Vec3 ab = A[i + 1] - A[i]; const double L2 = ab.lengthSq(); if (L2 < 1e-24) continue;
+        const double s0 = (p - A[i]).dot(ab) / L2, s = std::clamp(s0, 0.0, 1.0); const Vec3 x = A[i] + ab * s; const double dd = (p - x).lengthSq();
+        if (dd < bd) { bd = dd; q = x; tg = ab * (1.0 / std::sqrt(L2)); end = (i == 0 && s0 < 0) || (i + 2 == A.size() && s0 > 1); } }
+      Vec3 r = p - q; if (!end) r = r - tg * r.dot(tg);
+      vn[v] = r.lengthSq() > 1e-24 ? r.normalized() : fb; }
   } else if (ttools.normMode == "face") {
     // (a stylised face's normals, as game faces have them: the normals of a game face (FaceTemplate.inc — the flat cheeks,
     // the nose's sides turned sharply away, the chin's underside down: the shadow's ">" by the nose) laid over this face
@@ -425,16 +474,31 @@ QString Viewport::tNormalsSmooth() {
     std::vector<char> a(size_t(d.faceCount()), 0); for (int f : fs) if (f < d.faceCount()) a[size_t(f)] = 1; const QString enc = topo::smEnc(a);
     QJsonArray sets = it->raw.value("selSets").toArray(); int at = -1, k = 1;
     for (int i = 0; i < sets.size(); i++) { const QJsonObject o = sets[i].toObject(); if (!o.value("sg").toBool()) continue; if (o.value("d").toString() == enc) at = i; else k++; }
-    const QString how = ttools.normMode == "sphere" ? tr("sphere") : ttools.normMode == "face" ? tr("face, nose %1%").arg(int(std::lround(ttools.normNose * 100))) : tr("smooth %1%").arg(int(std::lround(std::clamp(ttools.normSmooth, 0.0, 1.0) * 100)));
+    const QString how = ttools.normMode == "sphere" ? tr("sphere") : ttools.normMode == "tube" ? tr("tube") : ttools.normMode == "face" ? tr("face, nose %1%").arg(int(std::lround(ttools.normNose * 100))) : tr("smooth %1%").arg(int(std::lround(std::clamp(ttools.normSmooth, 0.0, 1.0) * 100)));
     const QString name = (at >= 0 ? sets[at].toObject().value("name").toString().section(" · ", 0, 0) : QString("Normals %1").arg(k)) + " · " + how;
     const QJsonObject o{{"k", "f"}, {"n", d.faceCount()}, {"d", enc}, {"name", name}, {"sg", true}};
     if (at >= 0) sets[at] = o; else sets.append(o); it->raw.insert("selSets", sets); }
   scene_->revision++; commit(true); emit topoState();
   tt_.lastOp = "nsmooth"; tt_.lastM = m; tt_.lastAfter = nb; tt_.lastSel = tsel_;
-  const QString msg = ttools.normMode == "sphere" ? tr("Normals as a sphere's: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s")
-                    : ttools.normMode == "face" ? tr("Normals of a stylised face: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s")
-                                                  : tr("Normals of the smoothed shape: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s");
+  const QString msg = ttools.normMode == "sphere" ? tr("Normals as a sphere's: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s"))
+                    : ttools.normMode == "tube" ? tr("Normals as a tube's round its axis: %1 polygon%2%3").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")).arg(ttools.normAxisM == m && ttools.normAxis.size() >= 2 ? tr(" (the axis drawn by hand)") : QString())
+                    : ttools.normMode == "face" ? tr("Normals of a stylised face: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s"))
+                                                  : tr("Normals of the smoothed shape: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s"));
   ui::toast(msg); return msg;
+}
+
+// (03.12) the Tube's axis drawn on the screen: each point laid on the plane through the selection's middle, facing the camera — the axis
+// where it is seen; kept for this mesh and the normals made at once
+void Viewport::tubeAxisFromScreen(int m, const std::vector<QPointF>& scr) {
+  Item* it = m >= 0 ? scene_->item(m) : nullptr; if (!it) return;
+  if (scr.size() < 2) { ui::toast(tr("Draw the axis along the lock: a line, not a click")); return; }
+  const PolyMesh& B = *baseOf(*it); const Affine M = meshmods::meshMatrix(*scene_, *it), Mi = M.inverse();
+  const auto fs = tSelFaces(m); if (fs.empty()) { ui::toast(tr("Select the lock's polygons first, then draw its axis")); return; }
+  Vec3 c; int n = 0; for (int f : fs) for (int k = B.faceStart[size_t(f)]; k < B.faceStart[size_t(f) + 1]; k++) { c += M.apply(B.pos[size_t(B.faceVerts[size_t(k)])]); n++; }
+  c = c * (1.0 / std::max(1, n)); const Vec3 nrm = cam_.dir();
+  std::vector<Vec3> A; for (const QPointF& p : scr) { const Ray r = ray(p); if (const auto h = planeHit(r, c, nrm)) A.push_back(Mi.apply(*h)); }
+  if (A.size() < 2) { ui::toast(tr("The axis could not be laid: draw it over the lock")); return; }
+  ttools.normAxis = A; ttools.normAxisM = m; ttools.normMode = "tube"; emit topoState(); tNormalsSmooth();
 }
 
 // ---------- the normals brush ----------
@@ -565,7 +629,7 @@ QString Viewport::tCollapseEdges() {
   std::vector<int> to(E.pos.size(), -1), keep;
   for (auto& [r, vs0] : grp) { std::set<int> vs(vs0.begin(), vs0.end()); Vec3 c; for (int v : vs) c += E.pos[size_t(v)]; E.pos[size_t(r)] = c * (1.0 / double(vs.size())); for (int v : vs) if (v != r) to[size_t(v)] = r; keep.push_back(r); }
   E.weld(to);
-  return ttDone(m, E, B, tr("Collapsed: %1 edge%2 → %3 vert%4").arg(es.size()).arg(es.size() == 1 ? "" : "s").arg(grp.size()).arg(grp.size() == 1 ? "ex" : "ices"), tKey() == 'v' ? 'v' : 0, keep);   // (the mode stays: from edges or polygons — no switch to vertices)
+  return ttDone(m, E, B, tr("Collapsed: %1 edge%2 → %3 vert%4").arg(es.size()).arg(es.size() == 1 ? "" : hm::pl("s")).arg(grp.size()).arg(grp.size() == 1 ? "ex" : "ices"), tKey() == 'v' ? 'v' : 0, keep);   // (the mode stays: from edges or polygons — no switch to vertices)
 }
 
 QString Viewport::tSnapToGeom() {
@@ -688,7 +752,7 @@ QString Viewport::tOptimize() {
       E.removeFaces(del); for (int f : kept) E.orient(f - shift[size_t(f)]); } }
   if (!welded && !gone && !doubled && !inner && !unused && !shortF) { ui::toast(tr("Nothing to optimize — no points in one place (within %1 mm), no unused points, no polygons of one or two points, no doubled polygons").arg(ttools.optWeld * 10, 0, 'g', 3)); return "!"; }
   QStringList did; did << tr("%1 points welded").arg(welded); if (unused) did << tr("%1 unused points out").arg(unused); if (shortF) did << tr("%1 polygons of one or two points out").arg(shortF);
-  if (doubled) did << tr("%1 doubled polygon%2 out").arg(doubled).arg(doubled == 1 ? "" : "s"); if (inner) did << tr("%1 inner wall polygons out").arg(inner); if (gone) did << tr("%1 taken out of the sides").arg(gone);
+  if (doubled) did << tr("%1 doubled polygon%2 out").arg(doubled).arg(doubled == 1 ? "" : hm::pl("s")); if (inner) did << tr("%1 inner wall polygons out").arg(inner); if (gone) did << tr("%1 taken out of the sides").arg(gone);
   return ttDone(m, E, B, tr("Optimized: ") + did.join(", "));
 }
 
@@ -736,6 +800,20 @@ int addCopies(MeshEd& E, const std::vector<int>& faces, const std::vector<Affine
     { const auto was = E.crease; for (auto& [e, w] : was) { auto a = map.find(e.first), b = map.find(e.second); if (a != map.end() && b != map.end() && a->second != b->second) E.crease[tedit::ek(a->second, b->second)] = w; } }
     if (vmaps) vmaps->push_back(map);
   }
+  return made;
+}
+// (an Array's cap made real: another mesh's polygons put into E at the world placement W — its points welded onto E's
+// within eps, its polygons in E's first polygroup)
+int appendCap(MeshEd& E, const PolyMesh& C, const Affine& W, const Affine& M, double eps) {
+  const Affine Mi = M.inverse(); const bool flip = W.det() < 0; std::vector<int> map(C.pos.size(), -1); const int n0 = int(E.pos.size());
+  for (size_t v = 0; v < C.pos.size(); v++) { const Vec3 w = W.apply(C.pos[v]); int hit = -1; double hd = eps;
+    for (int q = 0; q < n0; q++) { const double d = M.apply(E.pos[size_t(q)]).distanceTo(w); if (d <= hd) { hd = d; hit = q; } }
+    map[v] = hit >= 0 ? hit : E.addVert(Mi.apply(w)); }
+  int made = 0; const bool cuv = C.cornerUV.size() == C.faceVerts.size();
+  for (int fi = 0; fi < C.faceCount(); fi++) { MeshEd::F F; const int a0 = C.faceStart[size_t(fi)], e0 = C.faceStart[size_t(fi) + 1];
+    for (int q = a0; q < e0; q++) { F.v.push_back(map[size_t(C.faceVerts[size_t(q)])]); if (E.hasUV) { tedit::UVx u{}; if (cuv) { u[0] = C.cornerUV[size_t(q)][0]; u[1] = C.cornerUV[size_t(q)][1]; } F.uv.push_back(u); } if (E.hasN) F.n.push_back({0, 0, 0}); }
+    if (flip) { std::reverse(F.v.begin(), F.v.end()); std::reverse(F.uv.begin(), F.uv.end()); }
+    std::set<int> chk(F.v.begin(), F.v.end()); if (chk.size() < 3) continue; F.g = E.f.empty() ? 0 : E.f[0].g; E.f.push_back(F); made++; }
   return made;
 }
 }  // namespace
@@ -787,6 +865,29 @@ QString Viewport::tMirrorMesh() {
   return ttDone(m, E, B, tr("Mirror: %1 — %2 polygons, the seam welded").arg(what).arg(made));
 }
 
+int Viewport::arrayGroupOf(int item) const {
+  for (const Item* x = scene_->item(item); x; x = x->parent >= 0 ? scene_->item(x->parent) : nullptr) if (x->type == ItemType::Group && x->raw.value("array").isObject()) return x->id;
+  return -1;
+}
+// the selected meshes into a new group with an Array: its copies only shown — Apply makes them real. The step: the
+// meshes' own size along Y (one after another, touching), a mirror on X for every second one
+QString Viewport::arrayCreate() {
+  std::vector<int> ms; for (int id : sel_.items) if (const Item* x = scene_->item(id); x && x->type == ItemType::IMesh) ms.push_back(id);
+  double lo = 1e300, hi = -1e300;
+  for (int id : ms) if (const Item* x = scene_->item(id); x && x->base) { const Affine M = meshmods::meshMatrix(*scene_, *x); for (const Vec3& p : x->base->pos) { const double y = M.apply(p).y; lo = std::min(lo, y); hi = std::max(hi, y); } }
+  const double step = hi > lo ? -(hi - lo) : -1.0; QString msg;
+  runEdit([&](Scene& s, Selection& sel, const CurveCache&) -> QString {
+    const int parent = !ms.empty() && s.item(s.item(ms[0])->parent) ? s.item(ms[0])->parent : meshesGroup(s);
+    Item& g = s.addItem(ItemType::Group, parent, tr("Array group")); g.expanded = true;
+    g.raw = QJsonObject{{"sym", QJsonValue()}, {"guides", "hide"}, {"conv", QJsonValue()}, {"guidesGroup", false}, {"meshesGroup", false}, {"importGroup", false},
+                        {"labels", QJsonValue()}, {"guidesOff", false}, {"logic", 2}, {"view", QJsonValue()}, {"side", "scene"}, {"spos", QJsonValue()},
+                        {"array", QJsonObject{{"along", 1}, {"step", step}, {"mirror", true}, {"axis", 0}, {"count", 7}, {"center", true}, {"weld", true}, {"weldDist", 0.001}}}};
+    const int gid = g.id;
+    for (int id : ms) { s.removeFromParent(id); s.item(id)->parent = gid; s.item(gid)->children.push_back(id); }
+    sel.items = {gid}; msg = ms.empty() ? tr("An empty Array group: drag meshes into it in the outliner") : tr("An Array group: its copies are only shown — Apply in its settings makes them real"); return msg;
+  });
+  return msg;
+}
 int Viewport::vsymGroupOf(int item) const {
   for (const Item* x = scene_->item(item); x; x = x->parent >= 0 ? scene_->item(x->parent) : nullptr) if (x->type == ItemType::Group && x->raw.value("vsym").isObject()) return x->id;
   return -1;
@@ -811,20 +912,33 @@ QString Viewport::vsymCreate(const QString& type) {
 }
 
 QString Viewport::vsymApply(int group) {
-  Item* g = scene_->item(group); if (!g || !g->raw.value("vsym").isObject()) { ui::toast(tr("Select a group with a virtual symmetry")); return "!"; }
-  const auto Ts = meshmods::vsymWorld(*scene_, *g);                // (about the group's frame: its own point / axes, or its object's gizmo)
+  Item* g = scene_->item(group); const bool arr = g && g->raw.value("array").isObject();
+  if (!g || (!arr && !g->raw.value("vsym").isObject())) { ui::toast(tr("Select a group with a virtual symmetry or an Array")); return "!"; }
   std::vector<int> ms; std::function<void(int)> walk = [&](int id) { const Item* x = scene_->item(id); if (!x) return; if (x->type == ItemType::IMesh) ms.push_back(id); for (int c : x->children) walk(c); }; walk(group);
   int made = 0;
-  const QJsonObject vs = g->raw.value("vsym").toObject(); const bool sides = !meshmods::vsymSides(vs).empty();
+  const QJsonObject vs = arr ? g->raw.value("array").toObject() : g->raw.value("vsym").toObject(); const bool sides = !arr && !meshmods::vsymSides(vs).empty();
   const Affine G = meshmods::vsymFrame(*scene_, *g), Gi = G.inverse(); const double wd = vs.value("weld").toBool(true) ? vs.value("weldDist").toDouble(0.05) : 0.0;
+  // (nested groups: a mesh's copies are every mix of the groups from it up to this one — the inner ones made real with it,
+  // their modifier taken off; the groups outside stay as they are)
+  std::set<int> innerMods;
   for (int m : ms) { Item* it = scene_->item(m); if (!it || !it->base) continue; const PolyMesh& B = *it->base; MeshEd E = MeshEd::from(B); const Affine M = meshmods::meshMatrix(*scene_, *it), Mi = M.inverse();
-    if (sides) {                                                // (Mirror by sides: the seam welded onto the planes, the other sides' polygons out)
+    auto chain = meshmods::modChain(*scene_, *it, -1); size_t cutAt = chain.size(); for (size_t i = 0; i < chain.size(); i++) if (chain[i]->id == group) { cutAt = i; break; }
+    if (cutAt == chain.size()) continue;   // (switched off — nothing to make)
+    chain.resize(cutAt + 1); for (size_t i = 0; i < cutAt; i++) innerMods.insert(chain[i]->id);
+    const auto Tm = meshmods::chainWorld(*scene_, chain);
+    if (sides && cutAt == 0) {                                  // (Mirror by sides: the seam welded onto the planes, the other sides' polygons out)
       for (auto& p : E.pos) p = Mi.apply(G.apply(meshmods::vsymWeld(vs, Gi.apply(M.apply(p)))));
       std::vector<char> del(E.f.size(), 0); bool any = false;
       for (size_t f = 0; f < E.f.size(); f++) if (!meshmods::vsymKeep(vs, Gi.apply(M.apply(E.center(int(f)))))) { del[f] = 1; any = true; }
       if (any) E.removeFaces(del); }
-    std::vector<int> fs(E.f.size()); std::iota(fs.begin(), fs.end(), 0); made += addCopies(E, fs, Ts, M, std::max({1e-6, wd, B.bounds().size().length() * 1e-4}));
+    std::vector<int> fs(E.f.size()); std::iota(fs.begin(), fs.end(), 0); made += addCopies(E, fs, Tm, M, std::max({1e-6, wd, B.bounds().size().length() * 1e-4}));
+    // (the caps of every Array in that chain whose first mesh this is — taken by the groups outside it, up to this one)
+    for (size_t i = 0; i < chain.size(); i++) if (chain[i]->raw.value("array").isObject() && meshmods::arrayHost(*scene_, *chain[i]) == m) {
+      std::vector<Affine> C{Affine{}}; for (const Affine& x : meshmods::chainWorld(*scene_, std::vector<const Item*>(chain.begin() + long(i) + 1, chain.end()))) C.push_back(x);
+      for (auto& [cid, T] : meshmods::arrayCaps(*scene_, *chain[i])) if (const Item* c = scene_->item(cid)) { const PolyMesh* CP = c->base ? c->base.get() : c->poly.get(); if (!CP) continue;
+        for (const Affine& cc : C) made += appendCap(E, *CP, Affine::mul(cc, Affine::mul(T, meshmods::meshMatrix(*scene_, *c))), M, std::max({1e-6, wd, B.bounds().size().length() * 1e-4})); } }
     topoWrite(m, std::make_shared<PolyMesh>(E.to(B))); }
+  for (int x : innerMods) if (Item* gi = scene_->item(x)) { gi->raw.remove("array"); gi->raw.remove("vsym"); }   // (made real together with this one)
   { // (made real: the group is of no use any more — its meshes take its place in the outliner)
     const int par = scene_->item(group)->parent; const std::vector<int> kids = scene_->item(group)->children;
     std::vector<int>& to = par >= 0 && scene_->item(par) ? scene_->item(par)->children : scene_->roots;
@@ -834,7 +948,7 @@ QString Viewport::vsymApply(int group) {
     scene_->items.erase(group);
     sel_.items.erase(std::remove(sel_.items.begin(), sel_.items.end(), group), sel_.items.end()); if (sel_.items.empty()) sel_.items = kids; onSelChange(); }
   scene_->revision++; commit(true); emit topoState(); emit sceneEdited();
-  const QString msg = tr("Symmetry made real: %1 polygons in %2 mesh%3").arg(made).arg(ms.size()).arg(ms.size() == 1 ? "" : "es"); ui::toast(msg); return msg;
+  const QString msg = (arr ? tr("Array made real: %1 polygons in %2 mesh%3") : tr("Symmetry made real: %1 polygons in %2 mesh%3")).arg(made).arg(ms.size()).arg(ms.size() == 1 ? "" : hm::pl("es")); ui::toast(msg); return msg;
 }
 
 // the Subdivide tool: the selected polygons (none picked, or Object mode — the whole mesh) split into quads for good
@@ -850,7 +964,7 @@ QString Viewport::tSubdivide() {
   const int ver = tsel_.ver + 1; tsel_ = {}; tsel_.id = m; tsel_.B = R.get(); tsel_.ver = ver;
   if (region) { if (topoMode != "poly") { topoMode = "poly"; updateGizmo(); } tsel_.f.insert(made.begin(), made.end()); }   // (the new polygons stay picked)
   thov_ = {}; tt_.hov = {}; ttTouch(); updateGizmo(); tt_.lastAfter = R; tt_.lastM = m;
-  QString msg = tr("Subdivided (%1, %2 level%3): %4 → %5 polygons%6").arg(ttools.subdSmooth ? tr("smooth") : tr("simple")).arg(done).arg(done == 1 ? "" : "s").arg(before).arg(R->faceCount()).arg(region ? tr(" — the selected ones") : QString());
+  QString msg = tr("Subdivided (%1, %2 level%3): %4 → %5 polygons%6").arg(ttools.subdSmooth ? tr("smooth") : tr("simple")).arg(done).arg(done == 1 ? "" : hm::pl("s")).arg(before).arg(R->faceCount()).arg(region ? tr(" — the selected ones") : QString());
   if (done < ttools.subdLevels) msg += tr(" (stopped short of the levels asked: too many polygons)");
   scene_->revision++; commit(true); emit topoState(); ui::toast(msg); return msg;
 }
@@ -903,7 +1017,7 @@ QString Viewport::subdivReconstruct(int group) {
   { Item* gi = scene_->item(group); QJsonObject sd = gi->raw.value("subdiv").toObject(); sd.insert("level", std::min(6, o.level + 1)); gi->raw.insert("subdiv", sd); }   // (shown as before: one level more)
   scene_->revision++; commit(true); emit topoState(); emit sceneEdited();
   QString msg = tr("Reconstructed one level: %1 → %2 polygons; its detail is level 1 now").arg(before).arg(after);
-  if (stuck) msg += tr(" (%1 mesh%2 could not go lower)").arg(stuck).arg(stuck == 1 ? "" : "es");
+  if (stuck) msg += tr(" (%1 mesh%2 could not go lower)").arg(stuck).arg(stuck == 1 ? "" : hm::pl("es"));
   ui::toast(msg); return msg;
 }
 
@@ -932,7 +1046,7 @@ QString Viewport::subdivApply(int group) {
       scene_->items.erase(group);
       sel_.items.erase(std::remove(sel_.items.begin(), sel_.items.end(), group), sel_.items.end()); if (sel_.items.empty()) sel_.items = kids; onSelChange(); } }
   scene_->revision++; commit(true); emit topoState(); emit sceneEdited();
-  QString msg = tr("Subdivision made real: %1 polygons in %2 mesh%3").arg(polys).arg(meshes).arg(meshes == 1 ? "" : "es");
+  QString msg = tr("Subdivision made real: %1 polygons in %2 mesh%3").arg(polys).arg(meshes).arg(meshes == 1 ? "" : hm::pl("es"));
   if (shortBy) msg += tr(" — %1 of them stopped short of the level (too many polygons)").arg(shortBy);
   ui::toast(msg); return msg;
 }
@@ -942,6 +1056,7 @@ QString Viewport::subdivApply(int group) {
 namespace hm {
 void Viewport::armOnce(const QString& a) {
   tt_.arm = a;
+  if (a == "naxis") { ui::hud(tr("Draw the tube's axis in the viewport: along the lock, from its root to its tip, as you see it"), 4000); return; }
   ui::hud(a == "optpick" ? tr("Drag in the viewport: the weld distance (→ wider)") : a == "nturn" ? tr("Drag in the viewport: the selection's normals turned (←→ round the view's up, ↑↓ round its right)")
                                                                : tr("Click the mesh to copy the normals from"), 4000);
 }

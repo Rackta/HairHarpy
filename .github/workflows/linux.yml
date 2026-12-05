@@ -1,7 +1,7 @@
 # The Linux release: built here on GitHub (Ubuntu 22.04, so it runs on distributions from 2022 on) for every tag v*,
-# and by hand (Actions → Linux release → Run workflow). A tag puts the AppImage, the tar.gz and SHA256SUMS-linux.txt
-# into a draft release of that tag; the Windows files are added to the same draft by hand. Compiler errors show as the
-# run's annotations (.github/gcc-errors.json).
+# and by hand (Actions → Linux release → Run workflow). A tag puts the AppImage, its .zsync (for AppImageUpdate), the
+# tar.gz and SHA256SUMS-linux.txt into a draft release of that tag; the Windows files are added to the same draft by
+# hand. Compiler errors show as the run's annotations (.github/gcc-errors.json).
 name: Linux release
 on:
   push:
@@ -39,6 +39,7 @@ jobs:
           name: HairHarpy-linux
           path: |
             dist/*.AppImage
+            dist/*.AppImage.zsync
             dist/*.tar.gz
             dist/SHA256SUMS-linux.txt
           if-no-files-found: error
@@ -49,5 +50,6 @@ jobs:
           draft: true
           files: |
             dist/*.AppImage
+            dist/*.AppImage.zsync
             dist/*.tar.gz
             dist/SHA256SUMS-linux.txt

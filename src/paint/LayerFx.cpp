@@ -75,6 +75,32 @@ QImage fxShineMap(const FxFrame& F, const float L0[3], const float V0[3], float 
   return m;
 }
 
+
+QImage bakeLight(const QImage& base0, const float* N, const LightBake& o, const QImage& shadow8) {
+  if (base0.isNull() || !N) return {};
+  const QImage base = base0.format() == QImage::Format_ARGB32 ? base0 : base0.convertToFormat(QImage::Format_ARGB32);
+  const int w = base.width(), h = base.height();
+  const QImage sh = shadow8.isNull() ? QImage() : (shadow8.size() == base.size() ? shadow8 : shadow8.scaled(base.size())).convertToFormat(QImage::Format_Grayscale8);
+  float L[3]; fxLight(o.az, o.el, L);
+  const float shade = clamp01(o.shade), soft = clamp01(o.soft), spec = std::max(0.f, o.spec), metal = clamp01(o.metal);
+  const float r = std::clamp(o.rough, 0.02f, 1.f), al2 = (r * r) * (r * r);
+  QImage out(w, h, QImage::Format_ARGB32);
+  rows(h, [&](int y0, int y1) { for (int y = y0; y < y1; y++) { const QRgb* b = reinterpret_cast<const QRgb*>(base.constScanLine(y)); QRgb* q = reinterpret_cast<QRgb*>(out.scanLine(y));
+    const uchar* sr = sh.isNull() ? nullptr : sh.constScanLine(y);
+    for (int x = 0; x < w; x++) { const QRgb c = b[x]; q[x] = c; if (!qAlpha(c)) continue;
+      const size_t i = (size_t(y) * w + x) * 3; float nx = N[i], ny = N[i + 1], nz = N[i + 2]; const float nl0 = std::sqrt(nx * nx + ny * ny + nz * nz); if (nl0 < 1e-6f) continue;
+      nx /= nl0; ny /= nl0; nz /= nl0;
+      const float nl = nx * L[0] + ny * L[1] + nz * L[2];
+      const float lit0 = clamp01((nl + soft) / (1 + soft)); const float inSh = sr ? sr[x] / 255.f : 0.f; const float lit = lit0 * (1 - inSh);
+      const float k = 1 - shade * (1 - lit);
+      const float nh = std::max(0.f, nl); const float d = nh * nh * (al2 - 1) + 1; const float hi = nl > 0 ? std::min(1.f, al2 / std::max(1e-6f, d)) * spec * (1 - inSh) : 0.f;
+      const float cr = qRed(c) / 255.f, cg = qGreen(c) / 255.f, cb = qBlue(c) / 255.f;
+      const float sr2 = 1 + (cr - 1) * metal, sg2 = 1 + (cg - 1) * metal, sb2 = 1 + (cb - 1) * metal;   // (the highlight's colour: white, the metal's own as metal grows)
+      auto ch = [&](float v, float s2) { return int(clamp01(v * k + s2 * hi) * 255 + 0.5f); };
+      q[x] = qRgba(ch(cr, sr2), ch(cg, sg2), ch(cb, sb2), qAlpha(c)); } } });
+  return out;
+}
+
 QImage fxRender(const QImage& a8in, const FxFrame& F, const QJsonObject& fx) {
   const int w = F.w, h = F.h; if (w <= 0 || h <= 0) return {};
   const QImage a8 = a8in.size() == QSize(w, h) ? a8in.convertToFormat(QImage::Format_Grayscale8) : a8in.scaled(w, h).convertToFormat(QImage::Format_Grayscale8);

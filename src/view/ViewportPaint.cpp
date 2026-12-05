@@ -1,6 +1,8 @@
 // The Paint room in the viewport: the map being painted shown on the meshes (Scene::paintView — the texture canvas's picture, on the
 // polygons of the UV set painted in) and the brush on the model itself — the surface under the pointer, its place in that set's UV,
 // handed to the canvas's brush as a point of the texture.
+#include <QElapsedTimer>
+#include "core/Plural.h"
 #include "view/Viewport.h"
 #include "paint/Brush.h"
 #include "scene/MeshMods.h"
@@ -15,6 +17,7 @@
 #include <QDateTime>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QTimer>
 #include <QTabletEvent>
 #include "paint/StrokeTrace.h"
 #include <algorithm>
@@ -48,6 +51,7 @@ double baryIn(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c, double
   const Vec3 q = a * w[0] + b * w[1] + c * w[2];
   return q.distanceTo(p) + out * std::sqrt(std::max(d00, d11));
 }
+std::vector<int> polyToBase(const Item& it);   // (below)
 }  // namespace
 
 // the texture point (0…1 across, 0…1 down — as the picture's rows go) of the surface under a window point: of a mesh's polygon that
@@ -64,11 +68,12 @@ QString Viewport::paintSetUnder(const QPointF& m) const {
   for (size_t k = 0; k < P.uvSetNames.size(); k++) if (bits >> k & 1) return P.uvSetNames[k];
   return {};
 }
-std::optional<QPointF> Viewport::paintUvOfHit(const RayHit& hitIn, double* texelsPerUnit) const {
+std::optional<QPointF> Viewport::paintUvAtSet(const QPointF& m, const QString& set) const { const auto hit = pickSurface(m); if (!hit) return std::nullopt; return paintUvOfHit(*hit, nullptr, &set); }
+std::optional<QPointF> Viewport::paintUvOfHit(const RayHit& hitIn, double* texelsPerUnit, const QString* inSet) const {
   const RayHit* hit = &hitIn;
   const Item* it = scene_->item(hit->itemId); if (!it || it->type != ItemType::IMesh || !it->poly) return std::nullopt;
   const PolyMesh& P = *it->poly; if (P.cornerUV.size() != P.faceVerts.size() || P.cornerUV.empty()) return std::nullopt;
-  const QString& set = scene_->paintView.set; int k = -1;
+  const QString& set = inSet ? *inSet : scene_->paintView.set; int k = -1;
   if (!set.isEmpty()) { for (size_t i = 0; i < P.uvSetNames.size(); i++) if (P.uvSetNames[i] == set) k = int(i); if (k < 0) return std::nullopt; }
   const auto& t2f = triFaces(it->poly);
   // (the polygon: the hit's triangle if it is numbered as the fans are — checked by the point lying on it — else the nearest one looked for)
@@ -105,8 +110,9 @@ bool Viewport::paintPress(QMouseEvent* e) {
   if (keyRoll && e->button() == Qt::LeftButton && cam_.view != "uv") { rollDrag_ = true; rollAt_ = e->position(); rollRaw_ = rollDone_ = 0; return true; }
   // (RMB drag with a painting tool, no modifiers: the brush's size ←→ and opacity ↑↓ — as in 3D-Coat; the ring stays where it began.
   // The room's pie is H held, not the RMB)
-  if (e->button() == Qt::RightButton && paintRing && paintAdjust && (psCtl ? (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) == Qt::ControlModifier : !(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))) {
-    paintAdj_ = true; paintAdjHard_ = psCtl; paintAdjAt_ = paintLast_ = e->position(); paintAdjust(0, {}); return true; }
+  const bool zbCtl = ui::Keymap::get().nav().paint == "zb";      // (ZBrush-like: the RMB is the camera's — Ctrl + it (the pen's button) sizes the brush, as Photoshop's; 30.11)
+  if (e->button() == Qt::RightButton && paintRing && paintAdjust && (psCtl || zbCtl ? (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) == Qt::ControlModifier : !(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))) {
+    paintAdj_ = true; paintAdjHard_ = psCtl || zbCtl; paintAdjAt_ = paintLast_ = e->position(); paintAdjMove_ = 0; paintAdjT_.start(); paintAdjust(0, {}); return true; }
   if (e->button() != Qt::LeftButton) return false;
   paintLast_ = e->position();
   // (a polygon of another UV set under the pointer: that set is shown and painted — the brush goes wherever it is put down)
@@ -114,6 +120,10 @@ bool Viewport::paintPress(QMouseEvent* e) {
   paintInv_ = (e->modifiers() & Qt::ControlModifier) || paintEraserTip();
   if ((e->modifiers() & Qt::ControlModifier) && (e->modifiers() & Qt::ShiftModifier) && paintPickLayer) {   // (Ctrl + Shift + click: the layer painted here taken as the active one)
     if (const auto uv = paintUvAt(e->position())) paintPickLayer(*uv); else ui::toast(tr("Ctrl + Shift + click picks the layer painted under the pointer — click on the model")); return true; }
+  // (30.11 rec, ZBrush-like: "the turn does not work" — with the Fill in hand LMB on empty space said "click a polygon" 11 times; as for
+  //  the brush, it turns the camera there — 3D-Coat's and ZBrush's way)
+  if (!psCtl && !(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) && paintEmptyOrbits && paintEmptyOrbits() && !pickSurface(e->position())) {
+    drag_ = Drag::Orbit; cam_.trackball = ui::Keymap::get().nav().freeTurn(true); return true; }
   if (paintToolInput && paintToolInput(0, e->position(), e->modifiers())) { paintToolDrag_ = true; return true; }   // (a tool other than the brush took it)
   if (!paintOnModel || !paintInput) return false;
   // (LMB on empty space with a painting tool: the camera turns — the 3D-Coat way, the author's most used navigation)
@@ -121,10 +131,13 @@ bool Viewport::paintPress(QMouseEvent* e) {
   // The author's recording: 98 presses beside a lock jerked the camera instead of laying a stroke)
   auto nearModel = [&](const QPointF& p) { if (pickSurface(p)) return true; const double rr = std::clamp(paintRingRadiusPx(), 5.0, 10.0);
     for (double r : {rr * 0.5, rr}) for (int k = 0; k < 8; k++) { const double a = k * 0.785398163; if (pickSurface(p + QPointF(std::cos(a) * r, std::sin(a) * r))) return true; } return false; };
-  if (paintRing && !psCtl && !nearModel(e->position())) { drag_ = Drag::Orbit; cam_.trackball = ui::Keymap::get().nav().rotation == "trackball"; return true; }
+  if (paintRing && !psCtl && !nearModel(e->position())) { drag_ = Drag::Orbit; cam_.trackball = ui::Keymap::get().nav().freeTurn(true); return true; }
   if (const auto ph = pickSurface(e->position())) cam_.pivot = ph->point;   // (the camera turns round where the brush went down last — as 3D-Coat's, whose pivot follows the pen)
   const bool inv = (e->modifiers() & Qt::ControlModifier) || paintEraserTip();   // (Ctrl, or the pen turned over: it erases)
   steady_ = e->position(); steadyOn_ = paintSteadyPx && paintSteadyPx() > 0.005;   // (Steady Stroke: the brush starts where the pointer is)
+  if (paintUnlinked) if (const auto h = pickSurface(e->position())) if (const Item* it = scene_->item(h->itemId); it && it->type == ItemType::IMesh && it->poly) {
+      const auto u = matLibUnlinked(*it); if (!u.empty()) { const int pf = pvPolyFace(*h, *it); const auto map = polyToBase(*it);
+        const int bf = pf < 0 ? -1 : map.empty() ? pf : size_t(pf) < map.size() ? map[size_t(pf)] : -1; if (bf >= 0 && size_t(bf) < u.size() && u[size_t(bf)]) paintUnlinked(it->id); } }
   if (paintProj && paintProj(0, e->position(), inv)) { paintProjDrag_ = true; return true; }   // (laid on the screen, carried into the texture)
   const auto uv = paintUvAt(e->position());
   if (!uv) {                                                    // (off the model: the click selects / the lasso, as ever — a mesh that can't be painted says why)
@@ -143,7 +156,7 @@ void Viewport::tabletEvent(QTabletEvent* e) {
     strace::line("pen", {{"k", e->type() == QEvent::TabletPress ? 0 : e->type() == QEvent::TabletRelease ? 2 : 1}, {"x", g.x()}, {"y", g.y()}, {"p", e->pressure()}, {"tx", e->xTilt()}, {"ty", e->yTilt()},
                          {"rot", e->rotation()}, {"ts", double(e->timestamp())}, {"btn", double(int(e->buttons()))}, {"eraser", e->pointerType() == QPointingDevice::PointerType::Eraser ? 1 : 0}}, "\"w\":\"view\""); }
   penT_ = QDateTime::currentMSecsSinceEpoch(); penEraser_ = e->pointerType() == QPointingDevice::PointerType::Eraser;
-  if (e->type() == QEvent::TabletPress) penDown_ = true; else if (e->type() == QEvent::TabletRelease) penDown_ = false;
+  if (e->type() == QEvent::TabletPress) { penDown_ = true; penUpRecent_ = false; penPressAt_ = e->globalPosition(); } else if (e->type() == QEvent::TabletRelease) { penDown_ = false; penUpRecent_ = true; } else if (!penDown_) penUpRecent_ = false;   // (lifted just now: the events after keep its last pressure)
   if (e->type() != QEvent::TabletRelease) penP_ = std::clamp(float(e->pressure()), 0.f, 1.f);
   paint::g_penTilt = e->type() == QEvent::TabletRelease ? 1.f : std::clamp(float(std::hypot(e->xTilt(), e->yTilt()) / 60.0), 0.f, 1.f);   // (the pen's tilt, for the brush's tilt-driven settings)
   e->ignore();
@@ -151,7 +164,9 @@ void Viewport::tabletEvent(QTabletEvent* e) {
 namespace { constexpr qint64 kPenFresh = 150; }   // (ms: a pen event older than this — the mouse is the one moving now)
 bool Viewport::paintPenNow() const { return penDown_ && QDateTime::currentMSecsSinceEpoch() - penT_ < kPenFresh; }
 bool Viewport::paintEraserTip() const { return penEraser_ && QDateTime::currentMSecsSinceEpoch() - penT_ < kPenFresh; }
-float Viewport::paintPressureNow() const { return !penLine_ && paintPenNow() ? penP_ : 1.f; }
+// (30.11 rec, the author: "the brush's taper does not work" — the pen lifted, the mouse events Qt makes of it still come for a moment
+//  and took the full pressure: every stroke ended in a round full-size dab. The pen's last pressure is kept for them while it is fresh)
+float Viewport::paintPressureNow() const { return !penLine_ && (paintPenNow() || (!penDown_ && QDateTime::currentMSecsSinceEpoch() - penT_ < kPenFresh && penUpRecent_)) ? penP_ : 1.f; }
 // the stroke on the model goes on to a screen point (after Steady Stroke): the projection takes the screen point, the older way the
 // texture point under it
 void Viewport::paintStrokeTo(const QPointF& m) {
@@ -172,14 +187,21 @@ bool Viewport::paintMove(const QPointF& m) {
     const double to = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) ? std::round(rollRaw_ / 15) * 15 : rollRaw_;
     if (std::abs(to - rollDone_) > 1e-6) { rollView(to - rollDone_); rollDone_ = to; }
     return true; }
-  if (paintHoverUv && room() == "paint" && !paintAdj_) paintHoverUv(paintUvAt(m));   // (the brush's place on the model, shown on the texture)
-  if (paintAdj_) { if (paintAdjust) paintAdjust(1, m - paintAdjAt_); overlayRev_++; requestUpdate(); return true; }   // (the ring stays where the drag began)
+  // (the brush's place on the model, shown on the texture. 30.11 rec 19:42: the pen sends its moves 200 times a second, and each one looked for
+  //  the surface under it for this marker alone — during a stroke the queue fell behind, 0.15 s stalls in raycast. While a stroke goes, at
+  //  most 30 times a second)
+  if (paintHoverUv && room() == "paint" && !paintAdj_) { static QElapsedTimer hoverT; const bool stroking = paintDrag_ || paintProjDrag_;
+    if (!stroking || !hoverT.isValid() || hoverT.elapsed() >= 33) { hoverT.start(); paintHoverUv(paintUvAt(m)); } }
+  if (paintAdj_) { paintAdjMove_ = std::max(paintAdjMove_, std::abs(m.x() - paintAdjAt_.x()) + std::abs(m.y() - paintAdjAt_.y())); if (paintAdjust) paintAdjust(1, m - paintAdjAt_); overlayRev_++; requestUpdate(); return true; }   // (the ring stays where the drag began)
   paintLast_ = m; if (paintRing && room() == "paint") { overlayRev_++; requestUpdate(); }   // (the brush's ring follows the pointer)
   if (paintToolDrag_) { if (paintToolInput) paintToolInput(1, m, QGuiApplication::keyboardModifiers()); return true; }
   if (!paintDrag_ && !paintProjDrag_) { if (room() == "paint" && paintToolInput && drag_ == Drag::None) paintToolInput(4, m, QGuiApplication::keyboardModifiers()); return false; }
   // (a stroke laid in the texture itself — Blur, Smudge, the bump, a mask — crossed onto a polygon of another UV set: it ends in the
   // one and goes on in the other. The projected brush needs none of it: it writes every set it lies over)
-  if (paintDrag_ && paintSetSwitch && !scene_->paintView.set.isEmpty()) { const QString st = paintSetUnder(m);
+  // (30.11 rec 21:14: a Shift stroke going over the cloth and the hair switched the set shown at every crossing — Cloth ↔ Hair, 1.2 s each and
+  //  both maps composed anew: 5 s stalls. The stroke stays in the set it began in now: over another set's polygons it lifts and goes on
+  //  when it comes back, as off the model)
+  if (false && paintDrag_ && paintSetSwitch && !scene_->paintView.set.isEmpty()) { const QString st = paintSetUnder(m);
     if (!st.isEmpty() && st != scene_->paintView.set && paintSetSwitch(st, true)) {
       paintDrag_ = false; paintInput(2, {}, false); if (paintStrokeEnd) paintStrokeEnd();
       paintSetSwitch(st, false); steady_ = m;
@@ -195,7 +217,13 @@ bool Viewport::paintMove(const QPointF& m) {
 }
 bool Viewport::paintRelease() {
   if (rollDrag_) { rollDrag_ = false; return true; }
-  if (paintAdj_) { paintAdj_ = false; if (paintAdjust) paintAdjust(2, {}); paintLast_ = paintAdjAt_; return true; }
+  if (paintAdj_) { paintAdj_ = false;
+    // (a short RMB click that did not move: the detail's menu there — "Copy to all the same"; the size as it was)
+    const bool click = paintAdjMove_ < 4 && paintAdjT_.isValid() && paintAdjT_.elapsed() < 400 && paintRmbClick;
+    if (click && paintAdjust) paintAdjust(1, {});
+    if (paintAdjust) paintAdjust(2, {}); paintLast_ = paintAdjAt_;
+    if (click) { const QPointF at = paintAdjAt_; QTimer::singleShot(0, this, [this, at] { if (paintRmbClick) paintRmbClick(at); }); }
+    return true; }
   if (paintToolDrag_) { paintToolDrag_ = false; if (paintToolInput) paintToolInput(2, paintLast_, QGuiApplication::keyboardModifiers()); return true; }
   if ((paintDrag_ || paintProjDrag_) && steadyOn_) {            // (Steady Stroke: the brush catches up with where the pointer was let go)
     const QPointF d = paintLast_ - steady_; const int n = std::max(1, int(std::hypot(d.x(), d.y()) / 4));
@@ -302,7 +330,7 @@ void Viewport::pvSetNoPaint(const std::vector<int>& ids, bool on) {
   if (ids.empty()) return;
   runEdit([&](Scene& s, Selection&, const CurveCache&) { for (int id : ids) if (Item* it = s.item(id)) { if (on) it->raw.insert("noPaint", true); else it->raw.remove("noPaint"); } s.revision++; return QString(); }, false);
   pickCache_.clear(); pvTouch(); emit sceneEdited();
-  ui::toast(on ? tr("NoPainted: %1 object%2 left out of the Paint room").arg(ids.size()).arg(ids.size() == 1 ? "" : "s") : tr("NoPainted taken off %1 object%2").arg(ids.size()).arg(ids.size() == 1 ? "" : "s"));
+  ui::toast(on ? tr("NoPainted: %1 object%2 left out of the Paint room").arg(ids.size()).arg(ids.size() == 1 ? "" : hm::pl("s")) : tr("NoPainted taken off %1 object%2").arg(ids.size()).arg(ids.size() == 1 ? "" : hm::pl("s")));
 }
 
 std::vector<char> Viewport::pvVec(const Item& it, const char* all, const char* faces) const {
@@ -489,7 +517,8 @@ std::vector<char> Viewport::pvBlocked(const Item& it) const {
   bool selOnly = false; for (int id : sel_.items) if (const Item* x = scene_->item(id); x && pvIsMesh(*x)) { selOnly = true; break; }
   if ((selOnly && !sel_.hasItem(it.id)) || !scene_->isVisible(it)) return std::vector<char>(n, 1);
   std::vector<char> h = pvVec(it, "pHid", "pHidF"); const std::vector<char> l = pvVec(it, "pLock", "pLockF"); bool any = false;
-  for (size_t f = 0; f < n; f++) { if (l[f]) h[f] = 1; any |= bool(h[f]); }
+  const std::vector<char> u = matLibUnlinked(it);               // (a material that does not wear its set's SmartTexture: shown empty — not painted, 29.11)
+  for (size_t f = 0; f < n; f++) { if (l[f] || (f < u.size() && u[f])) h[f] = 1; any |= bool(h[f]); }
   return any ? h : std::vector<char>{};
 }
 bool Viewport::pvFaceBlocked(const Item& it, int polyFace) const {
@@ -633,9 +662,9 @@ const std::vector<uint32_t>& fanTris(const std::shared_ptr<PolyMesh>& sp) {
 }
 }  // namespace
 
-std::optional<Viewport::PaintAnchor> Viewport::paintAnchorAt(const QPointF& m) const {
+std::optional<Viewport::PaintAnchor> Viewport::paintAnchorAt(const QPointF& m, bool anySet) const {
   const auto h = pickSurface(m); if (!h) return std::nullopt; const Item* it = scene_->item(h->itemId); if (!it || !pvIsMesh(*it) || !it->poly) return std::nullopt;
-  if (!paintUvOfHit(*h)) return std::nullopt;                   // (not of the UV set painted, or locked: no point to hang a line on)
+  if (!anySet && !paintUvOfHit(*h)) return std::nullopt;                   // (not of the UV set painted, or locked: no point to hang a line on)
   return PaintAnchor{h->point, h->normal, h->itemId};
 }
 std::optional<QPointF> Viewport::paintAnchorScreen(const PaintAnchor& a) const { const ScreenPt s = projector().toScreen(a.p); if (s.z >= 1) return std::nullopt; return QPointF(s.x, s.y); }
@@ -762,26 +791,92 @@ void Viewport::pvSelClear() { if (pvSel.empty()) return; pvSel.clear(); pvSelRev
 void Viewport::pvSelPick(const QPointF& m, const QString& kind, int op) {
   const PvFace h = pvFaceAt(m); if (h.mesh < 0) { if (op == 0) pvSelClear(); return; }
   const Item* it = scene_->item(h.mesh); const auto B = bsp(*it); std::vector<int> fs{h.face};
-  if (kind == "loop" || kind == "ring" || kind == "fill" || kind == "part") fs = pvWalkAt(m, h.mesh, h.face, kind);
-  else if (kind == "group" && int(B->faceGroup.size()) == B->faceCount()) { fs.clear(); const int g = B->faceGroup[size_t(h.face)]; for (int f = 0; f < B->faceCount(); f++) if (B->faceGroup[size_t(f)] == g) fs.push_back(f); }
+  if (kind == "loop" || kind == "ring" || kind == "fill" || kind == "shell" || kind == "lock" || kind == "part" || kind == "group") fs = pvWalkAt(m, h.mesh, h.face, kind);   // (01.12: the polygroup too — as seen)
+  (void)B;
   if (op == 0) pvSel.clear();
   std::map<int, std::vector<int>> all = pvMirrored(h.mesh, fs); { auto& v = all[h.mesh]; v.insert(v.end(), fs.begin(), fs.end()); }   // (the symmetry: the twin selected / taken off too)
   for (const auto& [mm, ff] : all) { std::set<int>& S = pvSel[mm]; for (int f : ff) { if (op == 2) S.erase(f); else S.insert(f); } if (S.empty()) pvSel.erase(mm); }
   pvSelRev_++; overlayRev_++; requestUpdate(); emit paintVisChanged();
 }
+// (01.12, the author: "the hidden part counts in the selection — I can't hide everything leaving only the dress; the selection tools work on
+//  the hidden parts too") what a click takes keeps to the polygons seen as the clicked one is: a shown polygon's walk never takes hidden
+//  ones (a click on a ghost — only hidden ones, so H over it brings them back). joined: only the ones still joined to the clicked one by
+//  their edges once the others are left out — a loop / ring / fill / part stops where the hidden begin instead of going on past them
+std::vector<int> Viewport::pvSameSide(int mesh, int bf, std::vector<int> fs, bool joined) const {
+  const Item* it = scene_->item(mesh); const auto B = it ? bsp(*it) : nullptr; if (!B || fs.empty() || bf < 0 || bf >= B->faceCount()) return fs;
+  const std::vector<char> hid = pvVec(*it, "pHid", "pHidF"); auto H = [&](int f) { return size_t(f) < hid.size() && hid[size_t(f)] != 0; };
+  const bool st = H(bf); const int nf = B->faceCount(); bool mixed = false; for (int f : fs) if (H(f) != st) { mixed = true; break; }
+  if (!mixed) return fs;
+  std::vector<char> in(size_t(nf), 0); for (int f : fs) if (f >= 0 && f < nf && H(f) == st) in[size_t(f)] = 1;
+  std::vector<int> out;
+  if (!joined) { for (int f = 0; f < nf; f++) if (in[size_t(f)]) out.push_back(f); return out; }
+  const auto T = topo::ttopo(B); if (bf >= T->nf || !in[size_t(bf)]) return {bf};
+  std::vector<char> seen(size_t(nf), 0); std::vector<int> q{bf}; seen[size_t(bf)] = 1;
+  while (!q.empty()) { const int f = q.back(); q.pop_back(); out.push_back(f);
+    for (int k = T->fo[size_t(f)]; k < T->fo[size_t(f) + 1]; k++) { const int e = T->ce[size_t(k)];
+      const int g = T->ef0[size_t(e)] == f ? T->ef1[size_t(e)] : T->ef0[size_t(e)]; if (g < 0 || g >= nf || seen[size_t(g)] || !in[size_t(g)]) continue;
+      seen[size_t(g)] = 1; q.push_back(g); } }
+  return out;
+}
 std::vector<int> Viewport::pvWalkAt(const QPointF& m, int mesh, int bf, const QString& kind) const {
+  // (01.12, the author: "Fill should have taken only the dress, as the body is hidden — the sleeves and the necklace are taken too": the
+  //  piece joined to the clicked polygon through shown polygons only, as Visible Model's Fill — the parts joined to it only through the
+  //  hidden ones are not taken. A polygroup — all its polygons as seen)
+  return pvSameSide(mesh, bf, pvWalkRaw(m, mesh, bf, kind), kind != "group");
+}
+std::vector<int> Viewport::pvWalkRaw(const QPointF& m, int mesh, int bf, const QString& kind) const {
   const Item* it = scene_->item(mesh); const auto B = it ? bsp(*it) : nullptr; if (!B || bf < 0 || bf >= B->faceCount()) return {};
-  if (kind == "loop" || kind == "ring") { TopoPick r; r.m = mesh; r.f = bf; auto fs = tLoopOf(mesh, r, m, kind == "ring", 'f'); if (fs.empty()) fs.push_back(bf); return fs; }
-  if (kind == "fill") {                                          // (as the Topology room's Fill: joined polygons up to a UV seam or the selection's border)
-    const auto T = topo::ttopo(B); const auto seam = uv::seamFlags(*B, *T); const auto sit = pvSel.find(mesh); const std::set<int>* sel = sit != pvSel.end() ? &sit->second : nullptr;
-    const bool inSel = sel && sel->count(bf);
+  // (01.12, the author: "the blue fill must select shells — study the 3D Coat plugin's tools again": Visible Model's Fill — the region
+  //  round the clicked polygon in the same selection state, stopping at the hidden, at the selection's border and at the mesh's cuts —
+  //  3D Coat's paint mesh is cut at its UV seams: the UV shell. Ctrl — the selected shell taken off)
+  if (kind == "shell") {
+    const auto T = topo::ttopo(B); const auto seam = uv::seamFlags(*B, *T); if (bf >= T->nf) return {bf};
+    const auto sit = pvSel.find(mesh); const std::set<int>* sel = sit != pvSel.end() ? &sit->second : nullptr; const bool inSel = sel && sel->count(bf);
     std::vector<char> seen(size_t(T->nf), 0); std::vector<int> out, q{bf}; seen[size_t(bf)] = 1;
     while (!q.empty()) { const int f = q.back(); q.pop_back(); out.push_back(f);
       for (int k = T->fo[size_t(f)]; k < T->fo[size_t(f) + 1]; k++) { const int e = T->ce[size_t(k)]; if (size_t(e) < seam.size() && seam[size_t(e)]) continue;
         const int g = T->ef0[size_t(e)] == f ? T->ef1[size_t(e)] : T->ef0[size_t(e)]; if (g < 0 || seen[size_t(g)]) continue;
-        if (sel && bool(sel->count(g)) != inSel) continue;         // (the selection's border: not crossed)
+        if (sel && bool(sel->count(g)) != inSel) continue;
         seen[size_t(g)] = 1; q.push_back(g); } }
     return out; }
+  if (kind == "loop" || kind == "ring") { TopoPick r; r.m = mesh; r.f = bf; auto fs = tLoopOf(mesh, r, m, kind == "ring", 'P'); if (fs.empty()) fs.push_back(bf); return fs; }   // ('P': not the Topology room's stops — 01.12)
+  // (01.12, the author: "Fill should take the whole object or the polygons up to the selected area — now it works by shells; for a lock
+  //  there are Loop and Fill": UV seams no longer stop it. Nothing selected on this mesh — the whole object; else the polygons joined to
+  //  the clicked one up to the selection's border — a lock: its root picked with Loop, then Fill)
+  if (kind == "fill") {
+    const auto sit = pvSel.find(mesh); const std::set<int>* sel = sit != pvSel.end() && !sit->second.empty() ? &sit->second : nullptr;
+    static const std::set<int> none; if (!sel) sel = &none;   // (nothing selected: the whole piece joined by edges — pvWalkAt keeps it to the shown polygons)
+    const auto T = topo::ttopo(B);
+    const bool inSel = sel->count(bf) > 0;
+    std::vector<char> seen(size_t(T->nf), 0); std::vector<int> out, q{bf}; seen[size_t(bf)] = 1;
+    while (!q.empty()) { const int f = q.back(); q.pop_back(); out.push_back(f);
+      for (int k = T->fo[size_t(f)]; k < T->fo[size_t(f) + 1]; k++) { const int e = T->ce[size_t(k)];
+        const int g = T->ef0[size_t(e)] == f ? T->ef1[size_t(e)] : T->ef0[size_t(e)]; if (g < 0 || seen[size_t(g)]) continue;
+        if (bool(sel->count(g)) != inSel) continue;               // (the selection's border: not crossed)
+        seen[size_t(g)] = 1; q.push_back(g); } }
+    return out; }
+  // (01.12 rec, Moon's back hair — a cap and its locks one joined piece of 6944 polygons, each lock unwrapped as several strips: Fill gave one
+  //  strip, Part the whole hairdo, "why a shell and not the whole lock". A lock: the UV shells that lie side by side round it — a shell is
+  //  taken in when the border it shares with those taken is a good part of its own outline (two strips of a lock share their long sides;
+  //  the cap and a lock only the lock's root)
+  if (kind == "lock") {
+    const auto T = topo::ttopo(B); const auto seam = uv::seamFlags(*B, *T);
+    std::vector<int> shell(size_t(T->nf), -1); int ns = 0;
+    for (int f0 = 0; f0 < T->nf; f0++) { if (shell[size_t(f0)] >= 0) continue; std::vector<int> q{f0}; shell[size_t(f0)] = ns;
+      while (!q.empty()) { const int f = q.back(); q.pop_back();
+        for (int k = T->fo[size_t(f)]; k < T->fo[size_t(f) + 1]; k++) { const int e = T->ce[size_t(k)]; if (size_t(e) < seam.size() && seam[size_t(e)]) continue;
+          const int g = T->ef0[size_t(e)] == f ? T->ef1[size_t(e)] : T->ef0[size_t(e)]; if (g < 0 || shell[size_t(g)] >= 0) continue; shell[size_t(g)] = ns; q.push_back(g); } }
+      ns++; }
+    std::vector<double> rim(static_cast<size_t>(ns), 0.0); std::map<std::pair<int, int>, double> shared;
+    for (int e = 0; e < T->ne; e++) { const int a = T->ef0[size_t(e)], b = T->ef1[size_t(e)]; const double len = B->pos[size_t(T->ea[size_t(e)])].distanceTo(B->pos[size_t(T->eb[size_t(e)])]);
+      const int sa = a >= 0 ? shell[size_t(a)] : -1, sb = b >= 0 ? shell[size_t(b)] : -1; const bool cut = b < 0 || (size_t(e) < seam.size() && seam[size_t(e)]);
+      if (!cut) continue; if (sa >= 0) rim[size_t(sa)] += len; if (sb >= 0 && sb != sa) rim[size_t(sb)] += len;
+      if (sa >= 0 && sb >= 0 && sa != sb) { shared[{sa, sb}] += len; shared[{sb, sa}] += len; } }
+    std::set<int> in{shell[size_t(bf)]}; bool grew = true;
+    while (grew) { grew = false; std::map<int, double> touch;
+      for (const auto& [ab, len] : shared) if (in.count(ab.first) && !in.count(ab.second)) touch[ab.second] += len;
+      for (const auto& [s, len] : touch) if (rim[size_t(s)] > 0 && len >= 0.25 * rim[size_t(s)]) { in.insert(s); grew = true; } }
+    std::vector<int> fs; for (int f = 0; f < T->nf; f++) if (in.count(shell[size_t(f)])) fs.push_back(f); return fs; }
   if (kind == "part") { std::vector<int> fs; const auto& parts = partsOf(B); const int p0 = parts[size_t(bf)]; for (int f = 0; f < B->faceCount(); f++) if (parts[size_t(f)] == p0) fs.push_back(f); return fs; }
   if (kind == "group" && int(B->faceGroup.size()) == B->faceCount()) { std::vector<int> fs; const int g = B->faceGroup[size_t(bf)]; for (int f = 0; f < B->faceCount(); f++) if (B->faceGroup[size_t(f)] == g) fs.push_back(f); return fs; }
   return {bf};
@@ -825,13 +920,14 @@ std::map<int, std::vector<int>> Viewport::pvMirrored(int mesh, const std::vector
 
 void Viewport::pvHoverAt(const QPointF& m, const QString& kind) {
   std::map<int, std::vector<int>> h;
-  if (kind == "loop" || kind == "ring" || kind == "fill") { const PvFace pf = pvFaceAt(m); if (pf.mesh >= 0) h[pf.mesh] = pvWalkAt(m, pf.mesh, pf.face, kind); }
-  if (h == pvHover_) return; pvHover_ = std::move(h); pvHoverC_ = kind == "fill" ? QColor(0xff, 0x9a, 0x2e) : QColor(0xff, 0xd8, 0x3a); overlayRev_++; requestUpdate();
+  if (kind == "loop" || kind == "ring" || kind == "fill" || kind == "shell") { const PvFace pf = pvFaceAt(m); if (pf.mesh >= 0) h[pf.mesh] = pvWalkAt(m, pf.mesh, pf.face, kind); }
+  if (h == pvHover_) return; pvHover_ = std::move(h); pvHoverC_ = kind == "fill" ? QColor(0xff, 0x9a, 0x2e) : kind == "shell" ? QColor(0x5a, 0x9c, 0xff) : QColor(0xff, 0xd8, 0x3a); overlayRev_++; requestUpdate();
 }
 const paint::IslandMap& Viewport::paintIslands(const QString& set, int W, int H) const {
   const QString key = QString("%1|%2x%3|%4|%5").arg(set).arg(W).arg(H).arg(scene_->revision).arg(scene_->items.size());
-  if (key == islandsKey_) return islands_;
-  islandsKey_ = key; islands_ = {}; islandsWire_.clear(); if (W <= 0 || H <= 0) return islands_;
+  IslCache& cc = islCache_[set]; islLast_ = set; paint::IslandMap& islands_ = cc.map; std::vector<QPolygonF>& islandsWire_ = cc.wire;
+  if (key == cc.key) return islands_;
+  cc.key = key; islands_ = {}; islandsWire_.clear(); if (W <= 0 || H <= 0) return islands_;
   // the polygons of each mesh in the set, as texture polygons; islands — joined where two polygons share a UV edge
   struct F { std::vector<QPointF> uv; int root; };
   std::vector<F> fs; std::vector<int> par;
@@ -877,6 +973,96 @@ const paint::IslandMap& Viewport::paintIslands(const QString& set, int W, int H)
     islands_.angle[size_t(k)] = float(0.5 * std::atan2(2 * b, a - d) * 57.29577951); }
   islands_.ids = ids;
   return islands_;
+}
+void Viewport::paintSetFaces(const QString& set, const std::function<void(int, const PolyMesh&, int, const std::vector<QPointF>&)>& fn) const {
+  for (int id : pvMeshes()) {
+    const Item* it = scene_->item(id); const auto Bs = it ? bsp(*it) : nullptr; if (!Bs) continue; const PolyMesh& B = *Bs;
+    if (B.cornerUV.size() != B.faceVerts.size() || B.cornerUV.empty()) continue;
+    int ks = -1; if (!set.isEmpty()) { for (size_t i = 0; i < B.uvSetNames.size(); i++) if (B.uvSetNames[i] == set) ks = int(i); if (ks < 0) continue; }
+    const bool hasOwn = ks >= 0 && size_t(ks) < B.setUV.size() && B.setUV[size_t(ks)].size() == B.faceVerts.size();
+    std::vector<QPointF> uv;
+    for (int f = 0; f < B.faceCount(); f++) {
+      if (ks >= 0 && !(size_t(f) < B.faceSets.size() && (B.faceSets[size_t(f)] >> ks & 1u))) continue;
+      const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1]; if (e - s < 3) continue;
+      const bool own = hasOwn && !(size_t(f) < B.faceLive.size() && B.faceLive[size_t(f)] == ks); const auto& UV = own ? B.setUV[size_t(ks)] : B.cornerUV;
+      double cu = 0, cv = 0; for (int k = s; k < e; k++) { cu += UV[size_t(k)][0]; cv += UV[size_t(k)][1]; } const double ou = std::floor(cu / (e - s)), ov = std::floor(cv / (e - s));
+      uv.clear(); for (int k = s; k < e; k++) { const double u = UV[size_t(k)][0] - ou, v = UV[size_t(k)][1] - ov; uv.push_back(QPointF(u, B.flipY ? 1 - v : v)); }
+      fn(id, B, f, uv); }
+  }
+}
+const std::vector<Viewport::PaintPiece>& Viewport::paintPieces(const QString& set) const {
+  const QString key = QString("%1|%2|%3").arg(set).arg(scene_->revision).arg(scene_->items.size());
+  if (key == piecesKey_) return pieces_;
+  piecesKey_ = key; pieces_.clear();
+  int curMesh = -1; std::vector<int> fs; const PolyMesh* curB = nullptr;
+  auto flush = [&] {
+    if (!curB || fs.empty()) { fs.clear(); return; } const PolyMesh& B = *curB;
+    std::unordered_map<int, int> vi; std::vector<int> par(fs.size()); for (size_t i = 0; i < fs.size(); i++) par[i] = int(i);
+    std::function<int(int)> find = [&](int x) { while (par[size_t(x)] != x) { par[size_t(x)] = par[size_t(par[size_t(x)])]; x = par[size_t(x)]; } return x; };
+    for (size_t i = 0; i < fs.size(); i++) { const int f = fs[i];   // (polygons sharing a corner's point: one piece)
+      for (int k = B.faceStart[size_t(f)]; k < B.faceStart[size_t(f) + 1]; k++) { auto [itV, fresh] = vi.try_emplace(B.faceVerts[size_t(k)], int(i)); if (!fresh) { const int a = find(int(i)), b = find(itV->second); if (a != b) par[size_t(a)] = b; } } }
+    std::map<int, size_t> at; const size_t first = pieces_.size();
+    for (size_t i = 0; i < fs.size(); i++) { const int r = find(int(i)); auto [itA, fresh] = at.try_emplace(r, pieces_.size()); if (fresh) { pieces_.push_back({}); pieces_.back().mesh = curMesh; } pieces_[itA->second].faces.push_back(fs[i]); }
+    for (size_t p = first; p < pieces_.size(); p++) { PaintPiece& P = pieces_[p]; std::unordered_map<int, int> nv; quint64 h = 1469598103934665603ULL;
+      auto mix = [&](quint64 v) { h = (h ^ v) * 1099511628211ULL; };
+      mix(P.faces.size());
+      for (int f : P.faces) { const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1]; mix(quint64(e - s) | 0x100000000ULL);
+        for (int k = s; k < e; k++) { auto [itN, fr] = nv.try_emplace(B.faceVerts[size_t(k)], int(nv.size())); mix(quint64(itN->second)); } }
+      P.sig = h; }
+    fs.clear(); };
+  paintSetFaces(set, [&](int mesh, const PolyMesh& B, int f, const std::vector<QPointF>&) { if (mesh != curMesh) { flush(); curMesh = mesh; curB = &B; } fs.push_back(f); });
+  flush();
+  return pieces_;
+}
+const paint::IslandMap& Viewport::paintParts(const QString& set, int W, int H, const QString& kind) const {
+  if (kind != "piece" && kind != "object" && kind != "facet") return paintIslands(set, W, H);
+  const QString key = QString("%1|%2x%3|%4|%5|%6").arg(set).arg(W).arg(H).arg(scene_->revision).arg(scene_->items.size()).arg(paintFacetDeg);
+  paint::IslandMap& M = parts_[kind]; if (partsKey_[kind] == key) return M;
+  partsKey_[kind] = key; M = {}; if (W <= 0 || H <= 0) return M;
+  std::map<std::pair<int, int>, int> num;                    // (mesh, face) → the piece's number; an object — the mesh's own number
+  std::map<int, int> meshNum;
+  if (kind == "piece") { const auto& P = paintPieces(set); for (size_t i = 0; i < P.size(); i++) for (int f : P[i].faces) num[{P[i].mesh, f}] = int(i) + 1; }
+  if (kind == "facet") {   // (26.11, Staf_2: a gem's flat faces frozen one by one, ~350 clicks — the polygons joined across an edge whose
+                           //  turn is under facetDeg: one facet, a stroke stays in it with a crisp edge and a soft gradient inside)
+    std::map<int, std::vector<int>> byMesh; std::map<int, const PolyMesh*> meshOf;
+    paintSetFaces(set, [&](int mesh, const PolyMesh& B, int f, const std::vector<QPointF>&) { byMesh[mesh].push_back(f); meshOf[mesh] = &B; });
+    const double cosT = std::cos(paintFacetDeg * 3.14159265358979 / 180); int next = 0;
+    for (auto& [mesh, fs] : byMesh) { const PolyMesh& B = *meshOf[mesh];
+      std::vector<Vec3> nrm(fs.size()); std::vector<int> par(fs.size()); for (size_t i = 0; i < fs.size(); i++) par[i] = int(i);
+      std::function<int(int)> find = [&](int x) { while (par[size_t(x)] != x) { par[size_t(x)] = par[size_t(par[size_t(x)])]; x = par[size_t(x)]; } return x; };
+      for (size_t i = 0; i < fs.size(); i++) { const int f = fs[i], st = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1]; Vec3 nn(0, 0, 0);   // (Newell's normal)
+        for (int k = st; k < e; k++) { const Vec3& p0 = B.pos[size_t(B.faceVerts[size_t(k)])]; const Vec3& p1 = B.pos[size_t(B.faceVerts[size_t(k + 1 < e ? k + 1 : st)])];
+          nn.x += (p0.y - p1.y) * (p0.z + p1.z); nn.y += (p0.z - p1.z) * (p0.x + p1.x); nn.z += (p0.x - p1.x) * (p0.y + p1.y); }
+        const double l = std::sqrt(nn.x * nn.x + nn.y * nn.y + nn.z * nn.z); nrm[i] = l > 0 ? Vec3(nn.x / l, nn.y / l, nn.z / l) : Vec3(0, 0, 0); }
+      std::unordered_map<quint64, int> edge;
+      for (size_t i = 0; i < fs.size(); i++) { const int f = fs[i], st = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1];
+        for (int k = st; k < e; k++) { quint32 va = quint32(B.faceVerts[size_t(k)]), vb = quint32(B.faceVerts[size_t(k + 1 < e ? k + 1 : st)]); if (va > vb) std::swap(va, vb);
+          auto [it, fresh] = edge.try_emplace(quint64(va) << 32 | vb, int(i)); if (fresh) continue;
+          const int j = it->second; const Vec3 &n1 = nrm[i], &n2 = nrm[size_t(j)];
+          if (n1.x * n2.x + n1.y * n2.y + n1.z * n2.z >= cosT) { const int ra = find(int(i)), rb = find(j); if (ra != rb) par[size_t(ra)] = rb; } } }
+      std::map<int, int> rid; for (size_t i = 0; i < fs.size(); i++) { auto [it, fresh] = rid.try_emplace(find(int(i)), 0); if (fresh) it->second = ++next; num[{mesh, fs[i]}] = it->second; } }
+  }
+  QImage ids(W, H, QImage::Format_RGB32); ids.fill(0); int n = 0;
+  { QPainter p(&ids); p.setRenderHint(QPainter::Antialiasing, false); p.setPen(Qt::NoPen);
+    paintSetFaces(set, [&](int mesh, const PolyMesh&, int f, const std::vector<QPointF>& uv) {
+      int id = 0; if (kind == "piece" || kind == "facet") { const auto it = num.find({mesh, f}); id = it == num.end() ? 0 : it->second; }
+      else { auto [it, fresh] = meshNum.try_emplace(mesh, int(meshNum.size()) + 1); id = it->second; }
+      if (id <= 0) return; n = std::max(n, id);
+      QPolygonF poly; for (const QPointF& u : uv) poly << QPointF(u.x() * W, u.y() * H); p.setBrush(QColor(QRgb(0xFF000000u | quint32(id)))); p.drawPolygon(poly); }); }
+  for (int pass = 0; pass < 3; pass++) { const QImage was = ids;   // (grown 3 texels into the empty round them — the padding, as the islands')
+    for (int y = 0; y < H; y++) { const quint32* r0 = reinterpret_cast<const quint32*>(was.constScanLine(y)); quint32* out = reinterpret_cast<quint32*>(ids.scanLine(y));
+      const quint32* up = y > 0 ? reinterpret_cast<const quint32*>(was.constScanLine(y - 1)) : nullptr; const quint32* dn = y + 1 < H ? reinterpret_cast<const quint32*>(was.constScanLine(y + 1)) : nullptr;
+      for (int x = 0; x < W; x++) { if (r0[x] & 0xFFFFFFu) continue; quint32 v = 0;
+        if (x > 0 && (r0[x - 1] & 0xFFFFFFu)) v = r0[x - 1]; else if (x + 1 < W && (r0[x + 1] & 0xFFFFFFu)) v = r0[x + 1]; else if (up && (up[x] & 0xFFFFFFu)) v = up[x]; else if (dn && (dn[x] & 0xFFFFFFu)) v = dn[x];
+        if (v) out[x] = v; } } }
+  M.ids = ids; M.angle.assign(size_t(n) + 1, std::numeric_limits<float>::quiet_NaN());
+  return M;
+}
+int Viewport::paintPieceAt(const QPointF& m, const QString& set) const {
+  const PvFace pf = pvFaceAt(m); if (pf.mesh < 0) return -1;
+  const auto& P = paintPieces(set);
+  for (size_t i = 0; i < P.size(); i++) if (P[i].mesh == pf.mesh && std::binary_search(P[i].faces.begin(), P[i].faces.end(), pf.face)) return int(i);
+  return -1;
 }
 void Viewport::pvSelLock(bool on) {
   for (const auto& [m, fs] : pvSel) if (Item* it = scene_->item(m)) { std::vector<char> v = pvVec(*it, "pLock", "pLockF"); for (int f : fs) if (size_t(f) < v.size()) v[size_t(f)] = on; pvWrite(*it, "pLock", "pLockF", v); }
@@ -1036,6 +1222,7 @@ std::vector<Viewport::PvProj> Viewport::pvFacesIn(const QRectF& box, const QStri
     std::vector<Affine> Ts(1);                                      // (as it is; then each mirror of the symmetry — the mesh carried back by it)
     if (mirrors && tset.sym && m.it->type == ItemType::IMesh) { const bool moved = m.it->poly != m.B; const Affine X = moved ? meshmods::meshMatrix(*scene_, *m.it) : Affine(), Xi = X.inverse();
       for (const Affine& T : pvSymT(*m.it)) Ts.push_back(Affine::mul(X, Affine::mul(T.inverse(), Xi))); }
+    std::vector<double> mirDet(Ts.size(), 1.0); for (size_t ti = 1; ti < Ts.size(); ti++) { const Affine& T = Ts[ti]; const Vec3 o = T.apply(Vec3()), ex = T.apply(Vec3(1, 0, 0)) - o, ey = T.apply(Vec3(0, 1, 0)) - o, ez = T.apply(Vec3(0, 0, 1)) - o; mirDet[ti] = ex.dot(ey.cross(ez)); }
     for (size_t ti = 0; ti < Ts.size(); ti++) { const Affine& T = Ts[ti];
     for (int f = 0; f < B.faceCount(); f++) {
       if (hid[size_t(f)]) { dbg[0]++; continue; } const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1]; if (e - s < 3) continue;
@@ -1057,6 +1244,51 @@ std::vector<Viewport::PvProj> Viewport::pvFacesIn(const QRectF& box, const QStri
   return out;
 }
 // ---- the camera's view for the projected brush (Viewport::PvView) ----
+// (Through: the wall where the ray leaves the lock it entered — this polygon facing the other way from the nearest wall there and lying at that
+//  exit, the exit coming before the next lock's entry; a pixel round it, as seen)
+bool Viewport::PvView::through(int face, const QPointF& sp, float z) const {
+  const int x = int(std::floor(sp.x())), y = int(std::floor(sp.y())); if (x < 0 || y < 0 || x >= W || y >= H || face < 0 || size_t(face) >= faces.size()) return false;
+  const char fs = faces[size_t(face)].front ? 1 : 2;
+  // (01.12 rec, "garbage appeared" — specks in a lattice on a lock's far wall painted with Through, and "far from the model — artefacts":
+  //  a wall seen nearly edge-on (or from far away) changes its depth a lot within one pixel; each texel was held against the pixels'
+  //  depths one by one and every other one fell between them. Now against the span of the exit's depths round it)
+  float lo = 1e30f, hi = -1e30f, tol = eps * 3;
+  for (int dy = -1; dy <= 1; dy++) { const int yy = y + dy; if (yy < 0 || yy >= H) continue;
+    for (int dx = -1; dx <= 1; dx++) { const int xx = x + dx; if (xx < 0 || xx >= W) continue; const size_t i = size_t(yy) * W + xx;
+      if (side[i] == 0 || side[i] == fs || exitZ[i] >= 1e29f || exitZ[i] > nextZ[i]) continue;
+      lo = std::min(lo, exitZ[i]); hi = std::max(hi, exitZ[i]); tol = std::max(tol, eps * 3 + std::abs(exitZ[i]) * 2e-3f); } }
+  return lo <= hi && z >= lo - tol && z <= hi + tol;
+}
+// (02.12 rec, "a step-shaped edge" on the dress: the brush's Connected only and Through took the pieces and the neighbours by the vertices'
+//  numbers — a mesh cut along its UV seams or hard edges is in pieces there though its surface goes on, and the stroke stopped at every
+//  seam polygon by polygon. For the brush the vertices lying at one place are one: each vertex's number → the first one at its place)
+static std::vector<int> weldedIds(const PolyMesh& B) {
+  const size_t n = B.pos.size(); std::vector<int> w(n); if (!n) return w;
+  const Box3 bb = B.bounds(); const double q = std::max(1e-9, bb.size().length() * 1e-6);
+  std::unordered_map<quint64, int> at; at.reserve(n * 2);
+  for (size_t i = 0; i < n; i++) { const Vec3& p = B.pos[i];
+    const quint64 key = (quint64(qint64(std::llround(p.x / q)) & 0x1FFFFF) << 42) | (quint64(qint64(std::llround(p.y / q)) & 0x1FFFFF) << 21) | quint64(qint64(std::llround(p.z / q)) & 0x1FFFFF);
+    const auto [e, fresh] = at.emplace(key, int(i)); w[i] = fresh ? int(i) : e->second; }
+  return w;
+}
+std::vector<std::vector<int>> Viewport::pvFaceNeighbours(int mesh) const {   // (01.12: each polygon's neighbours across its edges)
+  const Item* it = scene_->item(mesh); if (!it || !it->poly) return {}; const PolyMesh& B = *bsp(*it); const int nf = B.faceCount(); const std::vector<int> W = weldedIds(B);
+  std::unordered_map<quint64, int> first; first.reserve(size_t(nf) * 2); std::vector<std::vector<int>> nb(size_t(std::max(nf, 0)));
+  for (int f = 0; f < nf; f++) { const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1];
+    for (int k = s; k < e; k++) { const quint32 a = quint32(W[size_t(B.faceVerts[size_t(k)])]), b = quint32(W[size_t(B.faceVerts[size_t(k + 1 < e ? k + 1 : s)])]); if (a == b) continue; const quint64 key = (quint64(std::min(a, b)) << 32) | std::max(a, b);
+      const auto [itE, fresh] = first.emplace(key, f); if (!fresh && itE->second != f) { nb[size_t(f)].push_back(itE->second); nb[size_t(itE->second)].push_back(f); } } }
+  return nb;
+}
+std::vector<int> Viewport::pvPartsOfMesh(int mesh) const {   // (01.12: the joined pieces of a mesh — Through keeps to the one it began on; 02.12: joined through places, not numbers)
+  const Item* it = scene_->item(mesh); if (!it || !it->poly) return {}; const PolyMesh& p = *bsp(*it); const std::vector<int> W = weldedIds(p);
+  std::vector<int> par(p.pos.size()); for (size_t i = 0; i < par.size(); i++) par[i] = int(i);
+  auto find = [&](int x) { while (par[size_t(x)] != x) { par[size_t(x)] = par[size_t(par[size_t(x)])]; x = par[size_t(x)]; } return x; };
+  for (int fi = 0; fi < p.faceCount(); fi++) { const int s = p.faceStart[size_t(fi)], e = p.faceStart[size_t(fi) + 1]; if (e <= s) continue; const int a = find(W[size_t(p.faceVerts[size_t(s)])]);
+    for (int k = s + 1; k < e; k++) { const int b = find(W[size_t(p.faceVerts[size_t(k)])]); if (b != a) par[size_t(b)] = a; } }
+  std::vector<int> part(size_t(p.faceCount()), -1);
+  for (int fi = 0; fi < p.faceCount(); fi++) { const int s = p.faceStart[size_t(fi)]; if (p.faceStart[size_t(fi) + 1] > s) part[size_t(fi)] = find(W[size_t(p.faceVerts[size_t(s)])]); }
+  return part;
+}
 bool Viewport::PvView::seen(int face, const QPointF& sp, float z) const {
   const int x = int(std::floor(sp.x())), y = int(std::floor(sp.y())); if (x < 0 || y < 0 || x >= W || y >= H) return false;
   // (its own polygon there, or beside there — the edges of a polygon fall between pixels; else by the depth: nothing nearer within a pixel round it)
@@ -1088,17 +1320,19 @@ const Viewport::PvView& Viewport::pvView() const {
   const QByteArray key = pvViewKey();
   if (key == V.key) return V;
   QElapsedTimer pvT; pvT.start();
-  V = PvView(); V.key = key; V.W = paneW(); V.H = paneH(); V.depth.assign(size_t(V.W) * V.H, 1e30f); V.id.assign(size_t(V.W) * V.H, -1);
+  V = PvView(); V.key = key; V.W = paneW(); V.H = paneH(); V.depth.assign(size_t(V.W) * V.H, 1e30f); V.id.assign(size_t(V.W) * V.H, -1); V.side.assign(size_t(V.W) * V.H, 0); V.exitZ.assign(size_t(V.W) * V.H, 1e30f); V.nextZ.assign(size_t(V.W) * V.H, 1e30f);
   V.gw = (V.W + V.cell - 1) / V.cell; V.gh = (V.H + V.cell - 1) / V.cell; V.grid.assign(size_t(V.gw) * V.gh, {});
   const Vec3 eye = cam_.pos, dir = cam_.dir(); double sizeAll = 0;
+  { const ScreenPt c0 = P.toScreen(cam_.pivot), cx = P.toScreen(cam_.pivot + cam_.right() * 0.01), cy = P.toScreen(cam_.pivot + cam_.upVec() * 0.01);   // (which way the screen's x and y go)
+    V.scrX = cam_.right() * (cx.x >= c0.x ? 1.0 : -1.0); V.scrY = cam_.upVec() * (cy.y < c0.y ? -1.0 : 1.0); }
   auto setIdx = [&](const QString& n) { for (size_t i = 0; i < V.sets.size(); i++) if (V.sets[i] == n) return int(i); V.sets.push_back(n); return int(V.sets.size()) - 1; };
   // (a triangle into the depth picture: the nearest wins; which — the polygon's number, or −2 for what can't be painted)
   // (the triangles gathered first, then rastered by bands of rows on every core — each band its own rows, the triangles in the same
   //  order: the picture as one pass made it. One pass took 0.2 s on a 38k-polygon model each time the camera came to rest — 84 stalls in
   //  the recording of 2026-11-22)
-  struct RT { QPointF a, b, c; float za, zb, zc; int which; };
+  struct RT { QPointF a, b, c; float za, zb, zc; int which; char front; };
   std::vector<RT> rts; rts.reserve(1 << 16);
-  auto raster = [&](const QPointF& a, const QPointF& b, const QPointF& c, float za, float zb, float zc, int which) { rts.push_back({a, b, c, za, zb, zc, which}); };
+  auto raster = [&](const QPointF& a, const QPointF& b, const QPointF& c, float za, float zb, float zc, int which, bool front) { rts.push_back({a, b, c, za, zb, zc, which, char(front ? 1 : 2)}); };
   auto rasterBand = [](const RT& t, int by0, int by1) {
     const QPointF &a = t.a, &b = t.b, &c = t.c; const float za = t.za, zb = t.zb, zc = t.zc; const int which = t.which;
     const double den = (b.y() - c.y()) * (a.x() - c.x()) + (c.x() - b.x()) * (a.y() - c.y()); if (std::abs(den) < 1e-9) return;
@@ -1108,14 +1342,29 @@ const Viewport::PvView& Viewport::pvView() const {
       for (int x = x0; x <= x1; x++) { const double px = x + 0.5;
         const double w0 = ((b.y() - c.y()) * (px - c.x()) + (c.x() - b.x()) * (py - c.y())) / den, w1 = ((c.y() - a.y()) * (px - c.x()) + (a.x() - c.x()) * (py - c.y())) / den, w2 = 1 - w0 - w1;
         if (w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6) continue; const float z = float(za * w0 + zb * w1 + zc * w2); const size_t i = size_t(y) * V.W + x;
-        if (z < V.depth[i]) { V.depth[i] = z; V.id[i] = which; } } } };
-  for (int id : pvMeshes()) { const Item* it = scene_->item(id); if (!it->poly || !scene_->isVisible(*it)) continue;
+        if (z < V.depth[i]) { V.depth[i] = z; V.id[i] = which; V.side[i] = t.front; } } } };
+  // (01.12 rec 20:45, "Through must understand the volume": behind the nearest wall — the nearest wall facing the other way (where the ray
+  //  leaves the lock it entered) and the nearest facing the same way (where it would enter the next one). Facing told apart, not one way
+  //  round: a mesh whose polygons face inward reads the same)
+  auto rasterBack = [](const RT& t, int by0, int by1, float eps) {
+    const QPointF &a = t.a, &b = t.b, &c = t.c; const double den = (b.y() - c.y()) * (a.x() - c.x()) + (c.x() - b.x()) * (a.y() - c.y()); if (std::abs(den) < 1e-9) return;
+    const int x0 = std::max(0, int(std::floor(std::min({a.x(), b.x(), c.x()})))), x1 = std::min(V.W - 1, int(std::ceil(std::max({a.x(), b.x(), c.x()}))));
+    const int y0 = std::max(by0, int(std::floor(std::min({a.y(), b.y(), c.y()})))), y1 = std::min(by1 - 1, int(std::ceil(std::max({a.y(), b.y(), c.y()}))));
+    for (int y = y0; y <= y1; y++) { const double py = y + 0.5;
+      for (int x = x0; x <= x1; x++) { const double px = x + 0.5;
+        const double w0 = ((b.y() - c.y()) * (px - c.x()) + (c.x() - b.x()) * (py - c.y())) / den, w1 = ((c.y() - a.y()) * (px - c.x()) + (a.x() - c.x()) * (py - c.y())) / den, w2 = 1 - w0 - w1;
+        if (w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6) continue; const float z = float(t.za * w0 + t.zb * w1 + t.zc * w2); const size_t i = size_t(y) * V.W + x;
+        if (V.side[i] == 0 || z <= V.depth[i] + eps) continue;
+        if (t.front != V.side[i]) { if (z < V.exitZ[i]) V.exitZ[i] = z; } else if (z < V.nextZ[i]) V.nextZ[i] = z; } } };
+  int nMesh = 0, nOff = 0, nBox = 0, nFaces = 0;
+  for (int id : pvMeshes()) { const Item* it = scene_->item(id); if (!it->poly || !scene_->isVisible(*it)) continue; nMesh++;
     const std::shared_ptr<PolyMesh> Bp = bsp(*it); const PolyMesh& B = *Bp; const auto& pos = it->poly->pos; if (pos.size() < B.pos.size()) continue;
     const bool hasUv = it->type == ItemType::IMesh && B.cornerUV.size() == B.faceVerts.size() && !B.cornerUV.empty();
     const std::vector<char> hid = pvVec(*it, "pHid", "pHidF"); sizeAll = std::max(sizeAll, B.bounds().size().length());
     std::vector<Affine> Ts(1);
     if (mirrors && it->type == ItemType::IMesh) { const bool moved = it->poly != Bp; const Affine X = moved ? meshmods::meshMatrix(*scene_, *it) : Affine(), Xi = X.inverse();
       for (const Affine& T : pvSymT(*it)) Ts.push_back(Affine::mul(X, Affine::mul(T.inverse(), Xi))); }
+    std::vector<double> mirDet(Ts.size(), 1.0); for (size_t ti = 1; ti < Ts.size(); ti++) { const Affine& T = Ts[ti]; const Vec3 o = T.apply(Vec3()), ex = T.apply(Vec3(1, 0, 0)) - o, ey = T.apply(Vec3(0, 1, 0)) - o, ez = T.apply(Vec3(0, 0, 1)) - o; mirDet[ti] = ex.dot(ey.cross(ez)); }
     for (size_t ti = 0; ti < Ts.size(); ti++) { const Affine& T = Ts[ti];
       for (int f = 0; f < B.faceCount(); f++) {
         if (hid[size_t(f)]) continue; const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1]; if (e - s < 3) continue;
@@ -1123,11 +1372,11 @@ const Viewport::PvView& Viewport::pvView() const {
         Vec3 nrm, cen, prevV; bool first = true; Vec3 firstV;      // (Newell's normal and the middle: how squarely the camera sees it)
         for (int k = s; k < e; k++) { Vec3 v = pos[size_t(B.faceVerts[size_t(k)])]; if (ti) v = T.apply(v); const ScreenPt q = P.toScreen(v); if (q.z >= 1) { off = true; break; }
           if (first) { firstV = v; first = false; } else { nrm.x += (prevV.y - v.y) * (prevV.z + v.z); nrm.y += (prevV.z - v.z) * (prevV.x + v.x); nrm.z += (prevV.x - v.x) * (prevV.y + v.y); } prevV = v; cen += v;
-          F.scr.push_back(QPointF(q.x, q.y)); F.z.push_back(float((v - eye).dot(dir))); mnx = std::min(mnx, q.x); mxx = std::max(mxx, q.x); mny = std::min(mny, q.y); mxy = std::max(mxy, q.y); }
+          F.scr.push_back(QPointF(q.x, q.y)); F.z.push_back(float((v - eye).dot(dir))); F.p.push_back(v); mnx = std::min(mnx, q.x); mxx = std::max(mxx, q.x); mny = std::min(mny, q.y); mxy = std::max(mxy, q.y); }
         if (!off && !first) { nrm.x += (prevV.y - firstV.y) * (prevV.z + firstV.z); nrm.y += (prevV.z - firstV.z) * (prevV.x + firstV.x); nrm.z += (prevV.x - firstV.x) * (prevV.y + firstV.y);
           cen = cen * (1.0 / (e - s)); const Vec3 toEye = cam_.ortho() ? dir : eye - cen; const double ln = nrm.length(), le = toEye.length();
-          F.facing = ln > 1e-12 && le > 1e-12 ? float(std::abs(nrm.dot(toEye)) / (ln * le)) : 1.f; }
-        if (off || mxx < 0 || mxy < 0 || mnx >= V.W || mny >= V.H) continue;
+          F.facing = ln > 1e-12 && le > 1e-12 ? float(std::abs(nrm.dot(toEye)) / (ln * le)) : 1.f; F.front = (nrm.dot(toEye) > 0) != (ti > 0 && mirDet[ti] < 0); }   // (a mirror's image: its winding turned over — read back as the half it stands for)
+        nFaces++; if (off) { nOff++; continue; } if (mxx < 0 || mxy < 0 || mnx >= V.W || mny >= V.H) { nBox++; continue; }
         // (its UV: in the project's single texture as it is; else in the first UV set it belongs to — that set's own where the polygon shows another's)
         int ks = -1; bool paintable = hasUv;
         if (paintable && !single) { const auto bits = size_t(f) < B.faceSets.size() ? B.faceSets[size_t(f)] : 0; for (size_t k = 0; k < B.uvSetNames.size() && ks < 0; k++) if (bits >> k & 1u) ks = int(k); if (ks < 0) paintable = false; }
@@ -1137,7 +1386,7 @@ const Viewport::PvView& Viewport::pvView() const {
           for (int k = s; k < e; k++) { const double u = UV[size_t(k)][0] - ou, v = UV[size_t(k)][1] - ov; F.uv.push_back(QPointF(u, B.flipY ? 1 - v : v)); }
           F.set = ks >= 0 ? setIdx(B.uvSetNames[size_t(ks)]) : -1; F.box = QRectF(QPointF(mnx, mny), QPointF(mxx, mxy)); which = int(V.faces.size()); }
         // (the mesh itself is what hides and is seen; a mirror's image lies where the other half is — judged against that half's depth)
-        if (ti == 0) for (size_t i = 1; i + 1 < F.scr.size(); i++) raster(F.scr[0], F.scr[i], F.scr[i + 1], F.z[0], F.z[i], F.z[i + 1], which);
+        if (ti == 0) for (size_t i = 1; i + 1 < F.scr.size(); i++) raster(F.scr[0], F.scr[i], F.scr[i + 1], F.z[0], F.z[i], F.z[i + 1], which, F.front);
         if (which < 0) continue;
         const int gx0 = std::clamp(int(mnx) / V.cell, 0, V.gw - 1), gx1 = std::clamp(int(mxx) / V.cell, 0, V.gw - 1), gy0 = std::clamp(int(mny) / V.cell, 0, V.gh - 1), gy1 = std::clamp(int(mxy) / V.cell, 0, V.gh - 1);
         for (int gy = gy0; gy <= gy1; gy++) for (int gx = gx0; gx <= gx1; gx++) V.grid[size_t(gy) * V.gw + gx].push_back(which);
@@ -1147,8 +1396,14 @@ const Viewport::PvView& Viewport::pvView() const {
   { static const int ntEnv = qEnvironmentVariableIntValue("HM_PVTHREADS"); const int nt = std::clamp(ntEnv > 0 ? ntEnv : int(std::thread::hardware_concurrency()), 1, 16), band = (V.H + nt - 1) / nt; std::vector<std::thread> th;
     auto run = [&](int y0) { const int y1 = std::min(V.H, y0 + band); for (const RT& t : rts) rasterBand(t, y0, y1); };
     for (int k = 1; k < nt && k * band < V.H; k++) th.emplace_back(run, k * band);
-    run(0); for (auto& t : th) t.join(); }
-  V.eps = float(std::max(1e-6, sizeAll * 4e-4)); V.ms = int(pvT.elapsed());
+    run(0); for (auto& t : th) t.join();
+    V.eps = float(std::max(1e-6, sizeAll * 4e-4)); const float eps = V.eps; th.clear();
+    auto run2 = [&](int y0) { const int y1 = std::min(V.H, y0 + band); for (const RT& t : rts) rasterBack(t, y0, y1, eps); };   // (the walls behind: after the nearest is known everywhere)
+    for (int k = 1; k < nt && k * band < V.H; k++) th.emplace_back(run2, k * band);
+    run2(0); for (auto& t : th) t.join(); }
+  V.ms = int(pvT.elapsed()); V.why = QString("meshes %1 polygons %2 off %3 outside %4 kept %5 near %6 far %7").arg(nMesh).arg(nFaces).arg(nOff).arg(nBox).arg(V.faces.size()).arg(cam_.nearPlane()).arg(cam_.farPlane());
+  { QRectF bb; for (const auto& F : V.faces) bb = bb.isNull() ? F.box : bb.united(F.box); qint64 ids = 0; for (int v : V.id) ids += v != -1;
+    const ScreenPt pc = P.toScreen(cam_.pivot); V.why += QString(" · box %1,%2 – %3,%4 · id px %5 · pivot at %6,%7 z %8 · eye %9,%10,%11").arg(bb.left()).arg(bb.top()).arg(bb.right()).arg(bb.bottom()).arg(ids).arg(pc.x).arg(pc.y).arg(pc.z).arg(cam_.pos.x).arg(cam_.pos.y).arg(cam_.pos.z); }
   return V;
 }
 
@@ -1373,6 +1628,7 @@ void Viewport::paintRingOverlay(std::vector<Overlay>& out) const {
 std::vector<int> Viewport::pvFacesOfKind(const PvFace& h, const QString& kind) const {
   const Item* it = scene_->item(h.mesh); const auto B = it ? bsp(*it) : nullptr; if (!B || h.face < 0 || h.face >= B->faceCount()) return {};
   std::vector<int> fs;
+  if (kind == "lock") return pvWalkAt({}, h.mesh, h.face, "lock");
   if (kind == "part") { const auto& parts = partsOf(B); const int p0 = parts[size_t(h.face)]; for (int f = 0; f < B->faceCount(); f++) if (parts[size_t(f)] == p0) fs.push_back(f); }
   else if (kind == "group" && int(B->faceGroup.size()) == B->faceCount()) { const int g = B->faceGroup[size_t(h.face)]; for (int f = 0; f < B->faceCount(); f++) if (B->faceGroup[size_t(f)] == g) fs.push_back(f); }
   else if (kind == "object") { for (int f = 0; f < B->faceCount(); f++) fs.push_back(f); }
@@ -1395,4 +1651,6 @@ std::vector<Viewport::PvProj> Viewport::pvFaceUvs(int mesh, const std::vector<in
     out.push_back(std::move(p)); }
   return out;
 }
+// (the hair flows: the shown polygons → the mesh's own, for the main window)
+std::vector<int> pvPolyToBaseOf(const Item& it) { return polyToBase(it); }
 }  // namespace hm

@@ -12,6 +12,7 @@
 // with a marker at its tip shows the side view where the tip has to be.
 // The drawing is kept with the plane in the project (not in the scene's undo history: the canvas has its own Ctrl+Z).
 #pragma once
+#include <QCoreApplication>
 #include "app/PaintSession.h"
 #include "scene/Refs.h"
 #include "view/Viewport.h"
@@ -52,6 +53,7 @@ class ColorPicker;
 class SwatchGrid;
 
 class RefCanvas : public QWidget {
+  Q_DECLARE_TR_FUNCTIONS(hm::RefCanvas)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   RefCanvas(QWidget* parent, QWidget* vpBox, Viewport* vp, Scene* sc);
   void openFor(int planeId, bool insert = false);   // (the mode, for this plane's canvas; insert — the file window for images at once)

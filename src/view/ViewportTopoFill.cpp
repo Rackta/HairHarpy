@@ -3,6 +3,7 @@
 // kinds: quads (a grid over the hole; an odd hole — one triangle first), quads + triangles (rows from both ends), a fan
 // of triangles to a middle vertex, triangles without a middle vertex, one n-gon.
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
 #include <QJsonArray>
@@ -456,7 +457,7 @@ QString Viewport::fillApply() {
   const std::vector<int> made = fillBuild(m, E, &loops);
   tt_.lastSel = tsel_; tt_.lastOp = "fill"; tt_.lastArgs = QJsonObject{{"loops", loops}, {"off", tt_.fillOff}};
   const int nh = int(tt_.fillLoops.size()); tt_.fillLoops.clear(); tt_.fillPrev.clear(); tt_.fillB = nullptr; tt_.fillKey.clear();
-  const QString r = ttDone(m, E, B, tr("%1 hole%2 filled: %3 polygon%4 — Subdivision / Edge Flow change it while it stays selected").arg(nh).arg(nh == 1 ? "" : "s").arg(made.size()).arg(made.size() == 1 ? "" : "s"), 'f', made);
+  const QString r = ttDone(m, E, B, tr("%1 hole%2 filled: %3 polygon%4 — Subdivision / Edge Flow change it while it stays selected").arg(nh).arg(nh == 1 ? "" : hm::pl("s")).arg(made.size()).arg(made.size() == 1 ? "" : hm::pl("s")), 'f', made);
   tt_.fillSelAfter = tsel_.f;                                    // (the patch: re-made by the settings while this stays the selection)
   return r;
 }

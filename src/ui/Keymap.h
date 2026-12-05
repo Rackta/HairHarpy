@@ -36,6 +36,10 @@ struct NavScheme {
   QString preset = "standard";
   NavBind orbit{1, 4}, pan{2, 4}, pan2{2, 0}, zoom{3, 4}, mainPie{3, 2}, opsPie{3, 1};
   QString rotation = "turntable";                                    // turntable (the up stays up) / trackball (free)
+  // (01.12, by the recordings of 3D-Coat: there the view turns freely — round the screen's own axes, 0.286° a pixel, the model laid any
+  //  way, upside down too, "to paint an awkward place") the Paint room's turning: free as 3D-Coat's by default; "turntable" — as the rooms
+  QString paintRotation = "trackball";
+  bool freeTurn(bool paintRoom) const { return paintRoom ? paintRotation != "turntable" : rotation == "trackball"; }
   // the Paint room's brush on the mouse: coat - as 3D-Coat (RMB drag: the size; LMB on empty space: the camera turns; V: the colour);
   // ps - as Photoshop / Substance ([ ] and Ctrl + RMB drag: the size sideways, the hardness up and down; Alt + click: the colour,
   // Alt + drag: the camera; LMB on empty space does nothing). V and [ ] work in both
@@ -51,7 +55,7 @@ public:
   QString clashWith(const QString& id, const QString& combo) const;
   void reset();                                           // (the actions' keys back to the standard)
   void factoryReset();                                    // (everything: keys, buttons, pies, the mouse)
-  QString actionFor(const QString& combo) const;
+  QString actionFor(const QString& combo, const QString& room = {}) const;   // (room "paint": the Paint room's own tools first; elsewhere they are not keys)
   const ActionDef* def(const QString& id) const;
   QString labelOf(const QString& id) const;
   QStringList categories() const;

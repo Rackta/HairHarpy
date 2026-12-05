@@ -1,5 +1,9 @@
-﻿#include "app/ExportPanels.h"
+﻿#include <QCoreApplication>
+#include "core/Plural.h"
+#include "app/ExportPanels.h"
 #include "app/ZBrushLink.h"
+#include "app/ZBrushSend.h"
+#include "app/GoZ.h"
 #include "app/ImportWindow.h"
 #include "io/Export.h"
 #include "scene/Scene.h"
@@ -48,7 +52,7 @@ namespace {
 const QStringList FORMATS = {"obj", "fbx", "gltf", "ply", "stl"};
 bool fbxGroups() { return QSettings().value("export/fbxGroups", false).toBool(); }
 struct Bridge { const char* key; const char* label; int port; const char* file; };
-const Bridge BRIDGES[] = {{"maya", "Maya", 8791, "hmc_bridge_maya.py"}, {"blender", "Blender", 8790, "hmc_bridge_blender.py"}, {"folder", "Folder", 0, ""}};
+const Bridge BRIDGES[] = {{"maya", "Maya", 8791, "hmc_bridge_maya.py"}, {"blender", "Blender", 8790, "hmc_bridge_blender.py"}, {"zbrush", "ZBrush", 0, ""}, {"folder", "Folder", 0, ""}};
 const Bridge* bridgeOf(const QString& k) { for (auto& b : BRIDGES) if (k == b.key) return &b; return nullptr; }
 std::map<QString, std::pair<bool, QString>> g_status;           // a live bridge's last test / send: ok, message
 
@@ -101,11 +105,16 @@ QJsonObject liveCall(const QString& t, const QString& cmd, const QByteArray& bod
 
 bool bridgeReady() {
   QString t = st("bridge/target", "");
-  return t == "folder" ? !st("bridge/dir", "").isEmpty() : (t == "blender" || t == "maya");
+  return t == "folder" ? !st("bridge/dir", "").isEmpty() : (t == "blender" || t == "maya" || t == "zbrush");
 }
 QString sendLabel() { const Bridge* b = bridgeOf(st("bridge/target", "")); return b ? QString("⇪ %1").arg(b->label) : QString("⇪ Send"); }
 QString sendTip() {
   QString t = st("bridge/target", ""); const Bridge* b = bridgeOf(t); if (!b) return {};
+  if (t == "zbrush") {
+    const QString sc = zb::scope() == "all" ? QObject::tr("all") : zb::scope() == "sel" ? QObject::tr("the selected") : QObject::tr("the visible");
+    const QString k = zb::kind() == "mesh" ? QObject::tr("meshes") : zb::kind() == "hair" ? QObject::tr("hair") : QObject::tr("meshes and hair");
+    return QObject::tr("Send %1 %2 to ZBrush, each in its folder — Ctrl+Shift+E. Back: in ZBrush Zplugin → HairHarpy → Send to HairHarpy. Set up in 🔗 Bridge").arg(sc, k);
+  }
   QString what = st("bridge/what", "sel") == "all" ? QObject::tr("meshes (all)") : QObject::tr("selected meshes");
   QString to = t == "folder" ? QObject::tr("the folder %1 (%2.%3)").arg(st("bridge/dir", "")).arg(st("bridge/file", "hair")).arg(st("bridge/fmt", "obj")) : QString("%1 (port %2)").arg(b->label).arg(bridgePort(t));
   return QObject::tr("Send the %1 to %2 — Ctrl+Shift+E. Set up in 🔗 Bridge").arg(what, to);
@@ -131,6 +140,7 @@ void setProjectExport(const Scene* sc, const QJsonObject& o) {
 // keeps them (per corner, split at the hard edges) or as 3ds Max (smoothing groups)
 namespace {
 class ExportDialog : public QDialog {
+  Q_DECLARE_TR_FUNCTIONS(hm::ExportDialog)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   ExportDialog(QWidget* parent, Viewport* vp, Scene* sc) : QDialog(parent), vp_(vp), sc_(sc) {
     setObjectName("ioWin"); setStyleSheet(ioWindowStyle()); setWindowTitle(tr("Export")); setMinimumSize(460, 340);
@@ -264,7 +274,7 @@ private:
   std::vector<int> oneList() const { std::vector<int> o; for (int k = 0; k < one_->topLevelItemCount(); k++) { QTreeWidgetItem* t = one_->topLevelItem(k); const int i = t->data(0, Qt::UserRole).toInt(); if (i >= 0 && t->checkState(0) == Qt::Checked) o.push_back(i); } return o; }
   void count() {
     std::vector<std::pair<QString, int>> s; sepList(s, false); const size_t n1 = oneList().size(), n = n1 + s.size(); go_->setEnabled(n > 0);
-    go_->setText(s.empty() ? (n1 > 1 ? tr("Export %1 meshes").arg(n1) : tr("Export")) : tr("Export %1 file%2").arg((n1 ? 1 : 0) + s.size()).arg((n1 ? 1 : 0) + s.size() == 1 ? "" : "s")); }
+    go_->setText(s.empty() ? (n1 > 1 ? tr("Export %1 meshes").arg(n1) : tr("Export")) : tr("Export %1 file%2").arg((n1 ? 1 : 0) + s.size()).arg((n1 ? 1 : 0) + s.size() == 1 ? "" : hm::pl("s"))); }
   void run() {
     fromPath();
     QString path = path_->text().trimmed(); const QString ft = fmt_->currentData().toString();
@@ -287,8 +297,8 @@ private:
       for (int k = 2; used.count(QFileInfo(f).absoluteFilePath().toLower()); k++) f = dir.filePath(QString("%1_%2.%3").arg(base).arg(k).arg(ft));
       used.insert(QFileInfo(f).absoluteFilePath().toLower());
       if (!writeFile(f, exportText(ft, {meshes_[size_t(i)]}, scale_->value(), max_->isChecked()), &err)) { ui::toast(tr("Export failed: %1").arg(err)); return; } files++; }
-    ui::toast(seps.empty() ? tr("Exported %1 mesh%2 → %3").arg(list.size()).arg(list.size() > 1 ? "es" : "").arg(QFileInfo(path).fileName())
-                           : tr("Exported %1 file%2 into %3").arg(files).arg(files == 1 ? "" : "s").arg(QDir::toNativeSeparators(QFileInfo(path).absolutePath())));
+    ui::toast(seps.empty() ? tr("Exported %1 mesh%2 → %3").arg(list.size()).arg(list.size() > 1 ? hm::pl("es") : "").arg(QFileInfo(path).fileName())
+                           : tr("Exported %1 file%2 into %3").arg(files).arg(files == 1 ? "" : hm::pl("s")).arg(QDir::toNativeSeparators(QFileInfo(path).absolutePath())));
     accept();
   }
 
@@ -310,12 +320,16 @@ void openExportPanel(QPushButton* anchor, Viewport* vp, Scene* sc) {
 void bridgeSend(QWidget* parent, Viewport* vp, Scene* sc, const std::function<void()>& openSetup) {
   if (!bridgeReady()) { if (openSetup) openSetup(); return; }
   QString t = st("bridge/target", ""), what = st("bridge/what", "sel"); double scale = QSettings().value("bridge/scale", 1.0).toDouble();
+  if (t == "zbrush") {
+    QApplication::setOverrideCursor(Qt::WaitCursor); const QString m = zb::send(parent, vp, sc); QApplication::restoreOverrideCursor();
+    ui::toast(m.startsWith('!') ? m.mid(1) : m); return;
+  }
   auto list = exportMeshes(*sc, vp->selection().items, what); if (list.empty()) { noMeshes(what, QObject::tr("send")); return; }
   Q_UNUSED(parent);
   if (t == "folder") {
     QString fmt = st("bridge/fmt", "obj"), name = st("bridge/file", "hair"); name.replace(QRegularExpression("[\\\\/:*?\"<>|]"), "_"); name += "." + fmt;
     QString err; if (!writeFile(QDir(st("bridge/dir", "")).filePath(name), exportText(fmt, list, scale, fbxGroups()), &err)) { ui::toast(QObject::tr("Send failed: %1").arg(err)); return; }
-    ui::toast(QObject::tr("Sent %1 mesh%2 → %3").arg(list.size()).arg(list.size() > 1 ? "es" : "").arg(name));
+    ui::toast(QObject::tr("Sent %1 mesh%2 → %3").arg(list.size()).arg(list.size() > 1 ? hm::pl("es") : "").arg(name));
     return;
   }
   QString err; QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -332,7 +346,7 @@ void openBridgePanel(QPushButton* anchor, Viewport* vp, Scene* sc, const std::fu
   auto* f = popup(anchor); auto* v = new QVBoxLayout(f); v->setContentsMargins(10, 8, 10, 8); v->setSpacing(5);
   QString t = st("bridge/target", "");
   auto* tc = new QComboBox; tc->addItem(QObject::tr("— choose —"), "");
-  for (auto& b : BRIDGES) tc->addItem(QString(b.key) == "folder" ? QObject::tr("Folder (Unreal, Unity, Godot, ZBrush…)") : QString("%1 (live)").arg(b.label), b.key);
+  for (auto& b : BRIDGES) tc->addItem(QString(b.key) == "folder" ? QObject::tr("Folder (Unreal, Unity, Godot…)") : QString(b.key) == "zbrush" ? QObject::tr("ZBrush (both ways)") : QString("%1 (live)").arg(b.label), b.key);
   tc->setCurrentIndex(std::max(0, tc->findData(t)));
   v->addWidget(row(QObject::tr("Program"), {tc}));
   auto reopen = [f, anchor, vp, sc, changed] { f->close(); QTimer::singleShot(0, anchor, [anchor, vp, sc, changed] { openBridgePanel(anchor, vp, sc, changed); }); };
@@ -380,8 +394,55 @@ void openBridgePanel(QPushButton* anchor, Viewport* vp, Scene* sc, const std::fu
     });
     QObject::connect(fmt, &QComboBox::currentIndexChanged, f, [fmt, ext, changed] { QSettings().setValue("bridge/fmt", fmt->currentData()); ext->setText("." + fmt->currentData().toString()); if (changed) changed(); });
     QObject::connect(fn, &QLineEdit::editingFinished, f, [fn, changed] { QString n = fn->text().trimmed(); if (n.isEmpty()) n = "hair"; fn->setText(n); QSettings().setValue("bridge/file", n); if (changed) changed(); });
-  } else v->addWidget(hint(QObject::tr("Choose where ⇪ Send puts the meshes. Once a bridge is set up, ⇪ Send in the top bar sends with one click (Ctrl+Shift+E).")));
-  if (!t.isEmpty()) {
+  } else if (t == "zbrush") {
+    // ---- ZBrush, both ways: what goes (all / selected / visible; meshes, hair), the hair's density, ZBrush.exe ----
+    auto* scb = new QComboBox; scb->addItem(QObject::tr("Visible"), "vis"); scb->addItem(QObject::tr("Selected (+ in selected groups)"), "sel"); scb->addItem(QObject::tr("All"), "all");
+    scb->setCurrentIndex(std::max(0, scb->findData(zb::scope()))); v->addWidget(row(QObject::tr("Send"), {scb}));
+    auto* kcb = new QComboBox; kcb->addItem(QObject::tr("Meshes and hair"), "both"); kcb->addItem(QObject::tr("Meshes only"), "mesh"); kcb->addItem(QObject::tr("Hair only"), "hair");
+    kcb->setCurrentIndex(std::max(0, kcb->findData(zb::kind()))); v->addWidget(row(QObject::tr("Objects"), {kcb}));
+    auto* mcb = new QComboBox; mcb->addItem(QObject::tr("One SubTool, polygroups"), true); mcb->addItem(QObject::tr("A SubTool each"), false);
+    mcb->setCurrentIndex(zb::mergeGroups() ? 0 : 1);
+    mcb->setToolTip(QObject::tr("The meshes of one group (an imported model's parts): one SubTool named as the group, a polygroup per mesh — or a SubTool each"));
+    v->addWidget(row(QObject::tr("Group's meshes"), {mcb}));
+    auto* den = new QSpinBox; den->setRange(5, 100); den->setSuffix(" %"); den->setValue(int(std::lround(zb::hairDensity() * 100)));
+    den->setToolTip(QObject::tr("The hair goes as one SubTool of triangles, a polygroup per lock: each lock one surface, its walls joined where they run along the same anchors. The points along: this share of the walls' own (100 % — as many)"));
+    v->addWidget(row(QObject::tr("Hair density"), {den}));
+    // (05.12) the ZBrush versions side by side — found, GoZ's, running, added by hand: one picked (2026+ — the plugin, older —
+    // GoZ, by Way's Auto), or Auto — the running one, else the newest
+    const QString exe = zb::zbrushExe(), chosen = zb::zbrushChosen();
+    auto* zcb = new QComboBox; zcb->setMinimumWidth(180);
+    auto wayOf = [](const QString& e) { return goz::usesPython(e) ? QObject::tr("plugin") : QObject::tr("GoZ"); };
+    zcb->addItem(chosen.isEmpty() && !exe.isEmpty() ? QObject::tr("Auto — %1").arg(zb::zbrushLabel(exe)) : QObject::tr("Auto"), QString());
+    zcb->setItemData(0, QObject::tr("The ZBrush running; none — GoZ's last one, else the newest found"), Qt::ToolTipRole);
+    for (const QString& e : zb::zbrushList()) { zcb->addItem(QString("%1 — %2").arg(zb::zbrushLabel(e), wayOf(e)), e); zcb->setItemData(zcb->count() - 1, QDir::toNativeSeparators(e), Qt::ToolTipRole); }
+    zcb->addItem(QObject::tr("Other ZBrush.exe…"), QString("?"));
+    { int at = 0; for (int i = 1; i < zcb->count(); i++) if (!chosen.isEmpty() && QDir::cleanPath(zcb->itemData(i).toString()).compare(QDir::cleanPath(chosen), Qt::CaseInsensitive) == 0) at = i; zcb->setCurrentIndex(at); }
+    zcb->setToolTip(exe.isEmpty() ? QObject::tr("— ZBrush.exe not found —") : QDir::toNativeSeparators(exe));
+    v->addWidget(row(QObject::tr("ZBrush"), {zcb}));
+    // (the way: the Python plugin — ZBrush 2026+ — or GoZ — 2021…2025, no Python there; auto — by the ZBrush found)
+    auto* wcb = new QComboBox; const bool autoGoZ = [] { const QString v = zb::via(); zb::setVia("auto"); const bool g = zb::viaGoZ(); zb::setVia(v); return g; }();
+    wcb->addItem(QObject::tr("Auto — %1").arg(autoGoZ ? QObject::tr("GoZ") : QObject::tr("plugin")), "auto");
+    wcb->addItem(QObject::tr("Plugin (ZBrush 2026+)"), "plugin"); wcb->addItem(QObject::tr("GoZ (ZBrush 2021–2025)"), "goz");
+    wcb->setCurrentIndex(std::max(0, wcb->findData(zb::via())));
+    wcb->setToolTip(QObject::tr("ZBrush 2026 and later: HairHarpy's Python plugin (SubTools in folders, Zplugin → HairHarpy). Older ZBrush has no Python: GoZ, ZBrush's own bridge — back with the GoZ button. Auto: by the ZBrush found (its Python)"));
+    v->addWidget(row(QObject::tr("Way"), {wcb}));
+    QObject::connect(wcb, &QComboBox::currentIndexChanged, f, [wcb, reopen] { zb::setVia(wcb->currentData().toString()); reopen(); });
+    QObject::connect(scb, &QComboBox::currentIndexChanged, f, [scb, changed] { zb::setScope(scb->currentData().toString()); if (changed) changed(); });
+    QObject::connect(kcb, &QComboBox::currentIndexChanged, f, [kcb, changed] { zb::setKind(kcb->currentData().toString()); if (changed) changed(); });
+    QObject::connect(den, &QSpinBox::valueChanged, f, [](int x) { zb::setHairDensity(x / 100.0); });
+    QObject::connect(mcb, &QComboBox::currentIndexChanged, f, [mcb] { zb::setMergeGroups(mcb->currentData().toBool()); });
+    QObject::connect(zcb, &QComboBox::activated, f, [f, anchor, zcb, reopen](int i) {
+      const QString d = zcb->itemData(i).toString();
+      if (d != "?") { zb::setZbrushChosen(d); reopen(); return; }
+      f->close(); const QString p = QFileDialog::getOpenFileName(anchor->window(), QObject::tr("ZBrush.exe"), QFileInfo(zb::zbrushExe()).absolutePath(), QObject::tr("ZBrush (ZBrush.exe)"));
+      if (!p.isEmpty()) zb::setZbrushChosen(p);
+      reopen(); });
+    auto* go = new QPushButton(QObject::tr("⇪ Send to ZBrush"));
+    go->setToolTip(QObject::tr("Each object a SubTool in its folder (sent again — its mesh replaced). Back: in ZBrush Zplugin → HairHarpy → Send to HairHarpy — the meshes updated, the hair's new shape put onto its curves; one step of the history"));
+    v->addWidget(go);
+    QObject::connect(go, &QPushButton::clicked, f, [pf = QPointer<QFrame>(f), anchor, vp, sc] { if (pf) pf->close(); bridgeSend(anchor->window(), vp, sc, nullptr); });
+  } else v->addWidget(hint(QObject::tr("Choose where ⇪ Send puts the meshes. Once a bridge is set up, ⇪ Send here (or Ctrl+Shift+E) sends with one click.")));
+  if (!t.isEmpty() && t != "zbrush") {
     auto* what = whatCombo(st("bridge/what", "sel")); v->addWidget(row(QObject::tr("Meshes"), {what}));
     auto* scl = scaleBox(QSettings().value("bridge/scale", 1.0).toDouble()); v->addWidget(row(QObject::tr("Scale"), {scl}));
     auto* go = new QPushButton(QObject::tr("⇪ Send now")); go->setEnabled(bridgeReady()); v->addWidget(go);
@@ -394,19 +455,27 @@ void openBridgePanel(QPushButton* anchor, Viewport* vp, Scene* sc, const std::fu
   // ---- ◆ from ZBrush: SubTools sent from ZBrush (its plugin) into the open scene ----
   if (ZBrushLink* zl = ZBrushLink::get()) {
     auto* sep = new QFrame; sep->setFrameShape(QFrame::HLine); sep->setStyleSheet("color:#3a3a3a"); v->addWidget(sep);
-    auto* head = new QLabel(QObject::tr("<b>◆ From ZBrush</b> (2026 and later)")); v->addWidget(head);
+    auto* head = new QLabel(QObject::tr("<b>◆ From ZBrush</b>")); v->addWidget(head);
     auto* rc = new QCheckBox(QObject::tr("Receive from ZBrush")); rc->setChecked(zl->receiving());
     rc->setToolTip(QObject::tr("While on, the SubTools ZBrush sends (Zplugin → HairHarpy → Send SubTool / Send Visible) come into the open scene; one sent again replaces its mesh"));
     v->addWidget(rc);
     const bool inst = zl->pluginInstalled();
-    auto* ib = new QPushButton(inst ? QObject::tr("Plugin installed — install again") : QObject::tr("Install the plugin in ZBrush"));
+    auto* ib = new QPushButton(inst ? QObject::tr("Plugin (ZBrush 2026+) installed — install again") : QObject::tr("Install the plugin in ZBrush 2026+"));
     ib->setToolTip(QObject::tr("Copies the plugin (a Python file you can read: %1) into %2 and adds that folder to ZBRUSH_PLUGIN_PATH in your user's environment; ZBrush loads it when it starts")
                        .arg("hairharpy_zbrush.py", QDir::toNativeSeparators(ZBrushLink::pluginDir())));
     v->addWidget(ib);
-    v->addWidget(hint(inst ? QObject::tr("In ZBrush: <b>Zplugin → HairHarpy → Send SubTool</b> — the active SubTool at its current subdivision level, with its polypaint; <b>Send Visible</b> — every visible one. (Installed just now — restart ZBrush first. Start it from the Start menu or a shortcut: a launcher that was already running before the install — a pie menu, a hotkey tool — passes on the old environment, and ZBrush won't see the plugin until that launcher is restarted too.)")
+    if (zb::viaGoZ()) v->addWidget(hint(QObject::tr("In ZBrush: the <b>GoZ</b> button (GoZ / All / Visible) sends back here — what was sent from here comes back onto it, other SubTools as new meshes.")));
+    else v->addWidget(hint(inst ? QObject::tr("In ZBrush: <b>Zplugin → HairHarpy → Send to HairHarpy</b> — what was sent from here, back with its changes; <b>Send SubTool</b> — the active SubTool at its current subdivision level, with its polypaint; <b>Send Visible</b> — every visible one. (Installed just now — restart ZBrush first. Start it from the Start menu or a shortcut: a launcher that was already running before the install — a pie menu, a hotkey tool — passes on the old environment, and ZBrush won't see the plugin until that launcher is restarted too.)")
                            : QObject::tr("Install once, restart ZBrush (from the Start menu or a shortcut — not from a launcher that was running before the install); then <b>Zplugin → HairHarpy → Send SubTool</b> sends the active SubTool (with its polypaint) here.")));
     QObject::connect(rc, &QCheckBox::toggled, f, [zl](bool on) { zl->setReceiving(on); });
     QObject::connect(ib, &QPushButton::clicked, f, [zl, reopen] { const QString m = zl->installPlugin(); ui::toast(m.startsWith('!') ? m.mid(1) : m); reopen(); });
+    // ---- GoZ (ZBrush 2021…2025): HairHarpy known to GoZ, so ZBrush's GoZ button sends here ----
+    const bool reg = goz::registered();
+    auto* gb = new QPushButton(reg ? QObject::tr("GoZ: HairHarpy registered — again") : QObject::tr("Register HairHarpy in GoZ (ZBrush 2021–2025)"));
+    gb->setToolTip(QObject::tr("Writes %1 — ZBrush's GoZ then knows HairHarpy: in ZBrush the GoZ button (GoZ / All / Visible) sends the SubTools here; sent from here, they come back onto what they were. A send by GoZ registers it too").arg(QDir::toNativeSeparators(QDir(goz::publicDir()).filePath("GoZApps/HairHarpy"))));
+    v->addWidget(gb);
+    QObject::connect(gb, &QPushButton::clicked, f, [zl, reopen] { const QString r = goz::registerApp(); if (r.isEmpty()) zl->setReceiving(true);
+      ui::toast(r.isEmpty() ? QObject::tr("HairHarpy registered in GoZ — in ZBrush the GoZ button sends here (first time: ZBrush asks which program — HairHarpy)") : r); reopen(); });
   }
   place(f, anchor);
 }

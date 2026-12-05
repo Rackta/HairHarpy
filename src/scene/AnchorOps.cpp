@@ -1,4 +1,5 @@
 #include "scene/AnchorOps.h"
+#include "core/Plural.h"
 #include "scene/CurveMath.h"
 #include "scene/Crown.h"
 #include "scene/Edit.h"
@@ -259,7 +260,7 @@ QString optimizeAnchors(Scene& sc, const CurveCache& cc, const std::vector<int>&
   }
   if (removed) { std::vector<int> si, sa; CurveCache none; Network net(sc, none, si, sa); net.repairPathCurves(); }
   sc.reindex();
-  return removed ? QObject::tr("Removed %1 anchor%2 — the shape is kept").arg(removed).arg(removed > 1 ? "s" : "") : "!" + QObject::tr("Nothing to remove without changing the shape");
+  return removed ? QObject::tr("Removed %1 anchor%2 — the shape is kept").arg(removed).arg(removed > 1 ? hm::pl("s") : "") : "!" + QObject::tr("Nothing to remove without changing the shape");
 }
 
 // ---- ⇶ linked anchors ----

@@ -72,18 +72,18 @@ void play(const std::vector<Note>& notes, bool triangle, double gain, double len
 struct Ach { const char *id, *name, *desc, *hint, *img; };
 const std::vector<Ach>& achs() {
   static const std::vector<Ach> A = {
-    {"pet1", "Petting Enthusiast", "Pet the FAQ girl for 5 seconds", "The FAQ girl in the corner likes a little attention…", "faq_hover"},
-    {"pet2", "Petting Professional", "Pet her again — 2 of 3", "She would not mind some more of that", "ach_faq2"},
-    {"pet3", "Head-Pat Grandmaster", "Pet her a third time — 3 of 3", "Third time's the charm", "ach_faq3"},
-    {"chim1", "Caught me!", "Catch the chimera hiding in the toolbar", "Catch the long-eared rascal", "chimera"},
-    {"chim2", "Again?!", "Catch the chimera a second time", "She'll be back. Catch her again", "ach_chim2"},
-    {"chim3", "Monster Girl Collector", "Catch the chimera three times", "Three catches make a collection", "ach_chim3"},
-    {"lucky", "I Wish I Were That Lucky", "Meet the chimera right as the program starts", "Some meet her the very moment they arrive", "ach_lucky"},
-    {"twitter", "Maybe Twitter?", "Leave only the X axis of the gizmo active", "The gizmo has three letters. One of them is a social network", "ach_twitter"},
-    {"english", "Wow, are you from England!?", "Name an object in the outliner not in English", "Names don't have to be in English, do they?", "ach_english"},
-    {"stones", "Time Heist", "Go back with the History slider and change what happened", "Whatever it takes: go back in time and change what happened", "mara_3"},
-    {"mara", "And What Was That For?", "Try to win the inspector over", "The inspector looks strict. Maybe a little kindness helps?", "mara_3"},
-    {"secret", "Secret Knowledge", "Put the picture together in the FAQ", "Put the picture back together", "ach_krack"}};
+    {"pet1", QT_TRANSLATE_NOOP("QObject", "Petting Enthusiast"), QT_TRANSLATE_NOOP("QObject", "Pet the FAQ girl for 5 seconds"), QT_TRANSLATE_NOOP("QObject", "The FAQ girl in the corner likes a little attention…"), "faq_hover"},
+    {"pet2", QT_TRANSLATE_NOOP("QObject", "Petting Professional"), QT_TRANSLATE_NOOP("QObject", "Pet her again — 2 of 3"), QT_TRANSLATE_NOOP("QObject", "She would not mind some more of that"), "ach_faq2"},
+    {"pet3", QT_TRANSLATE_NOOP("QObject", "Head-Pat Grandmaster"), QT_TRANSLATE_NOOP("QObject", "Pet her a third time — 3 of 3"), QT_TRANSLATE_NOOP("QObject", "Third time's the charm"), "ach_faq3"},
+    {"chim1", QT_TRANSLATE_NOOP("QObject", "Caught me!"), QT_TRANSLATE_NOOP("QObject", "Catch the chimera hiding in the toolbar"), QT_TRANSLATE_NOOP("QObject", "Catch the long-eared rascal"), "chimera"},
+    {"chim2", QT_TRANSLATE_NOOP("QObject", "Again?!"), QT_TRANSLATE_NOOP("QObject", "Catch the chimera a second time"), QT_TRANSLATE_NOOP("QObject", "She'll be back. Catch her again"), "ach_chim2"},
+    {"chim3", QT_TRANSLATE_NOOP("QObject", "Monster Girl Collector"), QT_TRANSLATE_NOOP("QObject", "Catch the chimera three times"), QT_TRANSLATE_NOOP("QObject", "Three catches make a collection"), "ach_chim3"},
+    {"lucky", QT_TRANSLATE_NOOP("QObject", "I Wish I Were That Lucky"), QT_TRANSLATE_NOOP("QObject", "Meet the chimera right as the program starts"), QT_TRANSLATE_NOOP("QObject", "Some meet her the very moment they arrive"), "ach_lucky"},
+    {"twitter", QT_TRANSLATE_NOOP("QObject", "Maybe Twitter?"), QT_TRANSLATE_NOOP("QObject", "Leave only the X axis of the gizmo active"), QT_TRANSLATE_NOOP("QObject", "The gizmo has three letters. One of them is a social network"), "ach_twitter"},
+    {"english", QT_TRANSLATE_NOOP("QObject", "Wow, are you from England!?"), QT_TRANSLATE_NOOP("QObject", "Name an object in the outliner not in English"), QT_TRANSLATE_NOOP("QObject", "Names don't have to be in English, do they?"), "ach_english"},
+    {"stones", QT_TRANSLATE_NOOP("QObject", "Time Heist"), QT_TRANSLATE_NOOP("QObject", "Go back with the History slider and change what happened"), QT_TRANSLATE_NOOP("QObject", "Whatever it takes: go back in time and change what happened"), "mara_3"},
+    {"mara", QT_TRANSLATE_NOOP("QObject", "And What Was That For?"), QT_TRANSLATE_NOOP("QObject", "Try to win the inspector over"), QT_TRANSLATE_NOOP("QObject", "The inspector looks strict. Maybe a little kindness helps?"), "mara_3"},
+    {"secret", QT_TRANSLATE_NOOP("QObject", "Secret Knowledge"), QT_TRANSLATE_NOOP("QObject", "Put the picture together in the FAQ"), QT_TRANSLATE_NOOP("QObject", "Put the picture back together"), "ach_krack"}};
   return A;
 }
 QSet<QString>& got() { static QSet<QString> g; return g; }

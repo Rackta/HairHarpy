@@ -1,4 +1,5 @@
 #include "scene/Cut.h"
+#include "core/Plural.h"
 #include "scene/Edit.h"
 #include "scene/Network.h"
 #include "scene/Walls.h"
@@ -146,7 +147,7 @@ QString cutCurves(Scene& sc, const CurveCache& cc, Selection& sel, const std::ve
   sc.reindex();
   std::vector<int> keep; for (int id : sel.items) if (sc.item(id)) keep.push_back(id); sel.items = keep; sel.anchors.clear();
   return mode == "split" ? QObject::tr("Cut: %1 split in two").arg(n == 1 ? QObject::tr("the curve is") : QObject::tr("%1 curves are").arg(n))
-                         : QObject::tr("Cut: the %1 part%2 deleted").arg(mode == "up" ? QObject::tr("upper") : QObject::tr("lower")).arg(n > 1 ? "s" : "");
+                         : QObject::tr("Cut: the %1 part%2 deleted").arg(mode == "up" ? QObject::tr("upper") : QObject::tr("lower")).arg(n > 1 ? hm::pl("s") : "");
 }
 
 // ---- X junctions ----
@@ -279,7 +280,7 @@ QString separateGroupX(Scene& sc, Selection& sel, int gid) {
   }
   sel.anchors.clear();
   if (!k) return "!" + QObject::tr("No X junctions with walls across them in this group");
-  return QObject::tr("%1 X junction%2: the walls above and below are separate locks now — the curves stay whole").arg(k).arg(k > 1 ? "s" : "");
+  return QObject::tr("%1 X junction%2: the walls above and below are separate locks now — the curves stay whole").arg(k).arg(k > 1 ? hm::pl("s") : "");
 }
 
 }  // namespace hm::cut

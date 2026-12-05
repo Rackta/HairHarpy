@@ -4,6 +4,7 @@
 // filled with a grid (four sides — a grid, unequal sides — rows of changing length, other counts — split round a middle
 // point into four-sided pieces); Enter makes it real.
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include "scene/TopoEdit.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
@@ -815,7 +816,7 @@ void Viewport::patchOrderClick(int c) {
   auto& O = pt_.order; const auto f = std::find(O.begin(), O.end(), c);
   if (f != O.end()) O.erase(f, O.end()); else O.push_back(c);
   pt_.selC = c; pt_.selA = -1; patchStore(); patchChanged();
-  ui::hud(O.empty() ? tr("Loft order: none — automatic") : tr("Loft order: %1 curve%2").arg(O.size()).arg(O.size() == 1 ? "" : "s"), 900);
+  ui::hud(O.empty() ? tr("Loft order: none — automatic") : tr("Loft order: %1 curve%2").arg(O.size()).arg(O.size() == 1 ? "" : hm::pl("s")), 900);
 }
 void Viewport::patchDeleteCurve() {
   if (pt_.selC >= 0 && size_t(pt_.selC) < pt_.c.size()) patchPush();
@@ -828,7 +829,7 @@ void Viewport::patchDeleteAll() { if (!pt_.c.empty()) patchPush(); pt_.c.clear()
 // ---------- made real ----------
 QString Viewport::patchCommit() {
   patchBuild(); if (pt_.F.empty()) { ui::toast(pt_.note.isEmpty() ? tr("Nothing to make yet") : pt_.note); return "!"; }
-  const int m = patchTarget(); const QString msg = tr("Patch: %1 polygon%2").arg(pt_.F.size()).arg(pt_.F.size() == 1 ? "" : "s");
+  const int m = patchTarget(); const QString msg = tr("Patch: %1 polygon%2").arg(pt_.F.size()).arg(pt_.F.size() == 1 ? "" : hm::pl("s"));
   if (m >= 0) {
     Item* it = scene_->item(m); const PolyMesh& B = *baseOf(*it); MeshEd E = MeshEd::from(B); const Affine Mi = meshmods::meshMatrix(*scene_, *it).inverse();
     std::vector<int> vi(pt_.P.size(), -1); for (size_t i = 0; i < pt_.P.size(); i++) vi[i] = pt_.vOf[i] >= 0 ? pt_.vOf[i] : E.addVert(Mi.apply(pt_.P[i]));
@@ -984,7 +985,7 @@ void Viewport::patchTraceMove(const QPointF& mp) {
     std::vector<int> way; for (int x = v; x != C.vids.back(); x = pr[size_t(x)]) way.push_back(x); std::reverse(way.begin(), way.end());
     for (int x : way) { if (std::find(C.vids.begin(), C.vids.end(), x) != C.vids.end()) break; C.vids.push_back(x); C.a.push_back(pt_.trW[size_t(x)]); } }
   C.div = std::max(1, int(C.a.size()) - 1); pt_.key.clear(); ttTouch();
-  ui::hud(tr("Edge curve: %1 edge%2").arg(C.div).arg(C.div == 1 ? "" : "s"), 800);
+  ui::hud(tr("Edge curve: %1 edge%2").arg(C.div).arg(C.div == 1 ? "" : hm::pl("s")), 800);
 }
 void Viewport::patchTraceEnd() {
   const int c = pt_.trace; pt_.trace = -1; tt_.drag = 0;
@@ -1059,7 +1060,7 @@ void Viewport::patchSplitBy(int c) {
     if (O.vids.empty()) { int sum = 0; for (auto& P : parts) sum += P.div; if (sum != O.div && O.div >= int(parts.size())) parts.back().div = std::max(1, parts.back().div + O.div - sum); }   // (the edges it had, shared among its pieces)
     pt_.c.erase(pt_.c.begin() + o); pt_.c.insert(pt_.c.begin() + o, parts.begin(), parts.end()); renumberCurves(pt_, o, int(parts.size())); split++;
     if (pt_.selC > o) pt_.selC += int(parts.size()) - 1; if (pt_.draw > o) pt_.draw += int(parts.size()) - 1; }
-  if (split) { pt_.key.clear(); ui::hud(tr("The zone divided: %1 curve%2 it crosses cut in two — each piece's edges set on its own (the wheel over it)").arg(split).arg(split == 1 ? "" : "s"), 1800); }
+  if (split) { pt_.key.clear(); ui::hud(tr("The zone divided: %1 curve%2 it crosses cut in two — each piece's edges set on its own (the wheel over it)").arg(split).arg(split == 1 ? "" : hm::pl("s")), 1800); }
 }
 
 // ---------- Shift + drag off the open edges: a ring round the part of the model the stroke crosses ----------
@@ -1248,7 +1249,7 @@ bool Viewport::patchSpanWheel(int steps) {
     const auto key = pt_.spanOf[i]; int& R = pt_.loftRows[key]; if (R < 1) R = 1;
     const qint64 now = QDateTime::currentMSecsSinceEpoch(); if (now - pt_.wheelT > 700) patchPush(); pt_.wheelT = now;
     R = std::clamp(R + (steps > 0 ? 1 : -1), 1, 64);
-    ui::hud(tr("Loft: %1 row%2 between these curves").arg(R).arg(R == 1 ? "" : "s"), 800); patchChanged(); return true; }
+    ui::hud(tr("Loft: %1 row%2 between these curves").arg(R).arg(R == 1 ? "" : hm::pl("s")), 800); patchChanged(); return true; }
   return false;
 }
 // Update: the zones found anew — Switch zone off, every curve's mode back to the automatic one (Match with both ends on the rim)

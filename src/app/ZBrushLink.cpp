@@ -1,6 +1,12 @@
 ﻿// The bridge from ZBrush (ZBrushLink.h).
 #include "app/ZBrushLink.h"
+#include "app/GoZ.h"
 #include "app/ImportMesh.h"
+#include "app/ZBrushSend.h"
+#include "scene/Scene.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include "ui/Pie.h"
 #include <QApplication>
 #include <QCoreApplication>
@@ -12,7 +18,9 @@
 #include <QStandardPaths>
 #include <QWidget>
 #ifdef _WIN32
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
@@ -34,7 +42,11 @@ ZBrushLink::ZBrushLink(QWidget* window, Viewport* vp, Scene* sc) : QObject(windo
   debounce_.setSingleShot(true); debounce_.setInterval(300);
   connect(&debounce_, &QTimer::timeout, this, &ZBrushLink::take);
   connect(&watch_, &QFileSystemWatcher::directoryChanged, this, [this] { debounce_.start(); });
-  setReceiving(QSettings().value("zbrush/receive", false).toBool());
+  doneTimer_.setInterval(500);
+  connect(&doneTimer_, &QTimer::timeout, this, &ZBrushLink::takeDone);
+  // (a GoZ list waiting — ZBrush's GoZ button started this program: taken whatever the setting)
+  const bool gozWaits = !QDir(QDir(root()).filePath("inbox")).entryList({"goz_list_*.txt"}, QDir::Files).isEmpty();
+  setReceiving(gozWaits || QSettings().value("zbrush/receive", false).toBool());
 }
 ZBrushLink::~ZBrushLink() { if (!pidFile_.isEmpty()) QFile::remove(pidFile_); if (g_link == this) g_link = nullptr; }
 
@@ -57,14 +69,64 @@ void ZBrushLink::setReceiving(bool on) {
 
 void ZBrushLink::checkNow() { take(); }
 
+void ZBrushLink::expectJob(const QString& id) { jobId_ = id; doneTimer_.setProperty("t0", QDateTime::currentMSecsSinceEpoch()); doneTimer_.start(); }
+
+// ZBrush's answer to the job sent (its plugin writes to_zbrush\done.json): told; none in 10 minutes — no longer awaited
+void ZBrushLink::takeDone() {
+  const QString f = QDir(root()).filePath("to_zbrush/done.json");
+  if (QDateTime::currentMSecsSinceEpoch() - doneTimer_.property("t0").toLongLong() > 600000) { doneTimer_.stop(); return; }
+  QFile in(f); if (!in.open(QIODevice::ReadOnly)) return;
+  const QJsonObject o = QJsonDocument::fromJson(in.readAll()).object(); in.close();
+  if (o.value("id").toString() != jobId_) return;
+  doneTimer_.stop(); QFile::remove(f);
+  const QJsonArray done = o.value("done").toArray(), errs = o.value("errors").toArray();
+  QStringList bad; for (const QJsonValue& e : errs) bad << e.toString().section(QChar(10), 0, 0);
+  ui::toast(bad.isEmpty() ? tr("In ZBrush: %n object(s) placed — Zplugin → HairHarpy → Send to HairHarpy brings the changes back", nullptr, int(done.size()))
+                          : tr("In ZBrush: %1 placed, not placed: %2").arg(done.size()).arg(bad.join("; ")));
+}
+
 void ZBrushLink::take() {
   if (!on_ || busy_) return;
-  busy_ = true;
+  busy_ = true; int got = 0;
   const QDir inbox(QDir(root()).filePath("inbox"));
+  // (GoZ's object lists — its EDIT_COMMAND's copies: ZBrush 2021…2025's GoZ button — each listed .GoZ an OBJ here, taken
+  // below as the plugin's are; one not sent from here — in the scene's units by the last send's scale)
+  for (const QString& l : inbox.entryList({"goz_list_*.txt"}, QDir::Files, QDir::Time | QDir::Reversed)) {
+    goz::unpackList(inbox.filePath(l), inbox.path(), [this](const QString& name) { return zb::sentFromHere(name, sc_) ? 1.0 : zb::foreignScale(sc_); });
+    QFile::remove(inbox.filePath(l));
+  }
+  // (what HairHarpy sent, back from ZBrush — Send to HairHarpy: a folder ret_… with its manifest, whole once it has that name)
+  for (const QString& d : inbox.entryList({"ret_*"}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+    if (d.endsWith(".part")) continue;
+    const QString dir = inbox.filePath(d);
+    if (!QFile::exists(QDir(dir).filePath("manifest.json"))) continue;
+    QString msg; bool keep = false;
+    { ui::ThinkScope think(tr("From ZBrush…"), 400); think.now(); msg = zb::applyReturn(dir, vp_, sc_, &keep); }
+    if (keep) { if (!sc_->path.isEmpty() && told_.insert(d + "|" + sc_->path).second) ui::toast(msg); continue; }   // (another project's: it waits)
+    QDir(dir).removeRecursively();
+    if (!msg.isEmpty()) ui::toast(msg);
+    got++;
+  }
   const auto files = inbox.entryInfoList({"*.obj"}, QDir::Files, QDir::Time | QDir::Reversed);
-  int got = 0; QStringList names;
+  QStringList names;
+  // (SubTools HairHarpy sent, back by Send SubTool / Send Visible: the way back as Send to HairHarpy takes it — the mesh
+  // updated, the hair's shape put on its curves — all of them one step)
+  { std::vector<std::pair<QString, QString>> back;
+    for (const QFileInfo& fi : files) if (QDateTime::currentDateTime().msecsTo(fi.lastModified()) <= -200 && zb::sentFromHere(fi.completeBaseName(), sc_)) back.push_back({fi.completeBaseName(), fi.absoluteFilePath()});
+    if (!back.empty()) {
+      QString msg; { ui::ThinkScope think(tr("From ZBrush…"), 400); think.now(); msg = zb::applyFiles(back, vp_, sc_); }
+      for (auto& [n, f] : back) QFile::remove(f);
+      if (!msg.isEmpty()) ui::toast(msg);
+      got++;
+    } }
   for (const QFileInfo& fi : files) {
+    if (!QFile::exists(fi.absoluteFilePath())) continue;                // (taken just above)
     if (QDateTime::currentDateTime().msecsTo(fi.lastModified()) > -200) { debounce_.start(); continue; }   // (still being moved in: next time)
+    // (a SubTool sent from another project — or from one not open yet: it waits for that project, as Send to HairHarpy's do)
+    if (const QString from = zb::sentProject(fi.completeBaseName()); !from.isEmpty() && QDir::cleanPath(from).compare(QDir::cleanPath(sc_->path), Qt::CaseInsensitive) != 0) {
+      if (!sc_->path.isEmpty() && told_.insert(fi.fileName() + "|" + sc_->path).second)
+        ui::toast(tr("From ZBrush: %1 was sent from another project (%2) — open it to take it back").arg(fi.completeBaseName(), QFileInfo(from).fileName()));
+      continue; }
     ui::ThinkScope think(tr("From ZBrush: %1…").arg(fi.completeBaseName()), 400); think.now();
     const QString r = receiveMesh(fi.absoluteFilePath(), fi.completeBaseName(), "ZBrush", vp_, sc_);
     QFile::remove(fi.absoluteFilePath());

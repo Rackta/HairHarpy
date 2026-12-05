@@ -40,13 +40,21 @@ Keymap::Keymap() {
     {"cursor", "Cursor / previous tool", "KeyQ", false, "Tools"},
     {"move", "Move", "KeyE", false, "Tools"}, {"rotate", "Rotate", "KeyR", false, "Tools"}, {"gizmo", "Scale", "KeyT", false, "Tools"},
     {"draw", "Draw curve", "KeyC", false, "Tools"}, {"cut", "Scissors (cut a curve)", "KeyK", false, "Tools"}, {"brush", "Brush", "KeyM", false, "Tools"},
-    {"guide", "Shell modifiers", "KeyG", false, "Tools"}, {"modifier", "Curve modifiers", "KeyA", false, "Tools"}, {"crown", "Crown", "KeyS", false, "Tools"}, {"lockex", "Lock Extrude", "", false, "Tools"}, {"lockfix", "Lock lines (from the mesh)", "", false, "Tools"}, {"braid", "Braid", "", false, "Tools"},
+    {"guide", "Shell modifiers", "KeyG", false, "Tools"}, {"modifier", "Curve modifiers", "KeyA", false, "Tools"}, {"crown", "Crown", "KeyS", false, "Tools"}, {"lockex", "Lock Extrude", "", false, "Tools"}, {"lockfix", "Lock lines (from the mesh)", "", false, "Tools"}, {"hguide", "Drawing Panels", "", false, "Tools"}, {"pose", "Pose lock", "", false, "Tools"}, {"braid", "Braid", "", false, "Tools"},
     {"edge", "Edges (select edges on a mesh)", "KeyV", false, "Tools"},
+    // (30.11, the author: "give the tools hotkeys" — the Paint room's own: they hold there only, so the letters of the Hair room's tools
+    //  (dead in the Paint room) serve them too. E — the brush ↔ the eraser, V — the colour, as before)
+    {"ptool_brush", "Paint room: Brush", "KeyB", false, "Paint room tools"}, {"ptool_blur", "Paint room: Blur", "KeyJ", false, "Paint room tools"},
+    {"ptool_smudge", "Paint room: Smudge", "KeyS", false, "Paint room tools"}, {"ptool_stamp", "Paint room: Stamp (clone)", "KeyC", false, "Paint room tools"},
+    {"ptool_recolor", "Paint room: Recolor", "KeyN", false, "Paint room tools"}, {"ptool_fill", "Paint room: Fill", "KeyG", false, "Paint room tools"},
+    {"ptool_text", "Paint room: Text", "KeyT", false, "Paint room tools"}, {"ptool_select", "Paint room: Select polygons", "KeyA", false, "Paint room tools"},
+    {"ptool_piece", "Paint room: Piece (lasso on the texture)", "KeyO", false, "Paint room tools"},
     {"brushSmaller", "Brush smaller", "BracketLeft", true, "Tools"}, {"brushBigger", "Brush bigger", "BracketRight", true, "Tools"},
     {"brushSofter", "Paint room: brush softer (hardness)", "Shift+BracketLeft", true, "Tools"}, {"brushHarder", "Paint room: brush harder (hardness)", "Shift+BracketRight", true, "Tools"},
     {"paintWire", "Paint room: the wire over the model on / off", "KeyW", false, "View"}, {"paintUvFull", "Paint room: the texture over the whole viewport / back", "KeyU", false, "View"},
     {"paintLocate", "Paint room: show the point under the pointer in the other view (model ↔ texture)", "KeyL", false, "View"},
     {"paintSolo", "Paint room: only the active layer shown while the key is held", "Backslash", false, "View"},
+    {"paintBefore", "Paint room: the picture without the active layer while the key is held — before / after a recolour", "Quote", false, "View"},
     {"paintThrough", "Paint room: the brush Through — the walls behind the seen surface too (a tap switches it, held — only while the key is down)", "KeyY", false, "Tools"},
     {"brushAngleDown", "Paint room: the alpha's angle −15°", "Digit9", true, "Tools"}, {"brushAngleUp", "Paint room: the alpha's angle +15°", "Digit0", true, "Tools"},
     {"gizmoSpace", "Gizmo: local / world axes", "Shift+KeyW", false, "Gizmo"},
@@ -97,7 +105,7 @@ void Keymap::load() {
   if (x.value("nav").isObject()) {
     const QJsonObject n = x.value("nav").toObject(); auto b = [&](const char* k, NavBind& t) { const QJsonArray a = n.value(k).toArray(); if (a.size() == 2) t = {a[0].toInt(), a[1].toInt()}; };
     nav_.preset = n.value("preset").toString("standard"); b("orbit", nav_.orbit); b("pan", nav_.pan); b("pan2", nav_.pan2); b("zoom", nav_.zoom); b("mainPie", nav_.mainPie); b("opsPie", nav_.opsPie);
-    nav_.rotation = n.value("rotation").toString("turntable"); nav_.paint = n.value("paint").toString("coat"); }
+    nav_.rotation = n.value("rotation").toString("turntable"); nav_.paint = n.value("paint").toString("coat"); nav_.paintRotation = n.value("paintRotation").toString("trackball"); }
 }
 void Keymap::save() const {
   { QSettings st; st.beginGroup("keys"); for (auto& d : defs_) st.setValue(d.id, keys_.value(d.id)); }
@@ -108,7 +116,7 @@ QJsonObject Keymap::toJson() const {
   QJsonArray c; for (auto& b : custom_) c.append(QJsonObject{{"id", b.id}, {"label", b.label}, {"text", b.text}, {"tip", b.tip}, {"combo", b.combo}, {"tool", b.tool}});
   QJsonArray p; for (auto& q : pies_) p.append(QJsonObject{{"id", q.id}, {"name", q.name}, {"combo", q.combo}, {"items", QJsonArray::fromStringList(q.items)}});
   auto b = [](const NavBind& t) { return QJsonArray{t.button, t.mods}; };
-  QJsonObject n{{"preset", nav_.preset}, {"orbit", b(nav_.orbit)}, {"pan", b(nav_.pan)}, {"pan2", b(nav_.pan2)}, {"zoom", b(nav_.zoom)}, {"mainPie", b(nav_.mainPie)}, {"opsPie", b(nav_.opsPie)}, {"rotation", nav_.rotation}, {"paint", nav_.paint}};
+  QJsonObject n{{"preset", nav_.preset}, {"orbit", b(nav_.orbit)}, {"pan", b(nav_.pan)}, {"pan2", b(nav_.pan2)}, {"zoom", b(nav_.zoom)}, {"mainPie", b(nav_.mainPie)}, {"opsPie", b(nav_.opsPie)}, {"rotation", nav_.rotation}, {"paint", nav_.paint}, {"paintRotation", nav_.paintRotation}};
   return QJsonObject{{"app", "hmc-hotkeys"}, {"version", 1}, {"keys", k}, {"custom", c}, {"pies", p}, {"nav", n}};
 }
 bool Keymap::fromJson(const QJsonObject& o) {
@@ -134,9 +142,15 @@ QString Keymap::labelOf(const QString& id) const {
 }
 QStringList Keymap::categories() const { QStringList c; for (auto& d : defs_) if (!c.contains(d.cat)) c << d.cat; return c; }
 
+namespace {
+// (the Paint room's tools hold there only; the Hair / Topology tools below do nothing there — one key may serve both)
+bool paintOnlyId(const QString& id) { return id.startsWith("ptool_"); }
+bool deadInPaint(const QString& id) { static const QStringList L{"draw", "cut", "guide", "modifier", "crown", "gizmo", "rotate", "lockex", "lockfix", "hguide", "pose", "braid", "brush", "cursor"}; return L.contains(id); }
+bool shareKey(const QString& a, const QString& b) { return (paintOnlyId(a) && deadInPaint(b)) || (paintOnlyId(b) && deadInPaint(a)); }
+}
 QString Keymap::clashWith(const QString& id, const QString& combo) const {
   if (combo.isEmpty()) return {};
-  for (auto& d : defs_) if (d.id != id && keys_.value(d.id) == combo) return d.id;
+  for (auto& d : defs_) if (d.id != id && keys_.value(d.id) == combo && !shareKey(id, d.id)) return d.id;
   for (auto& b : custom_) if (b.id != id && b.combo == combo) return b.id;
   for (auto& p : pies_) if (p.id != id && p.combo == combo) return p.id;
   return {};
@@ -154,9 +168,10 @@ void Keymap::reset() {
   for (auto& d : defs_) if (!d.defKey.isEmpty()) { for (auto& b : custom_) if (b.combo == d.defKey) b.combo.clear(); for (auto& p : pies_) if (p.combo == d.defKey) p.combo.clear(); }
   save(); }
 void Keymap::factoryReset() { for (auto& d : defs_) keys_[d.id] = d.defKey; custom_.clear(); pies_.clear(); nav_ = NavScheme(); save(); }
-QString Keymap::actionFor(const QString& combo) const {
+QString Keymap::actionFor(const QString& combo, const QString& room) const {
   if (combo.isEmpty()) return {};
-  for (auto& d : defs_) if (keys_.value(d.id) == combo) return d.id;
+  if (room == "paint") for (auto& d : defs_) if (paintOnlyId(d.id) && keys_.value(d.id) == combo) return d.id;   // (the Paint room: its own tools first)
+  for (auto& d : defs_) if (keys_.value(d.id) == combo && !paintOnlyId(d.id)) return d.id;
   for (auto& b : custom_) if (b.combo == combo) return b.id;
   for (auto& p : pies_) if (p.combo == combo) return p.id;
   return {};
@@ -207,6 +222,9 @@ NavScheme Keymap::navPreset(const QString& name) {
   if (name == "blender") { s.orbit = {2, 0}; s.pan = {2, 2}; s.pan2 = {0, 0}; s.zoom = {2, 1}; }
   else if (name == "maya") { s.orbit = {1, 4}; s.pan = {2, 4}; s.pan2 = {0, 0}; s.zoom = {3, 4}; }
   else if (name == "max") { s.orbit = {2, 4}; s.pan = {2, 0}; s.pan2 = {0, 0}; s.zoom = {2, 5}; }
+  // (30.11, the author: "ZB-like, to paint with a tablet" — the pen's side button (RMB) turns, Alt + it moves, Ctrl + it zooms; Alt + the pen
+  //  on empty space moves too. The edits' pie leaves Ctrl + RMB for Ctrl + Shift + RMB)
+  else if (name == "zbrush") { s.orbit = {3, 0}; s.pan = {3, 4}; s.pan2 = {1, 4}; s.zoom = {3, 1}; s.opsPie = {3, 3}; s.paint = "zb"; }
   return s;
 }
 int Keymap::buttonOf(int b) { return b == Qt::LeftButton ? 1 : b == Qt::MiddleButton ? 2 : b == Qt::RightButton ? 3 : 0; }
@@ -288,10 +306,10 @@ QString Keymap::label(const QString& combo) {
 namespace {
 QLabel* mut(const QString& t) { auto* l = new QLabel(t); l->setWordWrap(true); l->setProperty("mut", true); return l; }
 QLabel* head(const QString& t) { auto* l = new QLabel(t); l->setProperty("h4", true); l->setStyleSheet("margin-top:8px"); return l; }
-const char* PAGE_PIES = "Pie menus of my own";
-const char* PAGE_BUTTONS = "Keys on buttons (End)";
-const char* PAGE_MOUSE = "Mouse & camera";
-const char* PAGE_PRESETS = "Presets & reset";
+const char* PAGE_PIES = QT_TRANSLATE_NOOP("QObject", "Pie menus of my own");
+const char* PAGE_BUTTONS = QT_TRANSLATE_NOOP("QObject", "Keys on buttons (End)");
+const char* PAGE_MOUSE = QT_TRANSLATE_NOOP("QObject", "Mouse & camera");
+const char* PAGE_PRESETS = QT_TRANSLATE_NOOP("QObject", "Presets & reset");
 }  // namespace
 
 HotkeyDialog::HotkeyDialog(QWidget* parent) : QDialog(parent) {
@@ -301,7 +319,7 @@ HotkeyDialog::HotkeyDialog(QWidget* parent) : QDialog(parent) {
   auto* body = new QHBoxLayout; v->addLayout(body, 1);
   cats_ = new QListWidget; cats_->setFixedWidth(210);
   for (const QString& c : Keymap::get().categories()) cats_->addItem(c);
-  for (const char* p : {PAGE_PIES, PAGE_BUTTONS, PAGE_MOUSE, PAGE_PRESETS}) cats_->addItem(tr(p));
+  for (const char* p : {PAGE_PIES, PAGE_BUTTONS, PAGE_MOUSE, PAGE_PRESETS}) cats_->addItem(QObject::tr(p));
   cats_->setCurrentRow(0); body->addWidget(cats_);
   auto* sa = new QScrollArea; sa->setWidgetResizable(true); sa->setFrameShape(QFrame::NoFrame);
   auto* w = new QWidget; rows_ = new QVBoxLayout(w); rows_->setSpacing(3); rows_->setContentsMargins(6, 0, 8, 0);
@@ -364,7 +382,7 @@ void HotkeyDialog::dropFunc(const QString& id, int slot) {
   while (it.size() <= slot) it << QString(); it[slot] = id; while (!it.isEmpty() && it.last().isEmpty()) it.removeLast();
   const int pie = editPie_; Keymap::get().setPies(P);
   emit message(tr("“%1” → %2, slot %3").arg(Keymap::get().labelOf(id), P[size_t(pie)].name).arg(slot + 1));
-  const auto found = cats_->findItems(tr(PAGE_PIES), Qt::MatchExactly);
+  const auto found = cats_->findItems(QObject::tr(PAGE_PIES), Qt::MatchExactly);
   { QSignalBlocker b1(cats_), b2(search_); search_->clear(); if (!found.isEmpty()) cats_->setCurrentItem(found.first()); }
   editPie_ = pie; fill(); activateWindow();
 }
@@ -399,15 +417,15 @@ void HotkeyDialog::fill() {
     rows_->addStretch(1); return;
   }
   const QString page = cats_->currentItem() ? cats_->currentItem()->text() : QString();
-  if (page == tr(PAGE_PIES)) piesPage(rows_);
-  else if (page == tr(PAGE_BUTTONS)) {
-    rows_->addWidget(head(tr(PAGE_BUTTONS)));
+  if (page == QObject::tr(PAGE_PIES)) piesPage(rows_);
+  else if (page == QObject::tr(PAGE_BUTTONS)) {
+    rows_->addWidget(head(QObject::tr(PAGE_BUTTONS)));
     rows_->addWidget(mut(tr("Any button or tool of the window can have a key: hover it, press End, press the keys and let go (Esc — cancel). They show here.")));
     if (K.custom().empty()) rows_->addWidget(mut(tr("None yet.")));
     for (auto& b : K.custom()) keyRow(rows_, b.id, b.label, true);
   }
-  else if (page == tr(PAGE_MOUSE)) mousePage(rows_);
-  else if (page == tr(PAGE_PRESETS)) presetsPage(rows_);
+  else if (page == QObject::tr(PAGE_MOUSE)) mousePage(rows_);
+  else if (page == QObject::tr(PAGE_PRESETS)) presetsPage(rows_);
   else {
     rows_->addWidget(head(page));
     for (auto& d : K.defs()) if (d.cat == page) keyRow(rows_, d.id, d.label, false);
@@ -480,7 +498,7 @@ void HotkeyDialog::swapSlots(int a, int b) {
 // the pies of one's own: a name, a key, up to 8 actions round the ring
 void HotkeyDialog::piesPage(QVBoxLayout* v) {
   auto& K = Keymap::get(); auto pies = K.pies();
-  v->addWidget(head(tr(PAGE_PIES)));
+  v->addWidget(head(QObject::tr(PAGE_PIES)));
   v->addWidget(mut(tr("A ring of up to 8 actions under a key of its own: held — release towards one, or click it.")));
   v->addWidget(mut(tr("While this window is open, drag any button or tool of the program onto a slot — or anywhere here: into the first empty slot.")));
   for (int i = 0; i < int(pies.size()); i++) {
@@ -515,7 +533,7 @@ void HotkeyDialog::piesPage(QVBoxLayout* v) {
     P.push_back({QString("pie:%1").arg(n), tr("My pie %1").arg(n), QString(), {}}); Keymap::get().setPies(P); editPie_ = int(P.size()) - 1; fill(); });
   v->addWidget(head(tr("The program's pies")));
   for (auto& d : K.defs()) if (d.cat == "Pie menus") keyRow(v, d.id, d.label, false);
-  v->addWidget(mut(tr("Their mouse buttons (Shift + RMB, Ctrl + RMB) — in %1.").arg(tr(PAGE_MOUSE))));
+  v->addWidget(mut(tr("Their mouse buttons (Shift + RMB, Ctrl + RMB) — in %1.").arg(QObject::tr(PAGE_MOUSE))));
 }
 
 // the camera's mouse buttons (a preset or one's own), its turning
@@ -524,11 +542,12 @@ void HotkeyDialog::mousePage(QVBoxLayout* v) {
   v->addWidget(head(tr("Camera controls")));
   auto* pr = new QComboBox;
   const std::vector<std::pair<QString, QString>> P{{"standard", tr("Standard (this program): Alt + LMB / MMB / RMB, MMB — pan")}, {"blender", tr("Blender-like: MMB orbit, Shift + MMB pan, Ctrl + MMB zoom")},
-                                                   {"maya", tr("Maya-like: Alt + LMB orbit, Alt + MMB pan, Alt + RMB zoom")}, {"max", tr("3ds Max-like: Alt + MMB orbit, MMB pan, Ctrl + Alt + MMB zoom")}, {"custom", tr("My own (set below)")}};
+                                                   {"maya", tr("Maya-like: Alt + LMB orbit, Alt + MMB pan, Alt + RMB zoom")}, {"max", tr("3ds Max-like: Alt + MMB orbit, MMB pan, Ctrl + Alt + MMB zoom")},
+                                                   {"zbrush", tr("ZBrush-like (a tablet): the pen on empty space orbit (Paint room), Alt + drag pan — Alt let go while dragging: zoom; RMB orbit, Ctrl + RMB zoom")}, {"custom", tr("My own (set below)")}};
   for (auto& [k, l] : P) pr->addItem(l, k);
   pr->setCurrentIndex(std::max(0, pr->findData(n.preset))); v->addWidget(pr);
   connect(pr, &QComboBox::activated, this, [this, pr](int) { const QString k = pr->currentData().toString(); NavScheme s = k == "custom" ? Keymap::get().nav() : Keymap::navPreset(k);
-    s.preset = k; s.rotation = Keymap::get().nav().rotation; s.paint = Keymap::get().nav().paint; if (k != "custom") { s.mainPie = Keymap::get().nav().mainPie; s.opsPie = Keymap::get().nav().opsPie; } Keymap::get().setNav(s); fill(); });
+    s.preset = k; s.rotation = Keymap::get().nav().rotation; s.paintRotation = Keymap::get().nav().paintRotation; s.paint = Keymap::get().nav().paint; if (k != "custom") { s.mainPie = Keymap::get().nav().mainPie; s.opsPie = Keymap::get().nav().opsPie; } Keymap::get().setNav(s); fill(); });
   auto bindRow = [&](const QString& label, NavBind NavScheme::*field) {
     auto* r = new QWidget; auto* h = new QHBoxLayout(r); h->setContentsMargins(0, 0, 0, 0);
     h->addWidget(new QLabel(label), 1);
@@ -545,10 +564,13 @@ void HotkeyDialog::mousePage(QVBoxLayout* v) {
   auto* tt = new QRadioButton(tr("Turntable — the up stays up (round the vertical, then tilt)")); auto* tb = new QRadioButton(tr("Trackball — free, round the view's own axes (it can roll)"));
   (n.rotation == "trackball" ? tb : tt)->setChecked(true); v->addWidget(tt); v->addWidget(tb);
   connect(tt, &QRadioButton::toggled, this, [](bool on) { NavScheme s = Keymap::get().nav(); s.rotation = on ? "turntable" : "trackball"; Keymap::get().setNav(s); });
+  auto* pf = new QCheckBox(tr("Paint room: free turning, as 3D-Coat — the model laid any way, upside down too")); pf->setChecked(n.paintRotation != "turntable"); v->addWidget(pf);
+  connect(pf, &QCheckBox::toggled, this, [](bool on) { NavScheme s = Keymap::get().nav(); s.paintRotation = on ? "trackball" : "turntable"; Keymap::get().setNav(s); });
   v->addWidget(head(tr("Paint room: the brush on the mouse")));
   { auto* pc = new QComboBox;
     pc->addItem(tr("Like 3D-Coat (standard): RMB drag - the brush size, LMB on empty space - the camera turns, V - the colour"), "coat");
     pc->addItem(tr("Like Photoshop / Substance: [ ] and Ctrl + RMB drag - the size (sideways) and hardness (up / down), Alt + click - the colour, Alt + drag - the camera"), "ps");
+    pc->addItem(tr("Like ZBrush (a tablet): the pen's RMB is the camera, Ctrl + RMB drag - the size (sideways) and hardness (up / down), LMB on empty space - the camera turns, V - the colour"), "zb");
     pc->setCurrentIndex(std::max(0, pc->findData(n.paint))); v->addWidget(pc);
     connect(pc, &QComboBox::activated, this, [pc](int) { NavScheme s = Keymap::get().nav(); s.paint = pc->currentData().toString(); Keymap::get().setNav(s); }); }
   v->addWidget(mut(tr("V (the colour under the pointer), [ ] (the size), Shift + [ ] (the hardness) and Y (Through) work with either.")));
@@ -557,7 +579,7 @@ void HotkeyDialog::mousePage(QVBoxLayout* v) {
 }
 
 void HotkeyDialog::presetsPage(QVBoxLayout* v) {
-  v->addWidget(head(tr(PAGE_PRESETS)));
+  v->addWidget(head(QObject::tr(PAGE_PRESETS)));
   v->addWidget(mut(tr("A preset holds every key, the keys on buttons, the pies of your own and the camera controls.")));
   auto* sv = new QPushButton(tr("💾 Save the preset to a file…")); auto* im = new QPushButton(tr("📂 Import a preset…"));
   auto* rk = new QPushButton(tr("Reset the action keys to the standard")); auto* rf = new QPushButton(tr("⟲ Restore factory settings"));

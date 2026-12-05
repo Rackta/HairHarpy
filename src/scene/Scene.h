@@ -207,13 +207,17 @@ public:
   // every set is seen on the model at once)
   // (flat: the map painted, its own copy — not shared with the canvas, so a stroke's next step does not copy 64 MB of a 4K picture;
   // full: the picture is new as a whole — the renderer uploads all of it; else dirty: the part changed since the renderer last took it)
-  struct PaintView { QImage flat; qint64 rev = 0; QString set; bool on = false; bool full = true; TileMask dirty; std::map<QString, std::pair<QImage, qint64>> others;
+  struct PaintView { QImage flat; qint64 rev = 0; QString set; bool on = false; bool full = true; bool material = true;   // (material: the Base colour shown — the polygons' toon materials drawn; another map shown — the map itself, 30.11)
+    TileMask dirty; std::map<QString, std::pair<QImage, qint64>> others;
     std::map<QString, TileMask> othersDirty; std::set<QString> othersFull; } paintView;   // (the other sets: the tiles changed since the renderer took them; full — the picture anew)
   // the shader mode (HairHarpy Toon): on / off (the button in Topology and Paint — not in the file), the library (fileRaw "toon",
   // read into lib on a change: rev), the toon's maps of each UV set made from the Paint room's layers (slot → the picture and its
   // revision; a null picture — the set has none of that map)
   struct ToonView { bool on = false; qint64 rev = 0; toon::Lib lib; std::map<QString, std::array<std::pair<QImage, qint64>, toon::SlotCount>> maps; qint64 mapsRev = 0;
-                     std::map<QString, QImage> files; } toonView;   // (files: the pictures the materials name — the face SDF — read by path)
+                     std::map<QString, QImage> files;
+                     // (02.12: where a map changed — the picture of rev `to` differs from the one of rev `from` only in these rectangles; the
+                     //  renderer writes them without comparing the 4K pictures whole)
+                     struct Seg { qint64 from = 0, to = 0; std::vector<QRect> rs; }; struct Parts { std::vector<Seg> segs; }; std::map<QString, std::array<Parts, toon::SlotCount>> parts; } toonView;   // (files: the pictures the materials name — the face SDF — read by path)
   std::map<int, RefSketch> refSketches; int nextCanvasId = 1;   // (the canvases, by their ids — RefPlane::canvas: not in the undo history)
   std::vector<RefMarker> refMarkers; int nextMarkerId = 1; bool refMarkersShown = true; qint64 refMarkRev = 0;
   Item& addItem(ItemType type, int parent, const QString& name);   // (appended to the parent's children)

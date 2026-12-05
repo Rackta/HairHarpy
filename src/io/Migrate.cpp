@@ -1,4 +1,5 @@
 #include "io/Migrate.h"
+#include "core/Plural.h"
 #include "io/ProjectIO.h"
 #include <QJsonArray>
 #include <cmath>
@@ -143,8 +144,8 @@ MigrateResult migrateData(Scene& sc, const QJsonObject& P0, const QString& name,
   sc.reindex(); sc.revision++;
   int nc = 0; for (int id : keep) if (byId[id].value("type").toString() == "curve") nc++;
   r.ok = true; r.select = wrap ? std::vector<int>{topId} : tops;
-  if (everything) { int nm = 0; for (int id : keep) nm += byId[id].value("type").toString() == "imesh"; r.message = QObject::tr("From %1: %2 item%3 (%4 mesh%5, %6 curve%7)").arg(name).arg(keep.size()).arg(keep.size() == 1 ? "" : "s").arg(nm).arg(nm == 1 ? "" : "es").arg(nc).arg(nc == 1 ? "" : "s"); return r; }
-  r.message = QObject::tr("Migrated %1 curve%2 from %3").arg(nc).arg(nc == 1 ? "" : "s").arg(name) + (wrap ? QObject::tr(" into the group \"%1\"").arg(name) : QString())
+  if (everything) { int nm = 0; for (int id : keep) nm += byId[id].value("type").toString() == "imesh"; r.message = QObject::tr("From %1: %2 item%3 (%4 mesh%5, %6 curve%7)").arg(name).arg(keep.size()).arg(keep.size() == 1 ? "" : hm::pl("s")).arg(nm).arg(nm == 1 ? "" : hm::pl("es")).arg(nc).arg(nc == 1 ? "" : hm::pl("s")); return r; }
+  r.message = QObject::tr("Migrated %1 curve%2 from %3").arg(nc).arg(nc == 1 ? "" : hm::pl("s")).arg(name) + (wrap ? QObject::tr(" into the group \"%1\"").arg(name) : QString())
               + (fit ? QObject::tr(" — fitted to the head (scale ×%1)").arg(QString::number(fit->k, 'g', 3)) : QString());
   return r;
 }

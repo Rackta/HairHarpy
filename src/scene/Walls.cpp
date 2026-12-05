@@ -176,11 +176,40 @@ std::optional<Rows> wallShapeRows(const Scene& sc, const CurveCache& cc, const I
 
 struct WallParams { int segs = 1; double bulge = 0; bool flip = false; QJsonObject p; bool twin = false; };
 
+}  // namespace
+
+std::vector<WallBraidRoot> wallBraidRoots(const Scene& sc, const Item& sf) {
+  std::vector<WallBraidRoot> out;
+  const Item *ca = sc.item(sf.a), *cb = sc.item(sf.b);
+  if (!ca || !cb || ca->type != ItemType::Curve || cb->type != ItemType::Curve || ca->anchors.empty() || cb->anchors.empty()) return out;
+  for (auto& [kid, k] : sc.items) {
+    if (k.type != ItemType::Curve || k.conn != "braid" || k.anchors.size() < 3) continue;
+    const int n = int(k.anchors.size());
+    auto idxOn = [&](int a) -> int {   // (one of the ring's anchors — its place; attached to the ring — the ring point nearest)
+      for (int i = 0; i < n; i++) if (k.anchors[size_t(i)] == a) return i;
+      const Anchor* an = sc.anchor(a); if (!an) return -1;
+      const QJsonObject at = an->raw.value("at").toObject(); if (at.isEmpty() || at.value("c").toInt(-1) != k.id) return -1;
+      int best = -1; double bd = 1e300;
+      for (int i = 0; i < n; i++) if (const Anchor* x = sc.anchor(k.anchors[size_t(i)])) { const double d = (x->pos - an->pos).lengthSq(); if (d < bd) { bd = d; best = i; } }
+      return best; };
+    auto end = [&](const Item* c, int& id) { for (int a : {c->anchors.front(), c->anchors.back()}) { const int i = idxOn(a); if (i >= 0) { id = a; return i; } } return -1; };
+    WallBraidRoot r; r.conn = k.id;
+    const int ia = end(ca, r.ea), ib = end(cb, r.eb);
+    if (ia < 0 || ib < 0 || ia == ib) continue;
+    for (int i = (ia + 1) % n; i != ib; i = (i + 1) % n) r.arc[0].push_back(k.anchors[size_t(i)]);
+    for (int i = (ia - 1 + n) % n; i != ib; i = (i - 1 + n) % n) r.arc[1].push_back(k.anchors[size_t(i)]);
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+
+namespace {
+
 // surfaceData: a grid between rows A (column 0) and B (the last column), bulged along the outward normal
 void surfaceData(const Scene& sc, const CurveCache& cc, const Item& sf, const Rows& rw, const WallParams& wp,
                  const Vec3& sceneCenter, double scale, WallMesh& out) {
   const auto& A = wp.twin ? rw.B : rw.A; const auto& B = wp.twin ? rw.A : rw.B;
-  int R = int(A.size()), segs = std::max(1, wp.segs), M = segs + 1;
+  int R = int(A.size()), segs = std::max(1, wp.segs);
   std::vector<Vec3> nr(R); std::vector<double> wd(R); Vec3 prev; bool havePrev = false;
   for (int k = 0; k < R; k++) {
     Vec3 w = B[k] - A[k]; wd[k] = w.length();
@@ -198,11 +227,48 @@ void surfaceData(const Scene& sc, const CurveCache& cc, const Item& sf, const Ro
   for (int k = kr - 1; k >= 0; k--) if (nr[k].dot(nr[k + 1]) < 0) nr[k] = -nr[k];
   if (wp.flip) for (auto& n : nr) n = -n;
 
+  // rooted on a braid's connector (p.broot — "Segments to the connector", the author 28.11): as many width segments as the
+  // ring has points between the two curves' ends, and the root row on those points — the wall stuck to the connector
+  // whatever its Bulge; the bulge itself stays, the root's pull onto the ring fades out up the wall (smoothly)
+  std::vector<double> colS;                                   // (each column's place across the wall: the arc's own spacing)
+  struct BRoot { int kRoot; std::vector<Vec3> d; double Lf; };
+  std::vector<BRoot> broots;
+  std::vector<double> uRow;                                   // (each row's length up the wall)
+  if (wp.p.value("broot").toBool() && R > 1) {
+    uRow.assign(size_t(R), 0); for (int k = 1; k < R; k++) uRow[size_t(k)] = uRow[size_t(k - 1)] + ((A[k] + B[k]) - (A[k - 1] + B[k - 1])).length() * 0.5;
+    const double L = std::max(uRow[size_t(R - 1)], 1e-9);
+    for (const auto& r : wallBraidRoots(sc, sf)) {
+      const int am = wallBraidArc(r, wp.p.contains("mflip") ? wp.p.value("mflip").toBool() : wp.flip, wallBraidShortest(wp.p));
+      std::vector<int> ids = r.arc[size_t(wp.twin ? 1 - am : am)]; if (wp.twin) std::reverse(ids.begin(), ids.end());
+      const Anchor* e0 = sc.anchor(wp.twin ? r.eb : r.ea); if (!e0) continue;
+      const int kRoot = A[0].distanceTo(e0->pos) <= A[R - 1].distanceTo(e0->pos) ? 0 : R - 1;
+      std::vector<Vec3> pts{A[kRoot]}; for (int a : ids) if (const Anchor* x = sc.anchor(a)) pts.push_back(x->pos); pts.push_back(B[kRoot]);
+      const int cols = int(pts.size()) - 1;
+      if (colS.empty()) {                                       // (the first root sets the columns; a second end on a ring with as many points pulls too)
+        if (pts.size() > 2) {                                   // (the bulge goes the arc's way round)
+          Vec3 c; for (size_t i = 1; i + 1 < pts.size(); i++) c += pts[i]; c = c / double(pts.size() - 2);
+          if ((c - (A[kRoot] + B[kRoot]) * 0.5).dot(nr[size_t(kRoot)]) < 0) for (auto& n : nr) n = -n; }
+        segs = cols; colS.assign(size_t(cols + 1), 0);
+        for (int j = 1; j <= cols; j++) colS[size_t(j)] = colS[size_t(j - 1)] + pts[size_t(j)].distanceTo(pts[size_t(j - 1)]);
+        const double T = colS.back() > 0 ? colS.back() : 1; for (auto& x : colS) x /= T;
+      } else if (cols != segs) continue;
+      BRoot br; br.kRoot = kRoot;
+      const double bf = wp.p.value("bfade").toDouble(0);
+      br.Lf = bf > 0 ? clamp(bf, 0.02, 1) * L : clamp(1.5 * wd[size_t(kRoot)], 0.1 * L, 0.5 * L);
+      const Vec3 w0 = B[kRoot] - A[kRoot];
+      for (int j = 0; j <= cols; j++) { const double s = colS[size_t(j)];
+        br.d.push_back(pts[size_t(j)] - (A[kRoot] + w0 * s + nr[size_t(kRoot)] * (wp.bulge * wd[size_t(kRoot)] * std::sin(PI * s)))); }
+      broots.push_back(std::move(br));
+    }
+  }
+  const int M = segs + 1;
+  auto colPos = [&](int j) { return !colS.empty() ? colS[size_t(j)] : segPos(double(j) / segs, wp.p, segs); };
+
   // rooted on a crown's lower connector: the bulge fades in from the root (p.bfade), the root row lies on the connector
   std::function<double(int)> fade = [](int) { return 1.0; };
   std::vector<Vec3> delta;
   Item sfA = sf; if (wp.twin) std::swap(sfA.a, sfA.b);
-  if (auto cr = wallCrownRoot(sc, cc, sfA)) {
+  if (auto cr = broots.empty() ? wallCrownRoot(sc, cc, sfA) : std::nullopt) {
     const Anchor* ea = sc.anchor(cr->ea);
     int kRoot = ea && A[0].distanceTo(ea->pos) <= A[R - 1].distanceTo(ea->pos) ? 0 : R - 1;
     double Lf = std::max(1.0, (R - 1) * clamp(wp.p.value("bfade").toDouble(0.2), 0.02, 1));
@@ -241,9 +307,10 @@ void surfaceData(const Scene& sc, const CurveCache& cc, const Item& sf, const Ro
   for (int k = 0; k < R; k++) {
     Vec3 w = B[k] - A[k]; double f = fade(k);
     for (int j = 0; j < M; j++) {
-      double s = segPos(double(j) / segs, wp.p, segs);
+      double s = colPos(j);
       Vec3 q = A[k] + w * s + nr[k] * (wp.bulge * f * wd[k] * std::sin(PI * s));
       if (!delta.empty()) q += delta[j] * (1 - f);
+      for (const auto& br : broots) { const double g = ease(clamp(std::abs(uRow[size_t(k)] - uRow[size_t(br.kRoot)]) / br.Lf, 0, 1)); q += br.d[size_t(j)] * (1 - g); }
       out.pos.push_back(q); out.vrow.push_back(rowBase + k);
     }
   }
@@ -355,7 +422,7 @@ std::vector<WallMesh> buildWalls(const Scene& sc, const CurveCache& cc, bool inc
     surfaceData(sc, cc, *sf, *rows, wp, center, scale, m);
     if (p.value("b2on").toBool() && wp.bulge != 0) {         // the twin wall: back from b to a
       WallParams tw{std::max(1, p.value("b2segs").toInt(1)), p.contains("b2bulge") && !p.value("b2bulge").isNull() ? p.value("b2bulge").toDouble() : wp.bulge,
-                    p.contains("b2flip") && !p.value("b2flip").isNull() ? p.value("b2flip").toBool() : !wp.flip, QJsonObject{{"bfade", p.value("bfade")}}, true};
+                    p.contains("b2flip") && !p.value("b2flip").isNull() ? p.value("b2flip").toBool() : !wp.flip, QJsonObject{{"bfade", p.value("bfade")}, {"broot", p.value("broot")}, {"brule", p.value("brule")}, {"mflip", wp.flip}}, true};
       surfaceData(sc, cc, *sf, *rows, tw, center, scale, m);
     }
     if (!m.quads.empty()) out.push_back(std::move(m));

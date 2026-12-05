@@ -4,6 +4,7 @@
 // pieces, other meshes of the same topology), each by the affine map between the parts. Both carry the UVs, polygroups,
 // materials, UV seams, creases and hard edges.
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include "scene/TopoEdit.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
@@ -258,7 +259,7 @@ QString Viewport::tApplyIdentical() {
       made.insert(made.end(), got.begin(), got.end()); parts++; } }
   if (!parts) { ui::toast(skipped ? tr("Apply To Identical: every identical part has this topology already (%1)").arg(skipped) : tr("Apply To Identical: no other part of the high-poly is topologically the same")); return "!"; }
   tt_.symNew = false;
-  return ttDone(m, E, B, tr("Apply To Identical: %1 polygons onto %2 identical part%3%4").arg(made.size()).arg(parts).arg(parts == 1 ? "" : "s").arg(skipped ? tr(" (%1 done already)").arg(skipped) : QString()), 'f', made);
+  return ttDone(m, E, B, tr("Apply To Identical: %1 polygons onto %2 identical part%3%4").arg(made.size()).arg(parts).arg(parts == 1 ? "" : hm::pl("s")).arg(skipped ? tr(" (%1 done already)").arg(skipped) : QString()), 'f', made);
 }
 
 }  // namespace hm

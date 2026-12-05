@@ -4,6 +4,7 @@
 // apart by splitR screen px (Ctrl+RMB drag), growing from 0 at the fork; across the lock a wall on one side stays with
 // the curve, a wall on the other side goes over to the new branch; a tip shared with other curves splits too.
 #include "scene/CurveMath.h"
+#include "core/Plural.h"
 #include "scene/Cut.h"
 #include "scene/Edit.h"
 #include "scene/Network.h"
@@ -162,7 +163,7 @@ void Viewport::splitEnds(const PickedCurve& ch, const QPointF& m) {
     sc.reindex();
     sel.anchors.clear(); sel.items = {cid, nid};
     return tr("%1 split its end: %2 branches off%3").arg(sc.item(cid)->name, sc.item(nid)->name)
-         .arg(pl->move.empty() ? QString() : tr(" (%1 wall%2 went over to it)").arg(pl->move.size()).arg(pl->move.size() > 1 ? "s" : ""));
+         .arg(pl->move.empty() ? QString() : tr(" (%1 wall%2 went over to it)").arg(pl->move.size()).arg(pl->move.size() > 1 ? hm::pl("s") : ""));
   }, true);
 }
 

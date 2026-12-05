@@ -34,6 +34,10 @@ using HeadHit = std::function<std::optional<Vec3>(const Vec3& o, const Vec3& d, 
 // the head of the meshes marked as the head (from topY down): a whole character marked — only what is above its neck
 Box3 headRegion(const Scene& sc, double topY);
 int createCrown(Scene& sc, const std::optional<Vec3>& target, const std::optional<Vec3>& normal, const HeadHit& hit, const Vec3& center, double scale, bool sym, Selection& sel, QString* msg, const std::vector<Vec3>* coll = nullptr, bool bangs = false);
+// a crown from given lines (Hair Guide: a painted area that becomes a Crown): the parting line, the crown curves — each from
+// its root on the lower connector up to the parting line (the lower connector runs through their roots, in their order);
+// into a group of its own under `parent` (−1: the scene's top); → the group's id (−1: too few curves)
+int crownFromLines(Scene& sc, int parent, const QString& name, const std::vector<Vec3>& part, const std::vector<std::vector<Vec3>>& rads, int* lowOut = nullptr);
 QString addCrownCurve(Scene& sc, const CurveCache& cc, int k, Selection& sel);
 // the continuation: from every anchor of the lower connector a straight curve down, all leaning out alike (an even wall,
 // the least lean that keeps it off the head — not hugging it),
@@ -55,6 +59,9 @@ std::vector<int> updateAttachments(Scene& sc, const CurveCache& cc, std::map<int
 void insertIntoConnector(Scene& sc, const CurveCache& cc, int conn, int a);
 QString connectToConnector(Scene& sc, const CurveCache& cc, int a, int conn);
 QString detachFromConnector(Scene& sc, int a, Selection& sel);   // "!…" — a crown curve stays on its connector
+// two anchors of one connector made one (a slid onto b): the curves through a go through b — two locks growing out of one
+// root; "!…" — refused (two crown curves' roots stay apart)
+QString joinOnConnector(Scene& sc, const CurveCache& cc, int a, int b);
 // a sharp corner of a crown's lower connector at its anchor a: the connector alone breaks there, a lock attached at a
 // keeps its smooth start (no hard step between the crown and the lock); a symmetric crown — on its pair too
 int lowConnAt(const Scene& sc, int a);                   // the lower connector through a (-1: none)

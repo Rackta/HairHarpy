@@ -12,4 +12,5 @@ class Scene;
 QWidget* buildBraidPanel(Viewport* vp, Scene* sc);
 void braidProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id);
 
+QString braidPresetOp(Viewport* vp, Scene* sc, const QString& op, const QString& name, const QString& arg);   // (checks: a shape preset's menu)
 }  // namespace hm

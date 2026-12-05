@@ -4,6 +4,7 @@
 // comes back onto the mesh (one undo step) — as often as it is saved. RizomUV is looked for in "Rizom Lab" at the root
 // of every drive and in Program Files (the newest), else asked for once (Shift + the button — asked again).
 #include "scene/Uv.h"
+#include "core/Plural.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
 #include <QApplication>
@@ -155,7 +156,7 @@ QString Viewport::uvToRizom(bool ask, bool launch) {   // (launch off: the files
   for (const QString& p : rzWatch_->files()) rzWatch_->removePath(p);
   rzWatch_->addPath(path); rzMesh_ = m; rzStamp_ = QFileInfo(path).lastModified().toMSecsSinceEpoch();
   QString msg = tr("Sent to RizomUV: %1 — unwrap there and Save (the same file): the UV comes back here").arg(meshIds.size() > 1 ? tr("%1 meshes").arg(meshIds.size()) : it->name);
-  QStringList extra; if (tiles > 1) extra << tr("%1 UV Mats — a tile each").arg(tiles); if (nStacks) extra << tr("%1 stack%2 kept stacked").arg(nStacks).arg(nStacks == 1 ? "" : "s"); if (nPins) extra << tr("%1 pinned point%2").arg(nPins).arg(nPins == 1 ? "" : "s");
+  QStringList extra; if (tiles > 1) extra << tr("%1 UV Mats — a tile each").arg(tiles); if (nStacks) extra << tr("%1 stack%2 kept stacked").arg(nStacks).arg(nStacks == 1 ? "" : hm::pl("s")); if (nPins) extra << tr("%1 pinned point%2").arg(nPins).arg(nPins == 1 ? "" : hm::pl("s"));
   if (!extra.isEmpty()) msg += " · " + extra.join(" · ");
   ui::toast(msg); return msg;
 }

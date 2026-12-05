@@ -76,12 +76,14 @@ void DockPanel::setFooter(QWidget* w) {
   w->setVisible(!collapsed_); updateGeometry();
 }
 
-// the grey paragraphs of 90+ characters (no colour of their own, no children) leave the window — under the ?
+// the grey explanations (40+ characters, a sentence; no colour of their own, no children) leave the window — under the ? (27.11: from 90)
 void DockPanel::foldHelp() {
   help_.clear();
   for (QLabel* l : body_->findChildren<QLabel*>()) {
     if (!l->property("mut").toBool() || l->styleSheet().contains("color") || !l->findChildren<QWidget*>().isEmpty()) continue;
-    QString s = l->text().trimmed(); if (s.size() < 90 || Qt::mightBeRichText(s)) continue;
+    QString s = l->text().trimmed(); if (s.size() < 40 || Qt::mightBeRichText(s)) continue;
+    // (an explanation — a sentence: a dash or a full stop, few figures; a count or a state line — "25072 vertices · 26087 polygons" — stays)
+    if (s.size() < 90) { int digits = 0; for (QChar c : s) digits += c.isDigit(); if (digits * 8 > s.size() || !(s.contains(QString::fromUtf8(" — ")) || s.endsWith('.'))) continue; }
     help_ << s; l->hide();
   }
   helpBtn_->setVisible(!help_.isEmpty()); if (help_.isEmpty()) { helpBtn_->setChecked(false); showHelp(false); }

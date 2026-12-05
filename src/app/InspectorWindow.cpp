@@ -89,10 +89,10 @@ protected:
       out.push_back({QRect(q, sz), pos, style});
     };
     if (C.stats) { const QStringList rows = hair ? QStringList{"Convert · 4 locks", "Polygons\t≈ 3,216", "Triangles\t≈ 6,410", "Vertices\t≈ 3,380"} : QStringList{"Scene · 3 meshes", "Vertices\t12,480", "Edges\t24,816", "Polygons\t12,342", "Quads\t12,100", "Tris\t230", "N-gons\t12", "Triangulated\t24,684"};
-      QSize real = overlays::statsSize(C.statsS, rows, C.stats == 1); put(real, &overlays::Cfg::statsPos, &overlays::Cfg::statsS, QPoint(V.left() + 6, V.bottom() - int(real.height() * s) - 6)); }
+      QSize real = overlays::statsSize(C.statsS, rows, C.stats == 1); put(real, &overlays::Cfg::statsPos, &overlays::Cfg::statsS, QPoint(V.left() + 6, V.bottom() - int(real.height() * s) - 6)); out.back().name = QObject::tr("Statistics"); }
     if (histShown && histShown()) { const QSize real = HistoryBar::sizeFor(host, 78);
-      put(real, &overlays::Cfg::histPos, &overlays::Cfg::histS, QPoint(V.left() + (V.width() - int(real.width() * s)) / 2, V.bottom() - int(real.height() * s) - int(14 * s))); }
-    if (C.fps) { QSize real = overlays::fpsSize(C.fpsS, "000 FPS · 00.0 ms"); put(real, &overlays::Cfg::fpsPos, &overlays::Cfg::fpsS, QPoint(V.right() - int(real.width() * s) - 6, V.top() + 6)); }
+      put(real, &overlays::Cfg::histPos, &overlays::Cfg::histS, QPoint(V.left() + (V.width() - int(real.width() * s)) / 2, V.bottom() - int(real.height() * s) - int(14 * s))); out.back().name = QObject::tr("History"); }
+    if (C.fps) { QSize real = overlays::fpsSize(C.fpsS, "000 FPS · 00.0 ms"); put(real, &overlays::Cfg::fpsPos, &overlays::Cfg::fpsS, QPoint(V.right() - int(real.width() * s) - 6, V.top() + 6)); out.back().name = QObject::tr("FPS"); }
     if (KeyCastWindow* kc = keyCast ? keyCast() : nullptr; kc && kc->isVisible()) { const QSize real = kc->size();   // (the key display: its look on RMB)
       put(real, &overlays::Cfg::keyPos, nullptr, QPoint(V.left() + int(20 * s), V.bottom() - int(real.height() * s) - int(60 * s)));
       out.back().look = [w = const_cast<Preview*>(this), kc](QPoint at) { openKeyCastLookAt(w, at, kc); }; out.back().name = QObject::tr("Keys"); }
@@ -184,16 +184,16 @@ InspectorWindow::InspectorWindow(QWidget* host, Viewport* vp) : QFrame(host->win
     tv->addWidget(label(tr("HIGHLIGHT")));
     auto* row = new QHBoxLayout; row->setSpacing(6);
     struct H { const char* icon; const char* tip; bool Viewport::Insp::*f; };
-    const H hs[] = {{"insp_ngons", "N-gons: the polygons of more than four sides — violet", &Viewport::Insp::ngons},
-                    {"insp_open", "Open edges: the mesh's rim (an edge of one polygon) — yellow", &Viewport::Insp::open},
-                    {"insp_nonmanifold", "Non-manifold edges: one edge shared by more than two polygons — red", &Viewport::Insp::nonManifold},
-                    {"insp_interior", "Interior markers: a mesh's loose pieces left inside it (e.g. leftover polygons inside an open tube) — pink, with a marker seen through", &Viewport::Insp::interior},
-                    {"top_hard", "Hard edges: the edges the shading breaks along — sky blue", &Viewport::Insp::hard},
-                    {"insp_doubles", "Double walls: polygons lying one on another in one place (e.g. doubled by a mirror) or slid partly over each other (a seam not welded) — hot pink", &Viewport::Insp::doubles},
-                    {"insp_nonplanar", "Non-planar polygons: a corner off the polygon's plane — teal (how bent: the slider beside)", &Viewport::Insp::nonPlanar},
-                    {"tt_mirror", "Asymmetry: the polygons whose vertices have no mirror twin (the Symmetry settings' axis — X by default) or stand off its mirrored place — orange, the vertices lit", &Viewport::Insp::asym}};
+    const H hs[] = {{"insp_ngons", QT_TRANSLATE_NOOP("QObject", "N-gons: the polygons of more than four sides — violet"), &Viewport::Insp::ngons},
+                    {"insp_open", QT_TRANSLATE_NOOP("QObject", "Open edges: the mesh's rim (an edge of one polygon) — yellow"), &Viewport::Insp::open},
+                    {"insp_nonmanifold", QT_TRANSLATE_NOOP("QObject", "Non-manifold edges: one edge shared by more than two polygons — red"), &Viewport::Insp::nonManifold},
+                    {"insp_interior", QT_TRANSLATE_NOOP("QObject", "Interior markers: a mesh's loose pieces left inside it (e.g. leftover polygons inside an open tube) — pink, with a marker seen through"), &Viewport::Insp::interior},
+                    {"top_hard", QT_TRANSLATE_NOOP("QObject", "Hard edges: the edges the shading breaks along — sky blue"), &Viewport::Insp::hard},
+                    {"insp_doubles", QT_TRANSLATE_NOOP("QObject", "Double walls: polygons lying one on another in one place (e.g. doubled by a mirror) or slid partly over each other (a seam not welded) — hot pink"), &Viewport::Insp::doubles},
+                    {"insp_nonplanar", QT_TRANSLATE_NOOP("QObject", "Non-planar polygons: a corner off the polygon's plane — teal (how bent: the slider beside)"), &Viewport::Insp::nonPlanar},
+                    {"tt_mirror", QT_TRANSLATE_NOOP("QObject", "Asymmetry: the polygons whose vertices have no mirror twin (the Symmetry settings' axis — X by default) or stand off its mirrored place — orange, the vertices lit"), &Viewport::Insp::asym}};
     for (const H& d : hs) {
-      auto* b = pic(d.icon, tr(d.tip)); b->setCheckable(true); b->setChecked(vp->insp.*d.f); auto f = d.f;
+      auto* b = pic(d.icon, QObject::tr(d.tip)); b->setCheckable(true); b->setChecked(vp->insp.*d.f); auto f = d.f;
       connect(b, &QPushButton::toggled, this, [vp, f](bool on) { vp->insp.*f = on; vp->inspChanged(); });
       row->addWidget(b);
     }
@@ -214,12 +214,12 @@ InspectorWindow::InspectorWindow(QWidget* host, Viewport* vp) : QFrame(host->win
                               tr("How far apart two locks' points may be to be stitched, in loop steps (0.1 by default): smaller — fewer places reported, only the really close ones"),
                               [sc](double x) { sc->fileRaw.insert("lockWeldR", x); }, [vp](double x) { vp->setWeldSetting("lockWeldR", x); }));
     struct H { const char* icon; const char* tip; bool Viewport::HInsp::*f; };
-    const H hs[] = {{"insp_nearanchors", "Near anchors: anchors of different curves of one lock lying practically in one place but not welded — orange (locks lying close to each other are not marked)", &Viewport::HInsp::near},
-                    {"insp_degenerate", "Degenerate curves: fewer than two anchors or no length — red; anchors lying almost one on another — the curve thin red, the place a big yellow mark", &Viewport::HInsp::degen},
-                    {"insp_twisted", "Twisted: the walls' quads bent by twisting (the wall turning round its length by over the angle beside within one loop step: the polygons there come out bent) — lime", &Viewport::HInsp::twisted},
-                    {"insp_selfclip", "Self-clip: a lock passing through itself — its walls crossing one another (or a wall crossing itself): the line they cross along magenta, over everything, the polygons on it tinted", &Viewport::HInsp::clip}};
+    const H hs[] = {{"insp_nearanchors", QT_TRANSLATE_NOOP("QObject", "Near anchors: anchors of different curves of one lock lying practically in one place but not welded — orange (locks lying close to each other are not marked)"), &Viewport::HInsp::near},
+                    {"insp_degenerate", QT_TRANSLATE_NOOP("QObject", "Degenerate curves: fewer than two anchors or no length — red; anchors lying almost one on another — the curve thin red, the place a big yellow mark"), &Viewport::HInsp::degen},
+                    {"insp_twisted", QT_TRANSLATE_NOOP("QObject", "Twisted: the walls' quads bent by twisting (the wall turning round its length by over the angle beside within one loop step: the polygons there come out bent) — lime"), &Viewport::HInsp::twisted},
+                    {"insp_selfclip", QT_TRANSLATE_NOOP("QObject", "Self-clip: a lock passing through itself — its walls crossing one another (or a wall crossing itself): the line they cross along magenta, over everything, the polygons on it tinted"), &Viewport::HInsp::clip}};
     for (const H& d : hs) {
-      auto* b = pic(d.icon, tr(d.tip)); b->setCheckable(true); b->setChecked(vp->hinsp.*d.f); auto f = d.f;
+      auto* b = pic(d.icon, QObject::tr(d.tip)); b->setCheckable(true); b->setChecked(vp->hinsp.*d.f); auto f = d.f;
       connect(b, &QPushButton::toggled, this, [vp, f](bool on) { vp->hinsp.*f = on; vp->hinspChanged(); });
       row->addWidget(b);
     }

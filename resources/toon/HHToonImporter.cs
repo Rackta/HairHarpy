@@ -12,10 +12,10 @@ using UnityEngine.Rendering;
 
 public static class HHToonImporter
 {
-    [System.Serializable] class Part { public string @object; public int objectId; public string set; public string instance; public string role; public bool transparent; public string sdf; public float[] P; }
+    [System.Serializable] class Part { public string @object; public int objectId; public string set; public string maps; public string instance; public string role; public bool transparent; public string sdf; public float[] P; }
     [System.Serializable] class Lib { public string project; public string core; public string[] slots; public bool[] srgb; public Part[] parts; }
 
-    static readonly string[] Props = { "_BaseColorTex", "_ShadeTex", "_ShadowMaskTex", "_SpecularTex", "_RimTex", "_EmissionTex", "_NormalTex", "_FlowTex", "_SdfTex", "_OutlineTex", "_OverHairTex", "_IdTex" };
+    static readonly string[] Props = { "_BaseColorTex", "_ShadeTex", "_ShadowMaskTex", "_SpecularTex", "_RimTex", "_EmissionTex", "_NormalTex", "_FlowTex", "_SdfTex", "_OutlineTex", "_OverHairTex", "_IdTex", null, null, null, "_FlowUVTex", "_HairShapeTex", "_GlitterTex", "_HeadBallTex" };   // (Roughness, Metallic, Opacity: not this shader's)
 
     [MenuItem("HairHarpy/Import Toon (hh_toon.json)")]
     static void Import()
@@ -31,20 +31,21 @@ public static class HHToonImporter
         string outDir = rel + "/Materials"; if (!AssetDatabase.IsValidFolder(outDir)) AssetDatabase.CreateFolder(rel, "Materials");
         // (the maps' import: colours sRGB, masks / normals / directions linear, not as Unity's normal maps — the shader unpacks them)
         for (int s = 0; s < lib.slots.Length; s++)
-            foreach (var kv in setMaps) if (kv.Value.TryGetValue(lib.slots[s], out var f)) SetImport(rel + "/" + f, lib.srgb[s]);
+            foreach (var kv in setMaps) if (kv.Value.TryGetValue(lib.slots[s], out var f)) SetImport(rel + "/" + f, lib.srgb[s], lib.slots[s] == "FlowCoords");
         var made = new Dictionary<string, (Material mat, Material over, string role)>();
         foreach (var p in lib.parts)
         {
             var m = new Material(shader) { name = "HH_" + p.@object + "_" + p.set };
-            for (int i = 0; i < 32; i++)
+            for (int i = 0; i < 36 && i * 4 + 3 < p.P.Length; i++)   // (36 since 01.12: the glitter's P32…P35)
             {
                 var v = new Vector4(p.P[i * 4], p.P[i * 4 + 1], p.P[i * 4 + 2], p.P[i * 4 + 3]);
                 if (i >= 22 && i <= 24) v.x = -v.x;   // (the head's forward / right / up: Unity's FBX import mirrors X, the vectors with it)
                 m.SetVector("_P" + i.ToString("00"), v);
             }
-            setMaps.TryGetValue(p.set, out var maps);
+            setMaps.TryGetValue(string.IsNullOrEmpty(p.maps) ? p.set : p.maps, out var maps);
             for (int s = 0; s < lib.slots.Length && s < Props.Length; s++)
             {
+                if (Props[s] == null) continue;
                 string f = s == 8 ? p.sdf : (maps != null && maps.TryGetValue(lib.slots[s], out var mf) ? mf : null);
                 if (string.IsNullOrEmpty(f)) continue;
                 if (s == 8) SetImport(rel + "/" + f, false);
@@ -89,11 +90,16 @@ public static class HHToonImporter
 
     static void Stencil(Material m, int r, CompareFunction c, StencilOp op) { m.SetFloat("_StencilRef", r); m.SetFloat("_StencilComp", (float)c); m.SetFloat("_StencilPass", (float)op); }
     static string Safe(string s) { foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_'); return s; }
-    static void SetImport(string path, bool srgb)
+    // (raw: the hair flows' coordinates — numbers, not a picture: no compression, else the band stands in steps)
+    static void SetImport(string path, bool srgb, bool raw = false)
     {
         if (!(AssetImporter.GetAtPath(path) is TextureImporter ti)) return;
-        if (ti.sRGBTexture == srgb && ti.textureType == TextureImporterType.Default) return;
-        ti.textureType = TextureImporterType.Default; ti.sRGBTexture = srgb; ti.wrapMode = TextureWrapMode.Repeat; ti.SaveAndReimport();
+        var comp = raw ? TextureImporterCompression.Uncompressed : ti.textureCompression;
+        var ps = ti.GetDefaultPlatformTextureSettings();
+        if (ti.sRGBTexture == srgb && ti.textureType == TextureImporterType.Default && ti.textureCompression == comp && (!raw || ps.format == TextureImporterFormat.RGBA64)) return;
+        ti.textureType = TextureImporterType.Default; ti.sRGBTexture = srgb; ti.wrapMode = TextureWrapMode.Repeat; ti.textureCompression = comp;
+        if (raw) { ps.format = TextureImporterFormat.RGBA64; ti.SetPlatformTextureSettings(ps); ti.mipmapEnabled = false; }   // (16 bits a channel: 8 step the band's edge)
+        ti.SaveAndReimport();
     }
     // (hh_toon.json's "sets": { set: { maps: { slot: file } } } — a dictionary JsonUtility does not read: picked out by hand)
     static Dictionary<string, Dictionary<string, string>> ReadSetMaps(string text)

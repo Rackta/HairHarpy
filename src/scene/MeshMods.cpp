@@ -78,6 +78,27 @@ Affine meshMatrix(const Scene& sc, const Item& m) {
   return Affine{};
 }
 
+// ---- the Array's copy k (k = 0 — the modelled one), about the group's point and axes: scaled (Scale each copy, % — s^k),
+// every second one mirrored, turned (Turn each copy X / Y / Z, ° — the turn applied k times), moved along. With a scale
+// the copies are a chain: each starts where the one before it ends (the step × s^i summed), so a tapering braid stays
+// closed — the modelled one should then start at the group's point (the author's study of the other programs, 29.11)
+int tileFirst(const QJsonObject& vs) { const int N = std::max(2, vs.value("count").toInt(6)); return vs.value("center").toBool(false) ? -((N - 1) / 2) : 0; }
+std::array<double, 3> tileRot(const QJsonObject& vs) {
+  const QJsonArray r = vs.value("rot").toArray(); if (r.size() == 3) return {r[0].toDouble(), r[1].toDouble(), r[2].toDouble()};
+  std::array<double, 3> o{0, 0, 0}; o[size_t(std::clamp(vs.value("along").toInt(1), 0, 2))] = vs.value("turn").toDouble(0); return o;   // (the older single turn: round Along)
+}
+Affine tileCopy(const QJsonObject& vs, int k) {
+  const int al = std::clamp(vs.value("along").toInt(1), 0, 2), a = std::clamp(vs.value("axis").toInt(0), 0, 2); const double step = vs.value("step").toDouble(1.0);
+  const bool mir = vs.value("mirror").toBool(true) && a != al; const double s = std::clamp(vs.value("scale").toDouble(100), 1.0, 1000.0) / 100;
+  Affine T; if (mir && std::abs(k) % 2) T.L[a][a] = -1;
+  if (s != 1) { const double f = std::pow(s, k); for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) T.L[i][j] *= f; }
+  const auto r = tileRot(vs);
+  if (r[0] != 0 || r[1] != 0 || r[2] != 0) { double R[3][3]; eulerXYZ(r[0] * M_PI / 180, r[1] * M_PI / 180, r[2] * M_PI / 180, R); Affine R1; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) R1.L[i][j] = R[i][j];
+    Affine Rk; const Affine Ru = k > 0 ? R1 : R1.inverse(); for (int i = 0; i < std::abs(k); i++) Rk = Affine::mul(Ru, Rk); T = Affine::mul(Rk, T); }
+  double pos = 0; if (s == 1) pos = step * k; else if (k > 0) for (int i = 0; i < k; i++) pos += step * std::pow(s, i); else for (int i = k; i < 0; i++) pos -= step * std::pow(s, i);
+  (al == 0 ? T.t.x : al == 1 ? T.t.y : T.t.z) = pos; return T;
+}
+
 namespace {
 // a virtual symmetry (a group's raw "vsym": type, axis, count) — the copies' transforms, the original not among them
 std::vector<Affine> vsymCopies(const QJsonObject& vs) {
@@ -93,11 +114,20 @@ std::vector<Affine> vsymCopies(const QJsonObject& vs) {
   if (type == "mirror") out.push_back(refl(a));
   else if (type == "radial") for (int k = 1; k < N; k++) out.push_back(rot(2 * M_PI * k / N));
   else if (type == "radialHalf") for (int k = 1; k < N; k++) out.push_back(rot(M_PI * k / N));
+  // (the Array modifier's copies — a braid's segments: copy k moved k steps along an axis, every second one mirrored across
+  // another; what is modelled is one segment, its two ends meeting the neighbours' — a tileable retopology)
+  else if (type == "tile") { const int lo = tileFirst(vs);   // (both ways — the modelled one in the middle: the copies before it and after it; else all of them after it)
+    for (int k = lo; k < lo + N; k++) if (k) out.push_back(tileCopy(vs, k)); }
   else { const Affine F = refl((a + 1) % 3); for (int k = 0; k < N; k++) { if (k) out.push_back(rot(2 * M_PI * k / N)); out.push_back(Affine::mul(rot(2 * M_PI * k / N), F)); } }
   return out;
 }
+// (an Array group — raw "array": its copies are made as the "tile" kind; the group's own settings otherwise)
+QJsonObject copiesSpec(const Item& g) {
+  if (g.raw.value("array").isObject()) { QJsonObject o = g.raw.value("array").toObject(); o.insert("type", "tile"); o.remove("axes"); return o; }
+  return g.raw.value("vsym").toObject();
+}
 QJsonObject vsymOf(const Scene& sc, const Item& m, const Item** group = nullptr) {
-  for (const Item* x = &m; x; x = x->parent >= 0 ? sc.item(x->parent) : nullptr) if (x->type == ItemType::Group && x->raw.value("vsym").isObject() && !x->raw.value("vsym").toObject().value("off").toBool()) { if (group) *group = x; return x->raw.value("vsym").toObject(); }
+  for (const Item* x = &m; x; x = x->parent >= 0 ? sc.item(x->parent) : nullptr) if (x->type == ItemType::Group && (x->raw.value("vsym").isObject() || x->raw.value("array").isObject()) && !copiesSpec(*x).value("off").toBool()) { if (group) *group = x; return copiesSpec(*x); }
   return {};
 }
 // a Subdivision group above a mesh (the nearest, not switched off): its settings
@@ -149,8 +179,49 @@ Vec3 vsymWeld(const QJsonObject& vs, Vec3 l) {
   for (auto [a, s] : vsymSides(vs)) { double& c = a == 0 ? l.x : a == 1 ? l.y : l.z; if (std::abs(c) <= d) c = 0; }
   return l;
 }
+// ---- nested modifier groups (the author, 29.11: an Array making a double segment of a half, in an Array making the chain):
+// the groups above an item, the nearest first (switched-off ones skipped), up to — not with — `stop`; their copies mixed:
+// every copy of the inner ones taken by every copy of the outer ones (the identity — the modelled one — not among them)
+std::vector<const Item*> modChain(const Scene& sc, const Item& m, int stop) {
+  std::vector<const Item*> out;
+  for (const Item* x = m.parent >= 0 ? sc.item(m.parent) : nullptr; x && x->id != stop; x = x->parent >= 0 ? sc.item(x->parent) : nullptr)
+    if (x->type == ItemType::Group && (x->raw.value("vsym").isObject() || x->raw.value("array").isObject()) && !copiesSpec(*x).value("off").toBool()) out.push_back(x);
+  return out;
+}
+std::vector<Affine> chainWorld(const Scene& sc, const std::vector<const Item*>& chain) {
+  std::vector<Affine> S{Affine{}};
+  for (const Item* g : chain) { const auto Tg = vsymWorld(sc, *g); std::vector<Affine> N = S; for (const Affine& T : Tg) for (const Affine& x : S) N.push_back(Affine::mul(T, x)); S = std::move(N);
+    if (S.size() > 4096) break; }   // (a guard: thousands of copies)
+  S.erase(S.begin()); return S;
+}
+std::vector<Affine> meshCopies(const Scene& sc, const Item& m) { return chainWorld(sc, modChain(sc, m, -1)); }
+// ---- the Array group's own: its meshes (however deep), the modelled one's height along the copies' axis, its settings
+// with the step in cm (Step × that height when it is relative — "stepRel"), the mesh the caps go into, the caps' places
+static void arrayMeshes(const Scene& sc, const Item& g, std::vector<const Item*>& out) {
+  for (int c : g.children) if (const Item* x = sc.item(c)) { if (x->type == ItemType::IMesh && (x->base || x->poly)) out.push_back(x); arrayMeshes(sc, *x, out); } }
+double arrayUnitHeight(const Scene& sc, const Item& g) {
+  const QJsonObject a = g.raw.value("array").toObject(); const int al = std::clamp(a.value("along").toInt(1), 0, 2); const Affine Gi = vsymFrame(sc, g).inverse();
+  std::vector<const Item*> ms; arrayMeshes(sc, g, ms); double lo = 1e300, hi = -1e300;
+  for (const Item* m : ms) { const Affine M = meshMatrix(sc, *m); std::vector<Affine> C{Affine{}}; for (const Affine& x : chainWorld(sc, modChain(sc, *m, g.id))) C.push_back(x);   // (with the inner groups' copies: a double segment's height)
+    for (const Affine& c : C) for (const Vec3& p : baseOf(*m)->pos) { const Vec3 q = Gi.apply(c.apply(M.apply(p))); const double v = al == 0 ? q.x : al == 1 ? q.y : q.z; lo = std::min(lo, v); hi = std::max(hi, v); } }
+  return hi > lo ? hi - lo : 0;
+}
+QJsonObject arraySpec(const Scene& sc, const Item& g) {
+  QJsonObject o = copiesSpec(g); if (!g.raw.value("array").isObject()) return o;
+  if (o.value("stepMode").toString() == "rel") { const double h = arrayUnitHeight(sc, g); if (h > 0) o.insert("step", o.value("stepRel").toDouble(-1) * h); }
+  return o;
+}
+int arrayHost(const Scene& sc, const Item& g) { std::vector<const Item*> ms; arrayMeshes(sc, g, ms); return ms.empty() ? -1 : ms.front()->id; }
+std::vector<std::pair<int, Affine>> arrayCaps(const Scene& sc, const Item& g) {
+  std::vector<std::pair<int, Affine>> out; const QJsonObject a = g.raw.value("array").toObject(); if (a.isEmpty() || a.value("off").toBool()) return out;
+  const QJsonObject vs = arraySpec(sc, g); const Affine G = vsymFrame(sc, g), Gi = G.inverse(); const int lo = tileFirst(vs), N = std::max(2, vs.value("count").toInt(6));
+  for (int e = 0; e < 2; e++) { const int id = a.value(e ? "cap1" : "cap0").toInt(-1); const Item* c = sc.item(id);
+    if (!c || c->type != ItemType::IMesh || !(c->base || c->poly) || sc.isDescendant(id, g.id)) continue;   // (a cap inside the group would be copied too: not taken)
+    out.push_back({id, Affine::mul(G, Affine::mul(tileCopy(vs, e ? lo + N : lo - 1), Gi))}); }
+  return out;
+}
 std::vector<Affine> vsymWorld(const Scene& sc, const Item& g) {
-  auto Ts = vsymCopies(g.raw.value("vsym").toObject()); const Affine G = vsymFrame(sc, g), Gi = G.inverse();
+  auto Ts = vsymCopies(arraySpec(sc, g)); const Affine G = vsymFrame(sc, g), Gi = G.inverse();
   for (auto& T : Ts) T = Affine::mul(G, Affine::mul(T, Gi)); return Ts;
 }
 
@@ -167,12 +238,21 @@ std::vector<int> refresh(Scene& sc, std::map<int, QByteArray>& sig, const std::f
     alive.insert(id);
     std::vector<const Item*> ex; for (int x : modsOf(sc, id)) { const Item* it = sc.item(x); if (it->visible) ex.push_back(it); }
     bool shown = weightsShown && weightsShown(id);
-    const Item* vg = nullptr; const QJsonObject vsym = vsymOf(sc, m, &vg);   // (a group's virtual symmetry: its copies shown with the mesh — about its frame)
-    std::vector<Affine> vTs; if (vg) vTs = vsymWorld(sc, *vg);
+    // (the modifier groups above it, the nearest first: their copies shown with the mesh, nested ones mixed — about each one's frame)
+    const auto chain = modChain(sc, m, -1); const Item* vg = chain.empty() ? nullptr : chain[0]; const QJsonObject vsym = vg ? copiesSpec(*vg) : QJsonObject();
+    std::vector<Affine> vTs = chainWorld(sc, chain);
+    // (an Array's caps — other meshes put before its first copy and after its last: shown with its first mesh, taken by the
+    // groups outside it too)
+    std::vector<std::pair<int, Affine>> caps;
+    for (size_t i = 0; i < chain.size(); i++) if (chain[i]->raw.value("array").isObject() && arrayHost(sc, *chain[i]) == id) {
+      std::vector<Affine> C{Affine{}}; for (const Affine& x : chainWorld(sc, std::vector<const Item*>(chain.begin() + long(i) + 1, chain.end()))) C.push_back(x);
+      for (auto& [cid, T] : arrayCaps(sc, *chain[i])) for (const Affine& c : C) caps.push_back({cid, Affine::mul(c, T)}); }
     QByteArray s = QByteArray::number(quintptr(m.base.get())) + (shown ? "S" : "-") + hiddenSig(m) + QJsonDocument(vsym).toJson(QJsonDocument::Compact) + "|sd" + QJsonDocument(subdivOf(sc, m)).toJson(QJsonDocument::Compact) + "|dt" + QByteArray::number(m.raw.value("subdDetail").toArray().size());
     for (auto& T : vTs) { s += QByteArray::number(T.t.x, 'g', 9) + "," + QByteArray::number(T.t.y, 'g', 9) + "," + QByteArray::number(T.t.z, 'g', 9) + ",";
       for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) s += QByteArray::number(T.L[i][j], 'g', 9) + ","; }
     for (auto* x : ex) s += QJsonDocument(x->raw).toJson(QJsonDocument::Compact);
+    for (auto& [cid, T] : caps) { const Item* c = sc.item(cid); s += "|cap" + QByteArray::number(cid) + ":" + QByteArray::number(quintptr(baseOf(*c)));
+      const Affine W = Affine::mul(T, meshMatrix(sc, *c)); for (int i = 0; i < 3; i++) { s += QByteArray::number(W.t[i], 'g', 9) + ","; for (int j = 0; j < 3; j++) s += QByteArray::number(W.L[i][j], 'g', 9) + ","; } }
     auto f = sig.find(id); if (f != sig.end() && f->second == s) continue;
     sig[id] = s; changed.push_back(id);
     const PolyMesh& B = *m.base; const size_t n = B.pos.size();
@@ -237,6 +317,18 @@ std::vector<int> refresh(Scene& sc, std::map<int, QByteArray>& sig, const std::f
           if (flip) { std::reverse(vs.begin(), vs.end()); std::reverse(us.begin(), us.end()); std::reverse(ns.begin(), ns.end()); }
           P->addFace(vs.data(), int(vs.size())); if (uv) P->cornerUV.insert(P->cornerUV.end(), us.begin(), us.end()); if (cn) P->cornerNormal.insert(P->cornerNormal.end(), ns.begin(), ns.end());
           if (size_t(fi) < P->faceGroup.size()) P->faceGroup.push_back(P->faceGroup[size_t(fi)]); if (size_t(fi) < P->faceMat.size()) P->faceMat.push_back(P->faceMat[size_t(fi)]); if (size_t(fi) < P->faceSets.size()) P->faceSets.push_back(P->faceSets[size_t(fi)]); if (size_t(fi) < P->faceLive.size()) P->faceLive.push_back(P->faceLive[size_t(fi)]); } }
+      // (the caps: their own polygons, placed — the per-polygon lists kept as long as the polygons: the first polygroup,
+      // no material of their own, no UV unless the cap has them, normals from the shape)
+      for (auto& [cid, T] : caps) { const Item* c = sc.item(cid); const PolyMesh& C = *baseOf(*c); const Affine W = Affine::mul(T, meshMatrix(sc, *c)); const bool flip = W.det() < 0;
+        const int nf = P->faceCount(); const bool g0 = P->faceGroup.size() == size_t(nf), m0 = P->faceMat.size() == size_t(nf), s0 = P->faceSets.size() == size_t(nf), l0 = P->faceLive.size() == size_t(nf);
+        const bool uv2 = P->cornerUV.size() == P->faceVerts.size() && !P->cornerUV.empty(), cn2 = P->cornerNormal.size() == P->faceVerts.size() && !P->cornerNormal.empty(), cuv = C.cornerUV.size() == C.faceVerts.size();
+        const int base0 = int(P->pos.size()); for (const Vec3& p : C.pos) P->pos.push_back(W.apply(p));
+        if (P->vcol.size() == size_t(base0)) for (size_t v = 0; v < C.pos.size(); v++) P->vcol.push_back(v < C.vcol.size() ? C.vcol[v] : std::array<float, 3>{1, 1, 1});
+        for (int fi = 0; fi < C.faceCount(); fi++) { const int a0 = C.faceStart[size_t(fi)], e0 = C.faceStart[size_t(fi) + 1]; std::vector<int> vs; std::vector<std::array<float, 2>> us;
+          for (int q = a0; q < e0; q++) { vs.push_back(C.faceVerts[size_t(q)] + base0); us.push_back(cuv ? C.cornerUV[size_t(q)] : std::array<float, 2>{0, 0}); }
+          if (flip) { std::reverse(vs.begin(), vs.end()); std::reverse(us.begin(), us.end()); }
+          P->addFace(vs.data(), int(vs.size())); if (uv2) P->cornerUV.insert(P->cornerUV.end(), us.begin(), us.end()); if (cn2) for (size_t q = 0; q < vs.size(); q++) P->cornerNormal.push_back({0, 0, 0});
+          if (g0) P->faceGroup.push_back(P->faceGroup.empty() ? 0 : P->faceGroup[0]); if (m0) P->faceMat.push_back(P->faceMat.empty() ? 0 : P->faceMat[0]); if (s0) P->faceSets.push_back(0); if (l0) P->faceLive.push_back(-1); } }
     }
     m.poly = P; makeSubd(sc, m);
   }

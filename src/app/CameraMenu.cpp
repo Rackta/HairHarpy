@@ -1,4 +1,5 @@
 ﻿#include "app/CameraMenu.h"
+#include "core/Plural.h"
 #include "app/Overlays.h"
 #include "app/ViewWindow.h"
 #include <QInputDialog>
@@ -164,7 +165,7 @@ private:
     auto* r3 = new QHBoxLayout; v_->addLayout(r3);
     auto* on = new QCheckBox(QObject::tr("On")); on->setChecked(vp_->split()); r3->addWidget(on);
     QObject::connect(on, &QCheckBox::toggled, this, [this](bool x) { vp_->setSplit(x); rebuild(); });
-    for (auto [key, lab, tip] : {std::tuple<const char*, const char*, const char*>{"2", "▯▯", "Two side by side"}, {"2+1", "⊤ 2+1", "Two on top, one below"}, {"1+2", "⊥ 1+2", "One on top, two below"}, {"4", "⊞ 4", "Four windows"}}) {
+    for (auto [key, lab, tip] : {std::tuple<const char*, const char*, const char*>{"2", "▯▯", QT_TRANSLATE_NOOP("QObject", "Two side by side")}, {"2+1", "⊤ 2+1", QT_TRANSLATE_NOOP("QObject", "Two on top, one below")}, {"1+2", "⊥ 1+2", QT_TRANSLATE_NOOP("QObject", "One on top, two below")}, {"4", "⊞ 4", QT_TRANSLATE_NOOP("QObject", "Four windows")}}) {
       QString k2 = key; r3->addWidget(b(QObject::tr(lab), QObject::tr(tip), [this, k2] { vp_->setSplitLayout(k2); }, vp_->splitLayout() == k2));
     }
     r3->addStretch(1);
@@ -256,10 +257,31 @@ public:
     for (auto& l : vp_->viewLabels()) sig += QString("%1,%2,%3;").arg(int(l.p.x())).arg(int(l.p.y())).arg(l.text);
     const Quat& q = vp_->camera().quat; QString qs = QString("%1,%2,%3,%4").arg(q.x, 0, 'f', 4).arg(q.y, 0, 'f', 4).arg(q.z, 0, 'f', 4).arg(q.w, 0, 'f', 4);
     if (sig != sig_) { sig_ = sig; labels_->setGeometry(g); labels_->syncMask(); labels_->update(); if (!labels_->isVisible()) labels_->show(); }
-    if (vp_->camera().view == "uv") { axes_->hide(); return; }   // (the UV Editor: no 3D axes)
-    QRect ar(g.right() - 112 - 6, g.bottom() - 112 - 6, 112, 112);
-    if (ar != axes_->geometry()) axes_->setGeometry(ar);
-    if (qs != qsig_ || !axes_->isVisible()) { qsig_ = qs; axes_->update(); if (!axes_->isVisible()) axes_->show(); }
+    if (vp_->camera().view == "uv") axes_->hide();               // (the UV Editor: no 3D axes)
+    else {
+      QRect ar(g.right() - 112 - 6, g.bottom() - 112 - 6, 112, 112);
+      if (ar != axes_->geometry()) axes_->setGeometry(ar);
+      if (qs != qsig_ || !axes_->isVisible()) { qsig_ = qs; axes_->update(); if (!axes_->isVisible()) axes_->show(); } }
+    clipUnder(g);
+  }
+  // (these are windows of their own over the Vulkan view — no widget can lie over it — so they stood over the program's other floating
+  //  windows too: the scene's numbers and the view's name over Materials & Shader, 26.11. Each now leaves out the places such a window
+  //  covers — a floating panel, the shader window, a dialog)
+  void clipUnder(const QRect& host) {
+    const QWidget* main = host_->window(); QRegion cov;
+    const QList<QWidget*> ours{labels_, axes_, credits_, fps_, stats_};
+    for (QWidget* w : QApplication::topLevelWidgets()) {
+      if (!w->isVisible() || w == main || w->isMinimized() || ours.contains(w)) continue;
+      const Qt::WindowType t = w->windowType(); if (t != Qt::Tool && t != Qt::Window && t != Qt::Dialog) continue;
+      if (w->testAttribute(Qt::WA_TransparentForMouseEvents) || (w->windowFlags() & Qt::WindowTransparentForInput)) continue;   // (another see-through layer: not a window that covers)
+      const QRect r = w->frameGeometry(); if (r.intersects(host)) cov += r; }
+    for (QWidget* w : ours) {
+      if (!w->isVisible()) continue;
+      QRegion base = w == labels_ ? labels_->baseMask() : QRegion();          // (the labels' own shape off Windows; none — the whole window)
+      if (base.isEmpty()) base = QRegion(w->rect());
+      const QRegion vis = base - cov.translated(-w->pos());
+      const QRegion want = vis.isEmpty() ? QRegion(-4, -4, 1, 1) : vis == QRegion(w->rect()) ? QRegion() : vis;   // (all covered: a pixel off the window — an empty mask would be none)
+      if (w->mask() != want) { if (want.isEmpty()) w->clearMask(); else w->setMask(want); } }
   }
 private:
   // each window's label (its view, the isolation), top left
@@ -277,9 +299,13 @@ private:
       for (int i : panes) { QRect pr = o_->vp_->paneRect(i), tr = fm.boundingRect(o_->vp_->paneLabel(i)).adjusted(-6, -3, 6, 3); tr.moveTopLeft(QPoint(pr.x() + 10, pr.y() + (panes.size() > 1 ? 6 : 8))); r += tr.adjusted(-2, -2, 2, 2); }
       f.setBold(true); const QFontMetrics fb(f);
       for (auto& l : o_->vp_->viewLabels()) { QRectF tr = QRectF(fb.boundingRect(l.text)).adjusted(-5, -2, 5, 2); tr.moveCenter(l.p); r += tr.toAlignedRect().adjusted(-2, -2, 2, 2); }
-      setMask(r.isEmpty() ? QRegion(0, 0, 1, 1) : r);   // (an empty mask is no mask: the whole window)
+      base_ = r.isEmpty() ? QRegion(0, 0, 1, 1) : r;   // (an empty mask is no mask: the whole window — set by ViewOverlay::clipUnder)
 #endif
     }
+    QRegion baseMask() const { return base_; }
+  private:
+    QRegion base_;
+  public:
   protected:
     void paintEvent(QPaintEvent*) override {
       QPainter p(this); p.setRenderHint(QPainter::Antialiasing); QFont f = font(); f.setPointSizeF(8.5); p.setFont(f);
@@ -452,10 +478,10 @@ private:
       if (now - shown_ >= 250 || rev_ != overlays::revision()) { shown_ = now;
         QLocale L; auto n = [&](long long v) { return L.toString(v); };
         QStringList rows; if (o_->vp_->room() == "hair") { auto S = o_->vp_->convertSummary(); auto a = [&](long long v) { return QString("≈ ") + L.toString(v); };   // (the Hair room: in its place, what Convert would make of the selected cocoons)
-          rows = S.locks ? QStringList{QObject::tr("Convert · %1 lock%2").arg(S.locks).arg(S.locks == 1 ? "" : "s"), QObject::tr("Polygons\t%1").arg(a(S.polys)), QObject::tr("Triangles\t%1").arg(a(S.tris)), QObject::tr("Vertices\t%1").arg(a(S.verts))}
+          rows = S.locks ? QStringList{QObject::tr("Convert · %1 lock%2").arg(S.locks).arg(S.locks == 1 ? "" : hm::pl("s")), QObject::tr("Polygons\t%1").arg(a(S.polys)), QObject::tr("Triangles\t%1").arg(a(S.tris)), QObject::tr("Vertices\t%1").arg(a(S.verts))}
                          : QStringList{QObject::tr("Convert · select cocoons")}; }
         else { auto S = o_->vp_->modelStats();
-        rows = QStringList{S.all ? QObject::tr("Scene · %1 mesh%2").arg(S.meshes).arg(S.meshes == 1 ? "" : "es") : QObject::tr("Selected · %1 mesh%2").arg(S.meshes).arg(S.meshes == 1 ? "" : "es"),
+        rows = QStringList{S.all ? QObject::tr("Scene · %1 mesh%2").arg(S.meshes).arg(S.meshes == 1 ? "" : hm::pl("es")) : QObject::tr("Selected · %1 mesh%2").arg(S.meshes).arg(S.meshes == 1 ? "" : hm::pl("es")),
                          QObject::tr("Vertices\t%1").arg(n(S.verts)), QObject::tr("Edges\t%1").arg(S.edges < 0 ? QString("…") : n(S.edges)), QObject::tr("Polygons\t%1").arg(n(S.faces)),
                          QObject::tr("Quads\t%1").arg(n(S.quads)), QObject::tr("Tris\t%1").arg(n(S.tris)), QObject::tr("N-gons\t%1").arg(n(S.ngons)), QObject::tr("Triangulated\t%1").arg(n(S.triangulated)), QObject::tr("Picked\t%1").arg(o_->vp_->pickedInfo())}; }
         if (rows != rows_ || rev_ != overlays::revision()) { rev_ = overlays::revision(); rows_ = rows; QSize s = overlays::statsSize(C.statsS, rows_, C.stats == 1); if (s != size()) resize(s); update(); }

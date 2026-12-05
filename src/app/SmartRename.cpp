@@ -1,4 +1,5 @@
 #include "app/SmartRename.h"
+#include "core/Plural.h"
 #include "scene/Crown.h"
 #include "scene/Edit.h"
 #include "scene/Network.h"
@@ -219,7 +220,7 @@ void SmartRename::refill() {
   auto apply = [this, again](const Plan& plan, const QString& what) {
     if (plan.empty()) { ui::toast(tr("Nothing to change")); return; }
     vp_->runEdit([plan](Scene& s, Selection&, const CurveCache&) { for (auto& [id, nn] : plan) if (Item* it = s.item(id)) it->name = nn; edit::refreshCounters(s); return QString(); }, false);
-    again(); ui::toast(tr("%1: %2 name%3 changed").arg(what).arg(plan.size()).arg(plan.size() == 1 ? "" : "s"));
+    again(); ui::toast(tr("%1: %2 name%3 changed").arg(what).arg(plan.size()).arg(plan.size() == 1 ? "" : hm::pl("s")));
   };
   const Selection& S = vp_->selection();
   Scope sc = srScope(*sc_, S);
@@ -235,7 +236,7 @@ void SmartRename::refill() {
   for (auto& [k, lab] : SR_TYPES) { auto* cb = new QCheckBox(tr(lab.toUtf8())); cb->setChecked(SR.types.count(k)); QString kk = k;
     connect(cb, &QCheckBox::toggled, this, [kk, again](bool on) { if (on) SR.types.insert(kk); else SR.types.erase(kk); again(); }); ty->addWidget(cb, n / 4, n % 4); n++; }
   lay_->addLayout(ty);
-  lay_->addWidget(mut(tr("%1 item%2 in scope · %3 group%4 to sort").arg(sc.list.size()).arg(sc.list.size() == 1 ? "" : "s").arg(sc.groups.size()).arg(sc.groups.size() == 1 ? "" : "s")));
+  lay_->addWidget(mut(tr("%1 item%2 in scope · %3 group%4 to sort").arg(sc.list.size()).arg(sc.list.size() == 1 ? "" : hm::pl("s")).arg(sc.groups.size()).arg(sc.groups.size() == 1 ? "" : hm::pl("s"))));
   auto chk = [this, again](const QString& lab, bool* key, const QString& tip) { auto* cb = new QCheckBox(lab); cb->setToolTip(tip); cb->setChecked(*key); connect(cb, &QCheckBox::toggled, this, [key, again](bool on) { *key = on; again(); }); return cb; };
   auto btn = [](const QString& lab, bool primary = false, const QString& tip = {}) { auto* b = new QPushButton(lab); b->setToolTip(tip); if (primary) b->setProperty("primary", true); return b; };
   // sort
@@ -246,7 +247,7 @@ void SmartRename::refill() {
   std::vector<int> gs = sc.groups;
   connect(s1, &QPushButton::clicked, this, [this, gs, again] {
     vp_->runEdit([this, gs](Scene& s, Selection&, const CurveCache&) { for (int g : gs) srSortGroup(vp_, s, g); return QString(); }, false);
-    again(); ui::toast(tr("Sorted %1 group%2").arg(gs.size()).arg(gs.size() == 1 ? "" : "s"));
+    again(); ui::toast(tr("Sorted %1 group%2").arg(gs.size()).arg(gs.size() == 1 ? "" : hm::pl("s")));
   });
   connect(s2, &QPushButton::clicked, this, [this, gs, again] {
     int n = 0;   // (the sort and the renaming in one edit: one undo step, the order taken back with the names)
@@ -254,7 +255,7 @@ void SmartRename::refill() {
       for (int g : gs) srSortGroup(vp_, s, g);
       const Plan plan = srRenumberPlan(vp_, s, srScope(s, sel).list); for (auto& [id, nn] : plan) if (Item* it = s.item(id)) it->name = nn;
       n = int(plan.size()); edit::refreshCounters(s); return QString(); }, false);
-    again(); ui::toast(tr("Sorted and renumbered: %1 name%2 changed").arg(n).arg(n == 1 ? "" : "s"));
+    again(); ui::toast(tr("Sorted and renumbered: %1 name%2 changed").arg(n).arg(n == 1 ? "" : hm::pl("s")));
   });
   bs->addWidget(s1); bs->addWidget(s2); bs->addStretch(1); lay_->addLayout(bs);
   // clean up & renumber

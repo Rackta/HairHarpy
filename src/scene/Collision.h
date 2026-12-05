@@ -22,7 +22,17 @@ PolyMesh meshCopy(const Scene& sc, const Item& m);   // the mesh where it is sho
 int ensureGroup(Scene& sc);                 // made when missing; first of the roots
 // a new object in the group (extra: fields for its record); → its id
 int addObject(Scene& sc, const QString& name, const PolyMesh& m, const QJsonObject& extra);
-int addPrimitive(Scene& sc, const QString& type, const Vec3& centre, double unit);
+int addPrimitive(Scene& sc, const QString& type, const Vec3& centre, double unit);   // ("capsule": a PolySphere stretched)
+// the objects Head Collision is made of now: a sphere, a capsule (a stretched PolySphere), the Head preset. The Crown and the
+// Hair Guide are fitted on these only (an older project's copies of meshes, other primitives — left out)
+inline bool isShape(const Item& it) {   // (inline: the console checks build the Crown without the rest of this file)
+  if (!it.headTag || !it.poly) return false;
+  const QString t = it.raw.value(QLatin1String("prim")).toObject().value(QLatin1String("type")).toString();
+  if (t == QLatin1String("psphere") || t == QLatin1String("sphere")) return true;
+  return it.raw.value(QLatin1String("preset")).toObject().value(QLatin1String("name")).toString() == QLatin1String("head");
+}
+QString shapeLabel(const QString& key);      // "psphere" → Sphere, "capsule" → Capsule, "preset:head" → Head
+QJsonObject capsuleParams();                 // (the PolySphere's settings of a new capsule)
 // the preset shapes besides the primitives (a model kept in the program, :/coll/<name>.fbx): "head". An object of one keeps
 // raw "preset" {name, c, u, s}: its box's middle at c, its biggest side u · s (as a primitive's: where it is, as big)
 const std::vector<QString>& presets();

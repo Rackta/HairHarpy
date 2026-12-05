@@ -35,7 +35,9 @@ private:
   struct GpuLines { Buf vb; uint32_t count = 0; float width = 1, bias = 0; bool noPdo = false; float xray = 0; };   // (xray: drawn over everything too, this faint)
   // textures (an imported mesh's look): an image with its mip levels; a part — the triangles of one texture set
   struct GpuTex { VkImage img = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
-  struct TexPart { uint32_t first = 0, count = 0; VkDescriptorSet ds = VK_NULL_HANDLE; float color[4]; int flags = 0; bool transparent = false; int other = -1; QString uvSet; };   // (uvSet: the shader mode's — the UV set whose toon maps and material the part wears)   // (other: the Paint room — a UV set not shown now, its number in paintOtherNames_: drawn with that set's picture of this frame)
+  Buf stage_;                                            // (01.12: the textures' staging buffer, kept — grown when a picture needs more)
+  struct TexPart { uint32_t first = 0, count = 0; VkDescriptorSet ds = VK_NULL_HANDLE; float color[4]; int flags = 0; bool transparent = false; int other = -1; QString uvSet;
+  QString lib; bool toon = false, pbr = false; float mat = -1; QString mapRef; };   // (lib: the library material / instance its polygons wear — "m:<id>" / "i:<id>": toon — drawn by toon.frag; else its colour, its map (mapRef — a file or a SmartTexture, resolved as it is drawn), mat — its surface code, pbr — not the clay look)   // (uvSet: the shader mode's — the UV set whose toon maps and material the part wears)   // (other: the Paint room — a UV set not shown now, its number in paintOtherNames_: drawn with that set's picture of this frame)
   struct GpuTexMesh { int itemId = 0; Buf vb, ib; std::vector<TexPart> parts; bool flat = false, cached = false, unlit = false; float mat = 0; };
   static float matCode(const Item& it, bool topoRoom);   // the Topology room's material settings packed for the shaders (0 — none)
   // an imported mesh's GPU copies kept while its geometry (the same PolyMesh) and how it is drawn stay: a mode switch, a
@@ -81,7 +83,7 @@ private:
   std::map<QString, qint64> paintOtherRevDone_; std::map<QString, QSize> paintOtherSize_;   // (the other sets' textures kept: a change sends its tiles only)
   void destroyTex(GpuTex& t);
   QString textureFor(const looks::MapSrc& s, bool srgb);   // its key in texCache_ ("" — none / unreadable)
-  VkDescriptorSet descriptorFor(const QString& mapKey, const QString& alphaKey);
+  VkDescriptorSet descriptorFor(const QString& mapKey, const QString& alphaKey, const QString& roughKey = {}, const QString& metalKey = {});
   void syncTextured(const Item& it, std::set<QString>& usedTex, std::set<QString>& usedSets, const PolyMesh* P = nullptr, std::vector<GpuTexMesh>* out = nullptr);
   // heavy meshes' LOD (Viewport::lodOf, the file's space — placed by the mesh's transform here): drawn instead while the
   // camera moves; the lists the frame draws then
@@ -125,12 +127,19 @@ private:
   VkPipelineLayout toonLayout_ = VK_NULL_HANDLE; VkPipeline toonPipe_ = VK_NULL_HANDLE, toonBlendPipe_ = VK_NULL_HANDLE;
   // (the roles: over the hair — writes the stencil's 1 where seen; hair — leaves it; the rest — clears it where nearer; then the over
   //  parts again over everything where it is 1. The outline: the inverted hull, front faces culled)
+  std::map<VkPipeline, VkPipeline> backCull_;   // (05.12, GitHub #6: a mesh pipeline's twin with the back faces culled — the backface culling preview)
+  VkPipeline culled(VkPipeline p) const { const auto f = backCull_.find(p); return f != backCull_.end() && f->second ? f->second : p; }
+  std::map<VkPipeline, std::array<VkPipeline, 2>> blendCull_;   // (02.12: each see-through pipeline drawn twice — its back faces, then its front ones)
   VkPipeline toonOverPipe_ = VK_NULL_HANDLE, toonOverBlendPipe_ = VK_NULL_HANDLE, toonHairPipe_ = VK_NULL_HANDLE, toonHairBlendPipe_ = VK_NULL_HANDLE,
              toonOverDrawPipe_ = VK_NULL_HANDLE, toonOutlinePipe_ = VK_NULL_HANDLE;
   struct ToonDs { VkDescriptorSet ds = VK_NULL_HANDLE; Buf ubo; QByteArray sig; };
   std::map<QString, ToonDs> toonDs_; std::map<QString, std::pair<qint64, QString>> toonTex_;   // (toonTex_: "set:slot" → the revision uploaded, its texCache_ key)
   struct DeadToon { VkDescriptorSet ds; Buf ubo; int frames; }; std::vector<DeadToon> deadToon_;
-  VkDescriptorSet toonDescriptor(int itemId, const QString& set);
+  VkDescriptorSet toonDescriptor(const QString& libKey);   // (the toon material's maps — files or SmartTextures — and its parameters)
+  // a library material's picture: a file (toonView.files) or a SmartTexture ("smart:<UV set>|<slot>" — the Paint room's layers composed);
+  // uploaded when it changes, the old one freed — its texCache_ key ("" — none)
+  QString libTex(const QString& ref, bool srgb); std::map<QString, QString> libTexCur_; std::map<QString, QImage> libTexImg_; std::map<QString, qint64> libTexRev_; std::map<QString, std::pair<QSize, int>> libTexShape_;   // (the picture each was last sent from: the next one written in place where it differs)
+  void libPart(TexPart& p, const QString& key);
   void toonDropAll();
   Buf rpVb_;
   looks::MapSrc refImage(const RefPlane& rp) const;
@@ -143,10 +152,13 @@ private:
   std::vector<GpuTexMesh> texMeshes_;
   struct DeadTex { GpuTex t; VkDescriptorSet ds; int frames; }; std::vector<DeadTex> deadTex_;
   int texRev_ = -1;
+  QByteArray paintLibSig_;   // (the Paint room: which library materials are toon — a toon one draws its polygons instead of the canvas, the parts made anew when it changes)
 
   std::vector<GpuMesh> static_, shells_, tubes_;
   std::set<int> wireDisp_;                                     // (the meshes the views' ⬡ / ▦ show as wire — never Head Collision's objects)
-  GpuLines tubeGuides_, tubeLoops_, tubeWire_, edgeSel_, edgeHov_;   // (tubeWire_: the braids' mesh, over their surfaces)
+  GpuLines tubeGuides_, tubeLoops_, tubeWire_, edgeSel_, edgeHov_;
+  struct TubeGpu { QByteArray key; std::vector<GpuMesh> meshes; GpuLines guides, loops, wire; };   // (one braid part / tube as uploaded: kept while its version and its look stay)
+  std::map<int, TubeGpu> tubeGpu_;   // (tubeWire_: the braids' mesh, over their surfaces)
   int tubesRev_ = -1, crownsRev_ = -1, ribsRev_ = -1;
   std::vector<GpuMesh> ribs_, ref_;
   GpuLines ribLines_, paneFrames_, paneActive_, zone_;

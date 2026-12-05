@@ -1,4 +1,6 @@
+#include <QCoreApplication>
 #include "app/ToonUi.h"
+#include "app/MatImportUi.h"
 #include "scene/Scene.h"
 #include "scene/Toon.h"
 #include "ui/Pie.h"
@@ -12,6 +14,7 @@
 #include <QLineEdit>
 #include <QFileInfo>
 #include <QSettings>
+#include <QSet>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -52,6 +55,7 @@ void ToonButton::mouseDoubleClickEvent(QMouseEvent* e) {
 namespace {
 
 class ToonWin : public QWidget {
+  Q_DECLARE_TR_FUNCTIONS(hm::ToonWin)   // (no Q_OBJECT: tr() under its own name, as lupdate files it — else the base class's, never translated)
 public:
   ToonWin(Scene* sc, Viewport* vp, std::function<void()> changed, QWidget* parent) : QWidget(parent, Qt::Tool), sc_(sc), vp_(vp), changed_(std::move(changed)) {
     setWindowTitle(tr("Materials & Shader")); resize(820, 640);
@@ -60,10 +64,23 @@ public:
     // ---- left: the materials with their instances under them
     auto* left = new QWidget; auto* lv = new QVBoxLayout(left); lv->setContentsMargins(0, 0, 0, 0); lv->setSpacing(4);
     tree_ = new QTreeWidget; tree_->setHeaderHidden(true); tree_->setColumnCount(1); lv->addWidget(tree_, 1);
+    // (the author's note 26.11 22:20 "a material can't be renamed": F2 seven times on the list did nothing (the main window's rename
+    //  took it — now it edits the row here), and ✎ renamed the instance under "Material 2", not the material. A row is edited in place
+    //  (F2, a double click); a material and the instance made with it carry one name until one is renamed apart)
+    tree_->setObjectName("toonTree"); tree_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed); tree_->setExpandsOnDoubleClick(false);
+    connect(tree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it, int) { const QString d = it->data(0, Qt::UserRole).toString(), t = it->text(0); if (d.size() < 3) return;
+      QTimer::singleShot(0, this, [this, d, t] { renameTo(d[0].toLatin1(), d.mid(2), t); }); });
     auto* bar = new QHBoxLayout; bar->setSpacing(3);
     auto btn = [&](const QString& t, const QString& tip) { auto* b = new QToolButton; b->setText(t); b->setToolTip(tip); b->setFocusPolicy(Qt::NoFocus); bar->addWidget(b); return b; };
     auto* addM = btn(QString::fromUtf8("＋M"), tr("A new material — every parameter its own"));
     auto* addI = btn(QString::fromUtf8("＋I"), tr("A new instance of the material picked: it keeps the material's values, only the ones changed in it are its own"));
+    auto* imp = btn(QString::fromUtf8("⤓"), tr("Import materials made in other programs: FBX, OBJ, glTF / GLB, VRM, Unity .mat, Unreal (FModel's JSON), texture files or a folder"));
+    imp->setObjectName("toonImport");
+    connect(imp, &QToolButton::clicked, this, [this, imp] {
+      materialImportMenu(this, imp->mapToGlobal(QPoint(0, imp->height())), &lib(), [this](const QStringList& made, const QStringList& notes) {
+        if (made.isEmpty()) { if (!notes.isEmpty()) QMessageBox::warning(this, tr("Import materials"), notes.join("\n")); return; }
+        commit(); pick(made.first()); buildParams();
+        ui::toast(tr("%1 material(s) imported into the library").arg(made.size()) + (notes.isEmpty() ? QString() : tr(" — %1 problem(s): %2").arg(notes.size()).arg(notes.mid(0, 3).join("; ")))); }); });
     auto* dup = btn(QString::fromUtf8("⧉"), tr("Duplicate the picked material or instance"));
     auto* ren = btn(QString::fromUtf8("✎"), tr("Rename"));
     auto* del = btn(QString::fromUtf8("✕"), tr("Delete (a material — with its instances; what wore them wears the default)"));
@@ -74,6 +91,15 @@ public:
     // ---- right: the parameters of what is picked
     auto* right = new QWidget; auto* rv = new QVBoxLayout(right); rv->setContentsMargins(0, 0, 0, 0); rv->setSpacing(4);
     title_ = new QLabel; title_->setStyleSheet("font-weight:600"); rv->addWidget(title_);
+    // (the author's note 26.11: the modules fold, and a search leaves the parameters whose name or module holds every word typed)
+    { auto* fr = new QHBoxLayout; fr->setSpacing(3);
+      find_ = new QLineEdit; find_->setObjectName("toonFind"); find_->setPlaceholderText(tr("Search parameters…")); find_->setClearButtonEnabled(true); fr->addWidget(find_, 1);
+      auto* fold = new QToolButton; fold->setText(QString::fromUtf8("▸▸")); fold->setToolTip(tr("Fold every module")); fold->setFocusPolicy(Qt::NoFocus); fr->addWidget(fold);
+      auto* unfold = new QToolButton; unfold->setText(QString::fromUtf8("▾▾")); unfold->setToolTip(tr("Unfold every module")); unfold->setFocusPolicy(Qt::NoFocus); fr->addWidget(unfold);
+      rv->addLayout(fr);
+      connect(find_, &QLineEdit::textChanged, this, [this] { applyFold(); });
+      connect(fold, &QToolButton::clicked, this, [this] { for (auto& s : secs_) folded().insert(s.key); saveFolded(); applyFold(); });
+      connect(unfold, &QToolButton::clicked, this, [this] { folded().clear(); saveFolded(); applyFold(); }); }
     scroll_ = new QScrollArea; scroll_->setWidgetResizable(true); rv->addWidget(scroll_, 1);
     split->addWidget(right); split->setSizes({250, 570});
     // ---- bottom: who wears what (each object's UV set)
@@ -84,6 +110,7 @@ public:
     table_->horizontalHeader()->setStretchLastSection(true); table_->setMinimumHeight(170); table_->setEditTriggers(QAbstractItemView::NoEditTriggers); v->addWidget(table_);
     table_->horizontalHeaderItem(3)->setToolTip(tr("Hair — the hair (the parts over the hair show through it); Over the hair — brows, lashes, the eyes: seen through the hair where the face looks at the camera (the head locator)"));
     onlySel_ = onlySel;
+    // (the sun — its turn, height, brightness and where it is fixed — moved to the icons at the views' top right corner, 27.11: the viewport's light)
     // ---- the head locator (where the head is and where it faces — no joints in HairHarpy) and the export
     auto* hb = new QHBoxLayout; hb->setSpacing(4);
     headOn_ = new QCheckBox(tr("Head locator")); headOn_->setToolTip(tr("Where the head is and where it faces: the over-the-hair parts fade by it from the side and the back, the face SDF turns by it. Drawn in the view: forward blue, up green"));
@@ -103,10 +130,7 @@ public:
       auto& H = lib().head; H.on = true; for (int i = 0; i < 3; i++) H.pos[i] = c[i]; H.size = sz; syncHead(); paramsChanged(); });
     connect(face, &QPushButton::clicked, this, [this] { const Vec3 d = vp_->camera().dir() * -1.0; auto& H = lib().head;
       H.yaw = std::atan2(d.x, d.z) * 180 / M_PI; H.pitch = std::asin(std::clamp(d.y, -1.0, 1.0)) * 180 / M_PI; H.on = true; syncHead(); paramsChanged(); });
-    connect(exp, &QPushButton::clicked, this, [this] { auto* hub = ToonHub::get(); if (!hub->exportTo) return;
-      const QString dir = QFileDialog::getExistingDirectory(this, tr("Export the shader into"), QSettings().value("toon/exportDir").toString()); if (dir.isEmpty()) return;
-      QSettings().setValue("toon/exportDir", dir); const QString r = hub->exportTo(dir);
-      if (r.startsWith('!')) QMessageBox::warning(this, tr("Export"), r.mid(1)); else QMessageBox::information(this, tr("Export"), r); });
+    connect(exp, &QPushButton::clicked, this, [this] { if (auto* hub = ToonHub::get(); hub->exportDialog) hub->exportDialog(this); });
 
     connect(tree_, &QTreeWidget::currentItemChanged, this, [this] { buildParams(); });
     connect(addM, &QToolButton::clicked, this, [this] { auto& L = lib(); toon::Material m{L.newId("m"), tr("Material %1").arg(L.mats.size() + 1), toon::defaults()}; L.mats.push_back(m);
@@ -116,9 +140,9 @@ public:
     connect(dup, &QToolButton::clicked, this, [this] { auto& L = lib(); const auto [kind, id] = picked();
       if (kind == 'm') { if (const toon::Material* m = L.mat(id)) { toon::Material c = *m; c.id = L.newId("m"); c.name += tr(" copy"); L.mats.push_back(c); toon::Instance i{L.newId("i"), c.name, c.id, {}}; L.insts.push_back(i); commit(); pick(i.id); } }
       else if (kind == 'i') { if (const toon::Instance* s = L.inst(id)) { toon::Instance c = *s; c.id = L.newId("i"); c.name += tr(" copy"); L.insts.push_back(c); commit(); pick(c.id); } } });
-    connect(ren, &QToolButton::clicked, this, [this] { auto& L = lib(); const auto [kind, id] = picked(); QString* name = nullptr;
-      if (kind == 'm') { if (auto* m = L.mat(id)) name = &m->name; } else if (kind == 'i') { if (auto* i = L.inst(id)) name = &i->name; }
-      if (!name) return; bool ok = false; const QString n = QInputDialog::getText(this, tr("Rename"), tr("Name"), QLineEdit::Normal, *name, &ok); if (ok && !n.trimmed().isEmpty()) { *name = n.trimmed(); commit(); } });
+    connect(ren, &QToolButton::clicked, this, [this] { auto& L = lib(); const auto [kind, id] = picked(); QString name; bool has = false;
+      if (kind == 'm') { if (auto* m = L.mat(id)) { name = m->name; has = true; } } else if (kind == 'i') { if (auto* i = L.inst(id)) { name = i->name; has = true; } }
+      if (!has) return; bool ok = false; const QString n = QInputDialog::getText(this, tr("Rename"), tr("Name"), QLineEdit::Normal, name, &ok); if (ok) renameTo(kind, id, n); });
     connect(del, &QToolButton::clicked, this, [this] { auto& L = lib(); const auto [kind, id] = picked();
       if (kind == 'm') { if (L.mats.size() <= 1) return; L.mats.erase(std::remove_if(L.mats.begin(), L.mats.end(), [&](const toon::Material& m) { return m.id == id; }), L.mats.end());
         L.insts.erase(std::remove_if(L.insts.begin(), L.insts.end(), [&](const toon::Instance& i) { return i.material == id; }), L.insts.end()); }
@@ -135,8 +159,10 @@ public:
       "(the painted bump, the bake through its mask); the hair's band runs along the Flow map or the UV.\n\nRoles (the table): Hair; Over "
       "the hair — brows, lashes, the eyes: seen through the hair, fading from the side and the back by the head locator (paint the Over hair "
       "map for where and how much). The head locator also turns the face SDF.\n\nExport writes the maps, hh_toon.json, the shading core "
-      "and the import scripts for Unreal, the website (three.js) and Unity into a folder — its README.md says how.\n\nThe light follows "
-      "the camera.")); });
+      "and the import scripts for Unreal, the website (three.js) and Unity into a folder — its README.md says how.\n\nThe light: the icons at the "
+      "views' top right corner — its turn round the model, its height, its brightness (a double click — on / off); RMB on the turn — "
+      "behind the camera, fixed in the world or to the head locator. Hold L over the view and drag with the left button — the light "
+      "goes where the pointer goes; turn the model then to see its shadow from every side.")); });
     connect(onlySel, &QCheckBox::toggled, this, [this] { buildTable(); });
     connect(giveSel, &QPushButton::clicked, this, [this] { const auto [kind, id] = picked(); QString inst = kind == 'i' ? id : QString();
       if (kind == 'm') for (const auto& i : lib().insts) if (i.material == id) { inst = i.id; break; }
@@ -153,9 +179,38 @@ private:
   Scene* sc_; Viewport* vp_; std::function<void()> changed_; bool busy_ = false;
   QTreeWidget* tree_; QLabel* title_; QScrollArea* scroll_; QTableWidget* table_; QCheckBox* onlySel_;
   QCheckBox* headOn_ = nullptr; QDoubleSpinBox* hpos_[3] = {}; QDoubleSpinBox* hyaw_ = nullptr; QDoubleSpinBox* hpitch_ = nullptr; bool syncing_ = false;
-  void syncHead() { syncing_ = true; const auto& H = lib().head; headOn_->setChecked(H.on); for (int i = 0; i < 3; i++) hpos_[i]->setValue(H.pos[i]); hyaw_->setValue(H.yaw); hpitch_->setValue(H.pitch); syncing_ = false; }
+  // the parameters' modules: a header that folds them, their rows (each with the words a search looks in)
+  struct Sec { QString key, name; QPushButton* head = nullptr; std::vector<std::pair<QWidget*, QString>> rows; };
+  std::vector<Sec> secs_; QLineEdit* find_ = nullptr;
+  static QSet<QString>& folded() { static QSet<QString> f = [] { QSet<QString> s; for (const QString& k : QSettings().value("toon/folded").toStringList()) s.insert(k); return s; }(); return f; }
+  static void saveFolded() { QSettings().setValue("toon/folded", QStringList(folded().begin(), folded().end())); }
+  void applyFold() {
+    const QStringList words = find_ ? find_->text().split(' ', Qt::SkipEmptyParts) : QStringList();
+    auto has = [&](const QString& t) { for (const QString& w : words) if (!t.contains(w, Qt::CaseInsensitive)) return false; return true; };
+    for (auto& s : secs_) {
+      const bool open = !words.isEmpty() || !folded().contains(s.key);   // (searching: what fits is shown, folded or not)
+      int shown = 0;
+      for (auto& [w, text] : s.rows) { const bool on = open && (words.isEmpty() || has(text + ' ' + s.name)); w->setVisible(on); shown += on; }
+      s.head->setVisible(words.isEmpty() || shown > 0);
+      s.head->setText(QString::fromUtf8(open ? "▾  " : "▸  ") + s.name + (words.isEmpty() ? QString() : QString("  (%1)").arg(shown)));
+    }
+  }
+  void syncHead() { syncing_ = true; const auto& H = lib().head; headOn_->setChecked(H.on); for (int i = 0; i < 3; i++) hpos_[i]->setValue(H.pos[i]); hyaw_->setValue(H.yaw); hpitch_->setValue(H.pitch);
+    syncing_ = false; }
   toon::Lib& lib() { return sc_->toonView.lib; }
   void commit() { busy_ = true; changed_(); busy_ = false; buildTree(); buildTable(); }
+  // a material or an instance renamed; the material and its instance that still carry one name (made together) renamed together
+  void renameTo(char kind, const QString& id, QString n) {
+    n = n.trimmed(); if (n.startsWith(QString::fromUtf8("★"))) n = n.mid(1).trimmed();
+    auto& L = lib();
+    if (n.isEmpty()) { buildTree(); return; }
+    if (kind == 'm') { toon::Material* m = L.mat(id); if (!m) return; const QString old = m->name; if (old == n) return; m->name = n;
+      for (auto& i : L.insts) if (i.material == id && i.name == old) i.name = n; }
+    else if (kind == 'i') { toon::Instance* i = L.inst(id); if (!i) return; const QString old = i->name; if (old == n) return; i->name = n;
+      if (toon::Material* m = L.mat(i->material); m && m->name == old) { int same = 0; for (const auto& j : L.insts) same += j.material == m->id && j.name == n; if (same == 1) m->name = n; } }
+    else return;
+    commit(); pick(id); buildParams();
+  }
   void paramsChanged() { busy_ = true; changed_(); busy_ = false; }
   std::pair<char, QString> picked() const { const QTreeWidgetItem* c = tree_->currentItem(); if (!c) return {0, {}}; const QString d = c->data(0, Qt::UserRole).toString(); return {d.isEmpty() ? char(0) : d[0].toLatin1(), d.mid(2)}; }
   QString pickedMaterial() { const auto [k, id] = picked(); if (k == 'm') return id; if (k == 'i') if (const auto* i = lib().inst(id)) return i->material; return {}; }
@@ -163,8 +218,8 @@ private:
       for (int b = 0; b < t->childCount(); b++) if (t->child(b)->data(0, Qt::UserRole).toString().mid(2) == id) { tree_->setCurrentItem(t->child(b)); return; } } }
   void buildTree() {
     QSignalBlocker b(tree_); const auto keep = picked(); tree_->clear(); auto& L = lib();
-    for (const auto& m : L.mats) { auto* t = new QTreeWidgetItem(tree_, {m.name}); t->setData(0, Qt::UserRole, "m:" + m.id); QFont f = t->font(0); f.setBold(true); t->setFont(0, f);
-      for (const auto& i : L.insts) if (i.material == m.id) { auto* c = new QTreeWidgetItem(t, {(i.id == L.def ? QString::fromUtf8("★ ") : QString()) + i.name}); c->setData(0, Qt::UserRole, "i:" + i.id); }
+    for (const auto& m : L.mats) { auto* t = new QTreeWidgetItem(tree_, {m.name}); t->setData(0, Qt::UserRole, "m:" + m.id); QFont f = t->font(0); f.setBold(true); t->setFont(0, f); t->setFlags(t->flags() | Qt::ItemIsEditable);
+      for (const auto& i : L.insts) if (i.material == m.id) { auto* c = new QTreeWidgetItem(t, {(i.id == L.def ? QString::fromUtf8("★ ") : QString()) + i.name}); c->setData(0, Qt::UserRole, "i:" + i.id); c->setFlags(c->flags() | Qt::ItemIsEditable); }
       t->setExpanded(true); }
     if (!keep.second.isEmpty()) pick(keep.second);
   }
@@ -176,10 +231,18 @@ private:
     title_->setText(I ? tr("Instance %1 — of %2: only the bold values are its own").arg(I->name, base ? base->name : QString()) : tr("Material %1").arg(M->name));
     auto* w = new QWidget; auto* form = new QVBoxLayout(w); form->setContentsMargins(4, 4, 4, 4); form->setSpacing(3);
     const QJsonObject eff = I ? L.paramsOf(I->id) : toon::merged(M->params, {});
+    secs_.clear();
     for (const auto& mod : toon::modules()) {
-      auto* h = new QLabel(tr(mod.name)); h->setToolTip(tr(mod.tip)); h->setStyleSheet("font-weight:600;color:#ddd;margin-top:8px;border-bottom:1px solid #3a3a3a"); form->addWidget(h);
+      auto* h = new QPushButton; h->setToolTip(QObject::tr(mod.tip)); h->setFlat(true); h->setFocusPolicy(Qt::NoFocus); h->setCursor(Qt::PointingHandCursor);
+      h->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+      h->setStyleSheet("QPushButton{font-weight:600;color:#ddd;margin-top:6px;border:none;border-bottom:1px solid #3a3a3a;text-align:left;padding:2px 0;background:transparent} QPushButton:hover{color:#fff}");
+      form->addWidget(h);
+      secs_.push_back({QString::fromLatin1(mod.key), QObject::tr(mod.name), h, {}});
+      const QString mkey = QString::fromLatin1(mod.key);
+      connect(h, &QPushButton::clicked, this, [this, mkey] { if (find_ && !find_->text().isEmpty()) return; if (!folded().remove(mkey)) folded().insert(mkey); saveFolded(); applyFold(); });
       for (const auto& d : toon::params()) { if (qstrcmp(d.module, mod.key)) continue;
-        auto* row = new QHBoxLayout; row->setSpacing(6); auto* lab = new QLabel(tr(d.label)); lab->setFixedWidth(110); if (*d.tip) lab->setToolTip(tr(d.tip));
+        auto* rowW = new QWidget; auto* row = new QHBoxLayout(rowW); row->setContentsMargins(0, 0, 0, 0); row->setSpacing(6); auto* lab = new QLabel(QObject::tr(d.label)); lab->setFixedWidth(110); if (*d.tip) lab->setToolTip(QObject::tr(d.tip));
+        secs_.back().rows.push_back({rowW, QObject::tr(d.label) + ' ' + QString::fromLatin1(d.key) + ' ' + QObject::tr(d.tip)});
         const bool own = I && I->over.contains(d.key); if (own) { QFont f = lab->font(); f.setBold(true); lab->setFont(f); }
         row->addWidget(lab);
         const QString key = QString::fromLatin1(d.key);
@@ -211,13 +274,16 @@ private:
         }
         if (I) { auto* rs = new QToolButton; rs->setText(QString::fromUtf8("↺")); rs->setToolTip(tr("Back to the material's value")); rs->setEnabled(own); rs->setFocusPolicy(Qt::NoFocus);
           connect(rs, &QToolButton::clicked, this, [this, I, key] { I->over.remove(key); paramsChanged(); QTimer::singleShot(0, this, [this] { buildParams(); }); }); row->addWidget(rs); }
-        form->addLayout(row); }
+        form->addWidget(rowW); }
     }
-    form->addStretch(1); scroll_->setWidget(w);
+    form->addStretch(1); scroll_->setWidget(w); applyFold();
   }
   void buildTable() {
     auto& L = lib(); table_->setRowCount(0);
-    std::vector<int> ids; for (const auto& [id, it] : sc_->items) if (it.type == ItemType::IMesh && it.poly && !it.headTag && (!onlySel_->isChecked() || vp_->isItemSelected(id))) ids.push_back(id);
+    // (only the selected — but nothing selected: every object, not an empty table that looks as if there were nothing to assign)
+    bool anySel = false; for (const auto& [id, it] : sc_->items) if (it.type == ItemType::IMesh && it.poly && !it.headTag && vp_->isItemSelected(id)) { anySel = true; break; }
+    const bool onlySel = onlySel_->isChecked() && anySel;
+    std::vector<int> ids; for (const auto& [id, it] : sc_->items) if (it.type == ItemType::IMesh && it.poly && !it.headTag && (!onlySel || vp_->isItemSelected(id))) ids.push_back(id);
     for (int id : ids) { const Item* it = sc_->item(id);
       for (const auto& s : vp_->uvSets(id)) {
         const int r = table_->rowCount(); table_->insertRow(r);
@@ -240,7 +306,9 @@ private:
 
 QWidget* toonWindow(Scene* sc, Viewport* vp, std::function<void()> libChanged, QWidget* parent) {
   static QPointer<ToonWin> w; if (!w) w = new ToonWin(sc, vp, std::move(libChanged), parent);
-  w->rebuild(); w->show(); w->raise(); w->activateWindow(); return w;
+  w->rebuild(); w->show();
+  if (QCoreApplication::applicationName() != "HairHarpyCheck") { w->raise(); w->activateWindow(); }   // (a check never takes the front: recording SDF 26.11, 13:32)
+  return w;
 }
 
 }  // namespace hm

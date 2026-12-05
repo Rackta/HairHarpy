@@ -1,3 +1,6 @@
+#include "scene/Braid.h"
+#include "core/Plural.h"
+#include "scene/Pose.h"
 #include "view/Viewport.h"
 #include <QDragEnterEvent>
 #include <QMimeData>
@@ -5,6 +8,7 @@
 #include "scene/Tubes.h"
 #include <QTimer>
 #include <QDateTime>
+#include <QJsonObject>
 #include <QDir>
 #include <QFile>
 #include <QElapsedTimer>
@@ -21,6 +25,7 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QTabletEvent>
 #include <QVulkanFunctions>
 #include <QWheelEvent>
 #include <unordered_set>
@@ -110,6 +115,7 @@ void Viewport::onSelChange() {
     sel_.items.erase(std::remove_if(sel_.items.begin(), sel_.items.end(), [this](int id) { const Item* it = scene_->item(id); return hpvItems_.count(id) && (!it || it->type != ItemType::Group); }), sel_.items.end());
     sel_.anchors.erase(std::remove_if(sel_.anchors.begin(), sel_.anchors.end(), [this](int a) { return hpvAnchors_.count(a) > 0; }), sel_.anchors.end());
   }
+  if (segSel_.braid >= 0 && !(sel_.items.size() == 1 && sel_.items[0] == segSel_.braid)) { segSel_ = {}; overlayRev_++; emit segSelChanged(); }   // (the braid let go: its segments too)
   if (lx_.on && drag_ != Drag::LockEx && sel_.items != lx_.selKey) lockExReset();   // (another object picked: the extrusion stays as it is)
   if (room() == "hair") hselNote();                          // (picked / let go: an undo step of its own)
   if (!sel_.empty() && refPlane_ >= 0) { refPlane_ = -1; refPivEdit_ = false; refRev_++; }   // (selecting anything in the scene lets the plane go)
@@ -248,6 +254,14 @@ Ray Viewport::ray(const QPointF& m) const { return rayAt(cam_, m.x(), m.y(), pan
 
 // pickables(): the shown walls, meshes (the head, imported, converted) and a selected cocoon's shell
 std::optional<RayHit> Viewport::pickSurface(const QPointF& m) const {
+  if (!pickMemoOn_) return pickSurfaceRaw(m);
+  for (const auto& [p, h] : pickMemo_) if (p == m) return h;
+  auto h = pickSurfaceRaw(m); if (pickMemo_.size() < 16) pickMemo_.push_back({m, h}); return h;
+}
+std::optional<RayHit> Viewport::pickSurfaceNav(const QPointF& m) const {
+  if (room() != "hair") return pickSurface(m);                 // (the locks are the Hair room's only)
+  navPick_ = true; auto h = pickSurfaceRaw(m); navPick_ = false; return h; }
+std::optional<RayHit> Viewport::pickSurfaceRaw(const QPointF& m) const {
   std::vector<PickMesh> list; std::deque<std::vector<Vec3>> own;   // (own: positions made here — a shell's; a deque: they stay put)
   // (a mesh's triangles and box: made once per geometry — the same PolyMesh — not on every click / wheel step)
   static std::map<const PolyMesh*, std::pair<std::weak_ptr<PolyMesh>, std::pair<std::vector<uint32_t>, Box3>>> triCache;
@@ -260,11 +274,11 @@ std::optional<RayHit> Viewport::pickSurface(const QPointF& m) const {
   };
   const Ray R = ray(m); std::optional<RayHit> heavyHit;
   const auto paneHidNow = paneHid(act_);                       // (the Paint room: a window showing a visibility set picks what it shows)
-  const bool collLocked = room() == "hair" && coll::locked(*scene_);   // (Head Collision locked: its objects not picked — only in the outliner)
+  const bool collLocked = !navPick_ && room() == "hair" && coll::locked(*scene_);   // (Head Collision locked: its objects not picked — only in the outliner)
   for (auto& [id, it] : scene_->items) {
     if (!it.poly || !shownWith(paneHidNow, it)) continue;
     if (collLocked && it.headTag) continue;
-    if (room() == "hair" && (it.type == ItemType::IMesh || it.type == ItemType::Mesh)) {   // (in a group of meshes locked 🔒: picked only in the outliner — 20.11)
+    if (!navPick_ && room() == "hair" && (it.type == ItemType::IMesh || it.type == ItemType::Mesh)) {   // (in a group of meshes locked 🔒: picked only in the outliner — 20.11)
       bool lk = false; for (const Item* g = scene_->item(it.parent); g && !lk; g = scene_->item(g->parent)) lk = g->type == ItemType::Group && !coll::isGroup(*g) && g->raw.value("selLock").toBool(false);
       if (lk) continue; }
     if (it.raw.contains("collCap")) continue;                   // (a collision capsule: never picked in the viewport — it wraps the head)
@@ -333,6 +347,13 @@ static bool bHeld() {
 
 int Viewport::pickAnchor(const QPointF& m) const {
   Projector P = projector(); int best = -1; double bd = 10;
+  // (⟆ the cores shown — Pose lock, Move, Rotate, Scale: a core's anchor wins over a lock's under it — its ends lie on the
+  // lock's own root and tip; the lock's dragged instead, the session of 28.11: "it bent into an S, I can't fix the tip")
+  if (tool_ == "pose" || tool_ == "move" || tool_ == "rotate" || tool_ == "gizmo")
+    for (int c : pose::cores(*scene_)) if (const Item* ci = scene_->item(c); ci && ci->visible) for (int a : ci->anchors) {
+      const Anchor* an = scene_->anchor(a); if (!an) continue; ScreenPt s = P.toScreen(an->pos); if (s.z > 1) continue;
+      const double d = std::hypot(s.x - m.x(), s.y - m.y()); if (d < bd) { bd = d; best = a; } }
+  if (best >= 0) return best;
   for (auto& a : anchors_) {
     const Anchor* an = scene_->anchor(a.id); if (!an) continue;
     ScreenPt s = P.toScreen(an->pos); if (s.z > 1) continue;
@@ -540,7 +561,7 @@ void Viewport::fixAll(bool accept) {
   weldFixApply(*scene_, hair_, *wfix_); afterSceneSwap();
   wfixBusy_ = true; commit(true); wfixBusy_ = false; wfix_.reset();
   checkConnections(false);
-  emit statusText(tr("%1: %2 fix%3").arg(accept ? tr("Accepted") : tr("Rejected")).arg(n).arg(n == 1 ? "" : "es"));
+  emit statusText(tr("%1: %2 fix%3").arg(accept ? tr("Accepted") : tr("Rejected")).arg(n).arg(n == 1 ? "" : hm::pl("es")));
 }
 
 void Viewport::endFixReview() {
@@ -553,13 +574,21 @@ void Viewport::setTool(const QString& t) {
   if (t == tool_) return;
   if (drawing_ >= 0 && t != "draw") finishDrawing();
   if (t != "cut") { if (scut_) cancelSurfCut(); splitViz_.clear(); }
-  if (t != "lockex") lockExReset();                       // (Lock Extrude: another tool — its extrusion stays as it is)
+  if (t != "lockex") lockExReset();
+  if (t != "hguide" && hg_.dirty) { hg_.dirty = false; hg_.G.reset(); }
+  { // (⟆ Pose lock: turned on — the selected locks get their cores; the cores shown with it and with Move / Rotate / Scale)
+    auto shows = [](const QString& x) { return x == "pose" || x == "move" || x == "rotate" || x == "gizmo"; };
+    if (t == "pose") { std::set<int> locks; for (int id : sel_.items) if (const int l = pose::lockOf(*scene_, id); l >= 0) locks.insert(l);
+      const QString was = tool_; tool_ = t; for (int l : locks) poseOpen(l); tool_ = was;
+      if (locks.size() > 1) { std::vector<int> cs; for (int l : locks) if (const int c = pose::coreOf(*scene_, l); c >= 0) cs.push_back(c); setSelectedItems(cs); } }
+    if (shows(t) != shows(tool_)) poseShow(shows(t)); }   // (Hair Guide: a half-made drag dropped)                       // (Lock Extrude: another tool — its extrusion stays as it is)
   tool_ = t;
   // (a modelling tool from the Object mode: the mode it works in — the PolyPen vertices, Bevel / Inset polygons, the
   // rest edges)
   if (isModelTool() && t != "tpatch" && t != "tlobe" && topoMode == "object" && topoMesh() >= 0)   // (PatchTool: works in any mode)
     setTopoMode(t == "tpen" ? lastEditMode_ : t == "tweld" || t == "tslide" ? "vert" : t == "treveal" || t == "tbevel" || t == "tinset" || t == "tnormals" || t == "tmirror" ? "poly" : "edge", true);
   if (!isModelTool()) { tt_.chain.clear(); tt_.loopPrev.clear(); tt_.le = -1; }
+  if (tt_.loopHud) { ui::hud({}); tt_.loopHud = false; }   // (the Loop's line: not left over another tool)
   topoRev_++; overlayRev_++;                              // (the tool's own drawing — PatchTool's curves — made anew: else only after the next edit)
   updateGizmo();
   syncCursor();
@@ -572,7 +601,7 @@ void Viewport::setTool(const QString& t) {
 void Viewport::syncCursor() {
   const QString& t = tool_;
   static const char* SEL[] = {"cursor", "rect", "lasso", "fill", "outline", "loop", "ring", "shell"};   // (the Topology room's Select Cursor: its kind beside the arrow)
-  int kind = (t == "tmask" || t == "tbrush" || t == "tlobe" || shellBrushActive() || weightBrushOn() || ribBrushOn()) ? 2 : (t == "draw" || t == "guide" || t == "crown" || t == "edge" || t == "cut" || t == "tpen" || t == "tknife" || t == "tplane" || t == "tloop") ? 1 : 0;
+  int kind = (t == "tmask" || t == "tbrush" || t == "tlobe" || shellBrushActive() || weightBrushOn() || ribBrushOn()) ? 2 : (t == "draw" || t == "guide" || t == "hguide" || t == "crown" || t == "edge" || t == "cut" || t == "tpen" || t == "tknife" || t == "tplane" || t == "tloop") ? 1 : 0;
   if (kind == 0 && t == "cursor" && room() == "topo") for (int i = 0; i < 8; i++) if (tset.selTool == SEL[i]) kind = 10 + i;
   if (kind == cursorKind_) return; cursorKind_ = kind;
   if (kind >= 10) setCursor(ui::badgeCursor(QString("cur_tsel_") + SEL[kind - 10]));
@@ -686,7 +715,8 @@ void Viewport::commit(bool topology) {
   }
   Network::Upkeep u;
   if (room() == "hair") { Network net(*scene_, hair_.curves, sel_.items, sel_.anchors); u = net.upkeep(netSig_); }   // (the hair logic of curves: only in its room)
-  if (topology || u.changed()) reloadHair();
+  if ((topology && !meshOnlyCommit_) || u.changed()) reloadHair();
+  else if (topology) { staticRev_++; requestUpdate(); }  // (meshes only: drawn anew, the hair as it is)
   const int dropped = int(history_.size()) - (histIdx_ + 1);   // (made back in the history: the later steps go)
   history_.resize(size_t(histIdx_ + 1));
   { ProfScope p2("commit.snapshot"); history_.push_back(snapshot()); }
@@ -874,9 +904,9 @@ void Viewport::noteStep(const QString& s, bool done) {
 }
 
 QString Viewport::guessStepLabel() const {
-  static const std::map<QString, const char*> T = {{"move", "Move"}, {"rotate", "Rotate"}, {"gizmo", "Scale"}, {"draw", "Curve drawn"}, {"brush", "Brush"},
-    {"cut", "Scissors"}, {"guide", "Shell modifiers"}, {"modifier", "Curve modifiers"}, {"crown", "Crown"}, {"braid", "Braid"}, {"lockfix", "Lock lines"}, {"edge", "Edges"}, {"cursor", "Edit"}};
-  auto f = T.find(tool_); return f != T.end() ? tr(f->second) : room() == "topo" ? tr("Topology edit (%1)").arg(tool_) : tr("Edit (%1)").arg(tool_);
+  static const std::map<QString, const char*> T = {{"move", QT_TRANSLATE_NOOP("QObject", "Move")}, {"rotate", QT_TRANSLATE_NOOP("QObject", "Rotate")}, {"gizmo", QT_TRANSLATE_NOOP("QObject", "Scale")}, {"draw", QT_TRANSLATE_NOOP("QObject", "Curve drawn")}, {"brush", QT_TRANSLATE_NOOP("QObject", "Brush")},
+    {"cut", QT_TRANSLATE_NOOP("QObject", "Scissors")}, {"guide", QT_TRANSLATE_NOOP("QObject", "Shell modifiers")}, {"modifier", QT_TRANSLATE_NOOP("QObject", "Curve modifiers")}, {"crown", QT_TRANSLATE_NOOP("QObject", "Crown")}, {"braid", QT_TRANSLATE_NOOP("QObject", "Braid")}, {"lockfix", QT_TRANSLATE_NOOP("QObject", "Lock lines")}, {"edge", QT_TRANSLATE_NOOP("QObject", "Edges")}, {"cursor", QT_TRANSLATE_NOOP("QObject", "Edit")}};
+  auto f = T.find(tool_); return f != T.end() ? QObject::tr(f->second) : room() == "topo" ? tr("Topology edit (%1)").arg(tool_) : tr("Edit (%1)").arg(tool_);
 }
 
 namespace {
@@ -1102,11 +1132,11 @@ int Viewport::findWeldCandidate(int a) const {
   // (a curve with a profile modifier and a crown's connector are never welded together)
   auto onConn = [&](int x) { const Anchor* X = scene_->anchor(x); if (X && X->raw.value("at").isObject()) return true; for (const Item* c : scene_->curves()) if (!c->conn.isEmpty() && std::find(c->anchors.begin(), c->anchors.end(), x) != c->anchors.end()) return true; return false; };
   const bool aProf = tube::profiledAt(*scene_, a), aConn = onConn(a);
-  if (onRing(a) || onRib(a)) return -1;
+  if (onRing(a) || onRib(a) || braid::onBraidCurve(*scene_, a)) return -1;   // (a braid's own curve: a status of its own — never welded to other curves, 29.11)
   Projector P = projector(); ScreenPt sa = P.toScreen(scene_->anchor(a)->pos);
   int best = -1; double bd = 14;
   for (auto& s : anchors_) {
-    int b = s.id; if (b == a || shares(a, b) || onRing(b) || onRib(b)) continue;
+    int b = s.id; if (b == a || shares(a, b) || onRing(b) || onRib(b) || braid::onBraidCurve(*scene_, b)) continue;
     if ((aProf && onConn(b)) || (aConn && tube::profiledAt(*scene_, b))) continue;
     ScreenPt sb = P.toScreen(scene_->anchor(b)->pos); double d = std::hypot(sa.x - sb.x, sa.y - sb.y);
     if (d < bd) { bd = d; best = b; }
@@ -1170,6 +1200,7 @@ void Viewport::frameSelection(bool allPanes) {
     if (it->type == ItemType::Surface) { addCurve(it->a); addCurve(it->b); }
     if (it->type == ItemType::Group) for (auto& [cid, c] : scene_->items) if (scene_->isDescendant(cid, id)) { if (c.type == ItemType::Curve) addCurve(cid); if (c.poly) b.unite(c.poly->bounds()); }
     if (it->type == ItemType::Cocoon) if (auto k = hair_.cocoons().find(id); k != hair_.cocoons().end()) for (auto& p : k->second.geo.c) b.expand(p);
+    if (it->type == ItemType::Braid) { addCurve(it->raw.value("src").toInt(-1)); for (auto& [k, t] : tubes_) if (t.item == id) { for (auto& p : t.pos) b.expand(p); if (t.mesh) b.unite(t.mesh->bounds()); } }   // (a braid: its curve and what it shows)
     small = true;
   }
   if (b.empty()) {                                              // (nothing selected: everything shown — 20.11: not the head alone, hair far
@@ -1196,8 +1227,15 @@ QMouseEvent localEvent(QMouseEvent* e, const QPointF& origin) { return QMouseEve
 }  // namespace
 
 void Viewport::mousePressEvent(QMouseEvent* ev) {
+  PickMemo pickMemo(this);
   if (room() == "paint" && strace::on()) { const QPointF g = ev->globalPosition();   // (the stroke trace: the mouse events the brush follows over the model — made by Qt from the pen too)
     strace::line("mouse", {{"k", 0}, {"x", g.x()}, {"y", g.y()}, {"ts", double(ev->timestamp())}, {"btn", double(int(ev->buttons()))}, {"synth", ev->source() != Qt::MouseEventNotSynthesized ? 1 : 0}, {"pen", paintPenNow() ? 1 : 0}, {"p", paintPressureNow()}}, "\"w\":\"view\""); }
+  // (30.11 rec 19:42: 7 of 36 quick pen strokes were followed, 30 ms after the pen lifted, by a press of the system's own mouse at the
+  //  stroke's start and its release at the end — a second straight stroke laid over the first one. A press not made by Qt of the pen, just
+  //  after the pen lifted, where the pen had touched: swallowed with its moves and release)
+  if (ev->source() != Qt::MouseEventSynthesizedByQt && !penDown_ && penUpRecent_ && QDateTime::currentMSecsSinceEpoch() - penT_ < 300 && (ev->globalPosition() - penPressAt_).manhattanLength() < 8) {
+    phantom_ = true; ui::devLog("phantom", QJsonObject{{"x", ev->position().x()}, {"y", ev->position().y()}, {"ms", double(QDateTime::currentMSecsSinceEpoch() - penT_)}}); return; }
+  phantom_ = false;
   // (another button already held: its drag goes on — this press starts nothing, and its release is let pass too)
   if (ev->buttons() & ~Qt::MouseButtons(ev->button())) { ignoreUp_ |= ev->button(); return; }
   ignoreUp_ = Qt::NoButton;                                    // (no other button held: nothing left to let pass)
@@ -1205,6 +1243,10 @@ void Viewport::mousePressEvent(QMouseEvent* ev) {
   QMouseEvent le = localEvent(ev, paneOrigin()); QMouseEvent* e = &le;
   QPointF m = e->position(); last_ = start_ = m;
   if (cam_.view == "uv") { uvPress(e); requestUpdate(); return; }   // (the UV Editor: its own picking and navigation)
+  // (the shader mode, L held + LMB drag: the sun turns round the model — as the pointer goes on the screen)
+  if (keyLight && e->button() == Qt::LeftButton && scene_->toonView.on && lightDrag) { lightDrag_ = true; lightDrag(0, {}); return; }
+  // (30.11, the author's 3D-Coat recording for a tablet: Space + the pen — the camera moves, Ctrl + Space + the pen — it zooms; before the brush)
+  if (room() == "paint" && keySpace && e->button() == Qt::LeftButton) { drag_ = (e->modifiers() & Qt::ControlModifier) ? Drag::Dolly : Drag::Pan; requestUpdate(); return; }
   if (paintPress(e)) { requestUpdate(); return; }               // (the Paint room: the brush on the model)
   bool alt = e->modifiers() & Qt::AltModifier, ctrl = e->modifiers() & Qt::ControlModifier, shift = e->modifiers() & Qt::ShiftModifier;
   const int navK = ui::Keymap::get().navFor(ui::Keymap::buttonOf(e->button()), ui::Keymap::modsOf(e->modifiers()));   // (the camera's mouse buttons — Hotkeys → Mouse & camera)
@@ -1221,12 +1263,13 @@ void Viewport::mousePressEvent(QMouseEvent* ev) {
   }
   // the camera orbits around the last clicked point (any click — Alt / MMB navigation too, as the HTML version)
   QElapsedTimer pickT; pickT.start();
-  auto hit = pickSurface(m);
-  if (hit) cam_.pivot = hit->point;
+  auto hit = pickSurface(m);                                  // (what a click picks: a locked mesh not)
+  const auto navHit = room() == "hair" ? pickSurfaceNav(m) : hit;   // (05.12: the orbit's point — a locked mesh too: round the face under the pointer, not a point left from before)
+  if (navHit) cam_.pivot = navHit->point;
   else if (navK && pickT.elapsed() < 6) {   // (a heavy mesh without its hierarchy yet: not 60 more rays)           // (navigation from just off the model — a corner, a silhouette: the
     std::optional<RayHit> best;                                 //  surface nearest round the cursor, so a pan keeps that place under it)
     for (double r : {3.0, 6.0, 10.0, 16.0, 24.0}) {
-      for (int k = 0; k < 12; k++) { double a = k * M_PI / 6; if (auto h = pickSurface(m + QPointF(std::cos(a) * r, std::sin(a) * r)); h && (!best || h->t < best->t)) best = h; }
+      for (int k = 0; k < 12; k++) { double a = k * M_PI / 6; if (auto h = pickSurfaceNav(m + QPointF(std::cos(a) * r, std::sin(a) * r)); h && (!best || h->t < best->t)) best = h; }
       if (best) break;
     }
     if (best) cam_.pivot = best->point;
@@ -1238,7 +1281,8 @@ void Viewport::mousePressEvent(QMouseEvent* ev) {
   if (ribPress(e)) return;                                   // (a flat lock's Extrude / Offset / Glue brush)
   if (e->button() == Qt::LeftButton && ctrl && alt && rpDragPress(m)) return;   // (Ctrl+Alt+drag: the active reference plane's picture)
   if (navK) {
-    drag_ = navK == 1 ? Drag::Orbit : navK == 2 ? Drag::Pan : Drag::Dolly; cam_.trackball = ui::Keymap::get().nav().rotation == "trackball";
+    drag_ = navK == 1 ? Drag::Orbit : navK == 2 ? Drag::Pan : Drag::Dolly; cam_.trackball = ui::Keymap::get().nav().freeTurn(room() == "paint");
+    zbAltPan_ = drag_ == Drag::Pan && alt && e->button() == Qt::LeftButton && ui::Keymap::get().nav().preset == "zbrush";
     return;
   }
   if (room() == "topo") {                                    // (the Topology room: its own Cursor — none of the hair tools)
@@ -1252,7 +1296,8 @@ void Viewport::mousePressEvent(QMouseEvent* ev) {
   // (the Paint room: a plain RMB is the brush's size drag (paintPress), its hide / isolate menu is H held. With Ctrl or Shift the RMB
   // does nothing there: the Hair room's line across the curves, its anchors put into a curve and the pie menus are not this room's)
   if (room() == "paint" && mb == 3) return;
-  if (tool_ == "lockex" && !ui::Keymap::get().pieMouse("main", mb, mm) && lockExPress(e)) return;   // (Lock Extrude: its picks and drags)
+  if (tool_ == "lockex" && !ui::Keymap::get().pieMouse("main", mb, mm) && lockExPress(e)) return;
+  if (tool_ == "hguide" && !ui::Keymap::get().pieMouse("main", mb, mm) && hgPress(e)) return;   // (Hair Guide: the marker, the guide's points)   // (Lock Extrude: its picks and drags)
   if (ui::Keymap::get().pieMouse("main", mb, mm)) { emit pieRequested(toGlobal(m)); return; }   // (Shift+RMB: the pie — or as set in Hotkeys)
   if (tool_ == "edge") {                                     // (Edges: Ctrl — a click deselects an edge, a drag — every edge in the box)
     if (e->button() != Qt::LeftButton) return;
@@ -1275,9 +1320,11 @@ void Viewport::mousePressEvent(QMouseEvent* ev) {
   if ((tool_ == "brush" || shellBrushActive() || weightBrushOn() || ribBrushOn()) && e->button() == Qt::RightButton && ctrl) {   // (Ctrl+RMB drag: radius ←→, hardness ↑↓)
     bd_ = {}; bd_.start = m; bd_.r0 = brushR; bd_.h0 = brushHard; drag_ = Drag::BrushAdjust; return;
   }
+  if (tool_ == "brush" && e->button() == Qt::LeftButton && segBrushStart(m, ctrl ? (alt ? 3 : 2) : shift ? 1 : 0)) return;   // (a braid of segments selected: its segments brushed)
   if (tool_ == "brush" && e->button() == Qt::LeftButton) { if (ctrl) startInflate(m, 1); else startBrush(m, shift); return; }
   if (e->button() == Qt::LeftButton && (tool_ == "move" || tool_ == "rotate" || tool_ == "gizmo") && gizmoPress(m)) return;
   if (e->button() == Qt::LeftButton && refPress(m)) return;   // (the reference cube: its top face — the height, its body — moved)
+  if (e->button() == Qt::RightButton && !ctrl && !shift && segMenu(m)) return;   // (RMB on a braid's segment: its menu)
   if (e->button() == Qt::RightButton) {
     if (pickWeldSpot(m)) return;
     if (auto ch = pickCurve(m, true, false)) { insertAt(*ch, m); return; }
@@ -1305,10 +1352,27 @@ void Viewport::mousePressEvent(QMouseEvent* ev) {
     else if (shift || it != A.end()) { if (it != A.end()) A.erase(it); A.push_back(a); }
     else A = {a};
     sel_.items.clear(); onSelChange();
-    if ((tool_ == "cursor" || tool_ == "crown") && sel_.hasAnchor(a)) startAnchorDrag(sel_.anchors, m, scene_->anchor(a)->pos);
+    if ((tool_ == "cursor" || tool_ == "crown" || tool_ == "pose") && sel_.hasAnchor(a)) startAnchorDrag(sel_.anchors, m, scene_->anchor(a)->pos);
     return;
   }
   if (ctrl) { sel_.anchors.clear(); ps_ = {}; drag_ = Drag::PaintSel; paintSel(m); return; }
+  // a braid of segments under the pointer: its folder in the segments mode — that segment picked (Shift — added / taken
+  // off; the first picked is the one a shape is copied from); else its curve (the author, 28.11)
+  if (hit && room() == "hair") if (const Item* hb = scene_->item(hit->itemId); hb && hb->type == ItemType::Braid && braid::segMode(*hb)) {
+    if (segPickMode(hb->id)) {
+      if (auto SB = braid::buildSegments(*scene_, hair_.curves, *hb, cam_.sceneCenter)) { const Ray r = ray(m); const int sg = braid::pickSegment(*SB, r.o, r.d);
+        if (sg >= 0) { std::vector<int> segs = segSel_.braid == hb->id ? segSel_.segs : std::vector<int>{};
+          if (shift) { auto f = std::find(segs.begin(), segs.end(), sg); if (f != segs.end()) segs.erase(f); else segs.push_back(sg); } else segs = {sg};
+          setSegSel(hb->id, segs); return; } }
+    } else { const int src = hb->raw.value("src").toInt(-1); if (scene_->item(src)) { selectItem(src, shift); return; } }
+  }
+  if (tool_ == "pose" && room() == "hair") {   // (⟆ Pose lock: a click on a lock with a core — its core picked; without one — the lock is
+    // only selected, as with the cursor: a core is made by switching the tool on or by Make core (the author, 28.11: a click
+    // brought a removed core back)
+    int target = -1; if (auto ch = pickCurve(m, false, false)) target = ch->id; else if (hit) target = hit->itemId;
+    if (const Item* ti = target >= 0 ? scene_->item(target) : nullptr; ti && !pose::isCore(*ti)) if (const int lock = pose::lockOf(*scene_, target); lock >= 0)
+      if (const int core = pose::coreOf(*scene_, lock); core >= 0) { setSelectedItems({core}); poseShow(true); return; }
+  }
   if (auto ch = pickCurve(m, false, false)) {
     const Item* c = scene_->item(ch->id);
     if (c->ring >= 0) { selectItem(c->ring, shift); return; }
@@ -1320,14 +1384,18 @@ void Viewport::mousePressEvent(QMouseEvent* ev) {
 }
 
 void Viewport::mouseMoveEvent(QMouseEvent* ev) {
+  PickMemo pickMemo(this);
   if (room() == "paint" && strace::on()) { const QPointF g = ev->globalPosition();   // (the stroke trace: the mouse events the brush follows over the model — made by Qt from the pen too)
     strace::line("mouse", {{"k", 1}, {"x", g.x()}, {"y", g.y()}, {"ts", double(ev->timestamp())}, {"btn", double(int(ev->buttons()))}, {"synth", ev->source() != Qt::MouseEventNotSynthesized ? 1 : 0}, {"pen", paintPenNow() ? 1 : 0}, {"p", paintPressureNow()}}, "\"w\":\"view\""); }
+  if (phantom_) { if (ev->buttons()) return; phantom_ = false; }   // (the system's replay of the pen: its moves too)
   if (drag_ == Drag::None && !ev->buttons()) { choosePane(ev->position()); syncCursor(); }
   QMouseEvent le = localEvent(ev, paneOrigin()); QMouseEvent* e = &le;
   QPointF m = e->position(), d = m - last_;
   double dpr = devicePixelRatio();
   if (drag_ == Drag::Uv || (drag_ == Drag::None && cam_.view == "uv")) { uvMove(e); last_ = m; return; }
+  if (lightDrag_) { if (lightDrag) lightDrag(1, d); last_ = m; requestUpdate(); return; }
   if (paintMove(m)) { last_ = m; requestUpdate(); return; }
+  if (drag_ == Drag::None && tool_ == "hguide" && room() == "hair" && !e->buttons()) hgHover(m);   // (Hair Guide: the marker's circle on the guide)
   if (drag_ == Drag::None && tool_ == "draw" && drawing_ >= 0 && !ui::Pie::current()) {   // (the ghost line to the next point)
     ghost_ = placePoint(m); overlayRev_++; requestUpdate();
   }
@@ -1363,7 +1431,10 @@ void Viewport::mouseMoveEvent(QMouseEvent* ev) {
       } else { if (snapOrbit_.on) { snapOrbit_.on = false; ui::hud({}); } cam_.orbit(d.x(), d.y()); }
       break;
     }
-    case Drag::Pan: cam_.pan(d.x() * dpr, d.y() * dpr); break;
+    case Drag::Pan:
+      // (ZBrush's way, the author's recording: Alt + drag moves, Alt let go while dragging — it zooms; 11 of 12 such drags there)
+      if (zbAltPan_ && !(e->modifiers() & Qt::AltModifier)) { zbAltPan_ = false; drag_ = Drag::Dolly; cam_.dolly(d.x() - d.y()); break; }
+      cam_.pan(d.x() * dpr, d.y() * dpr); break;
     case Drag::Dolly: cam_.dolly(d.x() - d.y()); break;
     case Drag::Anchor: {
       bool shift = e->modifiers() & Qt::ShiftModifier;
@@ -1391,6 +1462,7 @@ void Viewport::mouseMoveEvent(QMouseEvent* ev) {
     case Drag::AnchorLine: overlayRev_++; break;
     case Drag::Slide: slideMove(m); break;
     case Drag::LockEx: lockExMove(m); break;
+    case Drag::HGuide: hgMove(m); break;
     case Drag::RefPlane: rpDragMove(m); break;
     case Drag::RefTop: case Drag::RefMove: refMove(m); break;
     case Drag::EdgeBox: lasso_ = {{start_.x(), start_.y()}, {m.x(), start_.y()}, {m.x(), m.y()}, {start_.x(), m.y()}}; overlayRev_++; break;
@@ -1409,12 +1481,15 @@ void Viewport::mouseMoveEvent(QMouseEvent* ev) {
 }
 
 void Viewport::mouseReleaseEvent(QMouseEvent* ev) {
+  PickMemo pickMemo(this);
   if (room() == "paint" && strace::on()) { const QPointF g = ev->globalPosition();   // (the stroke trace: the mouse events the brush follows over the model — made by Qt from the pen too)
     strace::line("mouse", {{"k", 2}, {"x", g.x()}, {"y", g.y()}, {"ts", double(ev->timestamp())}, {"btn", double(int(ev->buttons()))}, {"synth", ev->source() != Qt::MouseEventNotSynthesized ? 1 : 0}, {"pen", paintPenNow() ? 1 : 0}, {"p", paintPressureNow()}}, "\"w\":\"view\""); }
   if (ignoreUp_.testFlag(ev->button())) { ignoreUp_ &= ~Qt::MouseButtons(ev->button()); return; }   // (a button pressed during another's drag: its release ends nothing)
+  if (phantom_) { phantom_ = false; return; }
   QMouseEvent le = localEvent(ev, paneOrigin()); QMouseEvent* e = &le;
   QPointF m = e->position(); Drag d = drag_;
   if (d == Drag::Uv || (d == Drag::None && cam_.view == "uv")) { uvRelease(e); return; }
+  if (lightDrag_) { lightDrag_ = false; if (lightDrag) lightDrag(2, {}); requestUpdate(); return; }
   if (paintRelease()) { requestUpdate(); return; }
   if (altPickArm_) { altPickArm_ = false; if (room() == "paint" && paintAltPick && std::hypot(m.x() - altPickAt_.x(), m.y() - altPickAt_.y()) < 4) paintAltPick(m); }   // (Alt + click, the camera not moved: the colour)
   if (d == Drag::Orbit && snapOrbit_.on) { snapOrbit_.on = false; ui::hud({}); }
@@ -1425,7 +1500,7 @@ void Viewport::mouseReleaseEvent(QMouseEvent* ev) {
   if (scutDrag_ >= 0) { scutDrag_ = -1; requestUpdate(); return; }
   drag_ = Drag::None;
   if (d == Drag::Brush || d == Drag::BrushSmooth || d == Drag::Inflate || d == Drag::BrushAdjust) {
-    ui::hud({});
+    ui::hud({}); sb_ = {};
     if (bd_.moved) {
       beforeFrame(); HairChanges ch = hair_.finishDraft(*scene_);
       dirtyWalls_.insert(ch.walls.begin(), ch.walls.end()); if (!ch.cocoons.empty()) ringsDirty_ = true;
@@ -1478,12 +1553,13 @@ void Viewport::mouseReleaseEvent(QMouseEvent* ev) {
     ui::hud({});
     if (d == Drag::RefTop && refCube) refApplyStep(true);       // (the loops by the cube's last height — one undo step for the drag)
   } else if (d == Drag::Slide) {
-    if (sl_.moved) { beforeFrame(); commit(false); }
-    sl_ = {};
+    slideRelease();
   } else if (d == Drag::CrownPlace) {
     if (std::hypot(m.x() - start_.x(), m.y() - start_.y()) <= 5) createCrownAt(m);
   } else if (d == Drag::LockEx) {
     lockExRelease();
+  } else if (d == Drag::HGuide) {
+    hgRelease();
   } else if (d == Drag::Smooth) {
     if (std::hypot(m.x() - start_.x(), m.y() - start_.y()) < 4) {   // (a click: sharp ↔ smooth — all sharp after it if any was smooth)
       bool anySmooth = false; for (int a : sel_.anchors) if (scene_->anchor(a)->smooth > 0.5) anySmooth = true;
@@ -1517,7 +1593,7 @@ void Viewport::wheelEvent(QWheelEvent* ev) {
   // (toward what is under the cursor; a slow look — a heavy mesh without its hierarchy yet: the steps go on at the rate
   // they had for a moment, not a ray per notch)
   if (!cam_.ortho() && QDateTime::currentMSecsSinceEpoch() >= wheelSlowUntil_) {
-    QElapsedTimer pt; pt.start(); if (auto h = pickSurface(e->position())) hitDist = h->t;
+    QElapsedTimer pt; pt.start(); if (auto h = pickSurfaceNav(e->position())) hitDist = h->t;
     if (pt.elapsed() > 12) wheelSlowUntil_ = QDateTime::currentMSecsSinceEpoch() + 400;
   }
   cam_.wheel(e->position().x() * dpr, e->position().y() * dpr, notches, hitDist);
@@ -1537,6 +1613,11 @@ void Viewport::resizeEvent(QResizeEvent* e) { QVulkanWindow::resizeEvent(e); req
 
 bool Viewport::event(QEvent* e) {
   if (e->type() == QEvent::Enter || e->type() == QEvent::Leave) { inViewport_ = e->type() == QEvent::Enter; overlayRev_++; requestUpdate(); }
+  // (01.12 rec, "the brush's circle is gone": a Leave came with no Enter after it — a tool window or a tip passed over the viewport, the pen
+  //  left the tablet's range — and the circle stayed hidden while the pointer moved over the model. A move over the viewport is being in it)
+  else if (!inViewport_ && (e->type() == QEvent::MouseMove || e->type() == QEvent::TabletMove)) {
+    const QPointF p = e->type() == QEvent::MouseMove ? static_cast<QMouseEvent*>(e)->position() : static_cast<QTabletEvent*>(e)->position();
+    if (p.x() >= 0 && p.y() >= 0 && p.x() < width() && p.y() < height()) { inViewport_ = true; overlayRev_++; requestUpdate(); } }
   if (e->type() == QEvent::DragEnter) {
     auto* d = static_cast<QDragEnterEvent*>(e);
     if (d->mimeData() && d->mimeData()->hasUrls() && onFileDrag) { d->acceptProposedAction(); onFileDrag(); return true; }

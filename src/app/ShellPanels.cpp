@@ -1,4 +1,5 @@
 #include "app/ShellPanels.h"
+#include "core/Plural.h"
 #include "app/ToolPanels.h"
 #include "scene/Convert.h"
 #include "scene/Edit.h"
@@ -214,7 +215,7 @@ void guideControls(QVBoxLayout* v, Viewport* vp, Scene* sc, int gid) {
       bool lon = !(g->raw.contains("linkOn") && g->raw.value("linkOn") == QJsonValue(false));
       QStringList others; for (auto* x : all) if (x != g) { const Item* kk = modCocoon(*sc, x); others << (kk ? kk->name : x->name); }
       auto* cb = new QCheckBox(QObject::tr("🔗 Linked settings (%1)").arg(all.size())); cb->setChecked(lon);
-      cb->setToolTip(QObject::tr("Linked with %1 other guide%2 (%3): on — Influence radius, Blend and Loop density go together; off — this one is set on its own").arg(all.size() - 1).arg(all.size() > 2 ? "s" : "").arg(others.join(", ")));
+      cb->setToolTip(QObject::tr("Linked with %1 other guide%2 (%3): on — Influence radius, Blend and Loop density go together; off — this one is set on its own").arg(all.size() - 1).arg(all.size() > 2 ? hm::pl("s") : "").arg(others.join(", ")));
       QObject::connect(cb, &QCheckBox::toggled, vp, [vp, gid, link](bool x) {
         vp->runEdit([gid, link, x](Scene& s, Selection&, const CurveCache&) {
           Item* gg = s.item(gid); gg->raw.insert("linkOn", x);
@@ -229,9 +230,9 @@ void guideControls(QVBoxLayout* v, Viewport* vp, Scene* sc, int gid) {
   // Influence radius, Blend, Loop density (a guide — live, its link's too; none — the defaults for new guides)
   double hh = headH(*sc);
   struct R { const char* key; const char* lab; double lo, hi, step; std::function<QString(double)> fmt; QString tip; };
-  for (const R& r : {R{"radius", "Influence radius", 0, 0.5, 0.005, [hh](double x) { return prec(x * hh, 2); }, QObject::tr("Zone along the lock around the guide where loops become parallel to it. 0 — only the loop on the guide")},
-                     R{"blend", "Blend", 0, 1, 0.01, pct, QObject::tr("0 — every loop in the radius is parallel to the guide; higher — from the edge of the radius inwards loops mix back to their own positions. Loop density fades the same way")},
-                     R{"density", "Loop density", 0.25, 5, 0.05, times, QObject::tr("More (or fewer) loops inside the zone. ×1 — no extra loops, the guide only aligns them. Fades like the guide: Blend 0 — the whole zone gets the density; Blend 50% — mainly round the centre, weaker towards the edge")}}) {
+  for (const R& r : {R{"radius", QT_TRANSLATE_NOOP("QObject", "Influence radius"), 0, 0.5, 0.005, [hh](double x) { return prec(x * hh, 2); }, QObject::tr("Zone along the lock around the guide where loops become parallel to it. 0 — only the loop on the guide")},
+                     R{"blend", QT_TRANSLATE_NOOP("QObject", "Blend"), 0, 1, 0.01, pct, QObject::tr("0 — every loop in the radius is parallel to the guide; higher — from the edge of the radius inwards loops mix back to their own positions. Loop density fades the same way")},
+                     R{"density", QT_TRANSLATE_NOOP("QObject", "Loop density"), 0.25, 5, 0.05, times, QObject::tr("More (or fewer) loops inside the zone. ×1 — no extra loops, the guide only aligns them. Fades like the guide: Blend 0 — the whole zone gets the density; Blend 50% — mainly round the centre, weaker towards the edge")}}) {
     double val = tgt.value(r.key).toDouble(QString(r.key) == "blend" ? 1 : QString(r.key) == "density" ? 1 : 0.05);
     auto* s = new SliderRow(QObject::tr(r.lab), r.lo, r.hi, r.step, val, r.fmt); s->setTip(r.tip); QString key = r.key;
     QObject::connect(s, &SliderRow::changed, vp, [vp, sc, gid, key](double x) {

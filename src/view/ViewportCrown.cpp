@@ -1,8 +1,11 @@
+#include <QTimer>
 // ◠ The crown in the viewport: its mesh kept in step with the connectors, crown curves and the lock curves / walls
 // attached to it; symmetric crowns and attached anchors kept so every frame; Ctrl + drag slides an anchor along its
 // connector; a lock curve's end dropped near a connector — attach it?; the Crown tool's click places a crown.
+#include "scene/Pose.h"
 #include "scene/Braid.h"
 #include "scene/Crown.h"
+#include "scene/Collision.h"
 #include "scene/Edit.h"
 #include "scene/Topo.h"
 #include "ui/Pie.h"
@@ -19,7 +22,7 @@ namespace {
 const CurveSampling* smp(const CurveCache& cc, int id) { auto it = cc.find(id); return it == cc.end() || it->second.p.size() < 2 ? nullptr : &it->second; }
 std::vector<PickMesh> headMeshes(const Scene& sc) {
   std::vector<PickMesh> out;
-  for (auto& [id, it] : sc.items) if (it.headTag && it.poly) {   // (Head Collision's objects — hidden too)
+  for (auto& [id, it] : sc.items) if (coll::isShape(it)) {   // (Head Collision's objects — hidden too)
     PickMesh pm; pm.itemId = id; pm.pos = &it.poly->pos; pm.box = it.poly->bounds();
     for (int f = 0; f < it.poly->faceCount(); f++) { int s = it.poly->faceStart[f], e = it.poly->faceStart[f + 1]; for (int q = s + 1; q < e - 1; q++) { pm.tris.push_back(it.poly->faceVerts[s]); pm.tris.push_back(it.poly->faceVerts[q]); pm.tris.push_back(it.poly->faceVerts[q + 1]); } }
     out.push_back(std::move(pm));
@@ -31,18 +34,18 @@ std::vector<PickMesh> headMeshes(const Scene& sc) {
 std::pair<Vec3, double> collFrame(const Scene& sc, const Vec3& cen0, double scale0) {
   // (kept by the scene's revision: asked at every frame a symmetric crown is kept in step, a sculpted head has ~10⁶ points)
   static const Scene* lastSc = nullptr; static int lastRev = -1; static Box3 lastB;
-  if (lastSc != &sc || lastRev != sc.revision) { lastB = Box3(); for (auto& [id, it] : sc.items) if (it.headTag && it.poly) for (const Vec3& p : it.poly->pos) lastB.expand(p); lastSc = &sc; lastRev = sc.revision; }
+  if (lastSc != &sc || lastRev != sc.revision) { lastB = Box3(); for (auto& [id, it] : sc.items) if (coll::isShape(it)) for (const Vec3& p : it.poly->pos) lastB.expand(p); lastSc = &sc; lastRev = sc.revision; }
   const Box3& b = lastB;
   if (b.empty()) return {cen0, scale0};
   return {b.center(), std::max(b.size().length(), 1e-9)};
 }
 }  // namespace
 
-crown::HeadHit Viewport::headHitFn() const {
+crown::HeadHit Viewport::headHitFn(bool shapesOnly) const {
   // (through each head's BVH — the crown and its continuation cast thousands of rays: one by one over a sculpted head's
   // ~900 000 triangles that was minutes)
   auto bvhs = std::make_shared<std::vector<std::shared_ptr<const topo::Bvh>>>();
-  for (auto& [id, it] : scene_->items) if (it.headTag && it.poly) if (auto b = bvhOf(id, false)) bvhs->push_back(b);
+  for (auto& [id, it] : scene_->items) if (shapesOnly ? coll::isShape(it) : (it.headTag && it.poly)) if (auto b = bvhOf(id, false)) bvhs->push_back(b);
   double far = cam_.sceneScale * 20;
   auto cast = [bvhs](const Vec3& o, const Vec3& n) -> std::optional<Vec3> {
     double bt = 1e300; for (const auto& b : *bvhs) if (auto h = b->ray(o, n, bt)) bt = h->first;
@@ -58,8 +61,8 @@ crown::HeadHit Viewport::headHitFn() const {
 
 void Viewport::createCrownAt(const std::optional<QPointF>& m) {
   // (nothing in Head Collision: the crown would be fitted round the whole model — a body, a scene — far too big)
-  bool head = false; for (auto& [id, it] : scene_->items) if (it.headTag && it.poly) head = true;
-  if (!head) { ui::toast(tr("Head Collision is empty: the crown is fitted on its objects — add one there first")); return; }
+  bool head = false; for (auto& [id, it] : scene_->items) if (coll::isShape(it)) head = true;
+  if (!head) { ui::toast(tr("Head Collision has no Sphere, Capsule or Head: the crown is fitted on them — add one there first (＋ Add)")); return; }
   std::optional<Vec3> target, normal;
   if (m) {
     auto hm = headMeshes(*scene_); auto h = hm.empty() ? std::nullopt : raycast(ray(*m), hm);
@@ -123,6 +126,14 @@ void Viewport::syncCrowns() {
 
 // every frame: a symmetric crown's moved anchor moves its pair; attached anchors follow their connector
 void Viewport::crownFrame() {
+  { std::vector<int> rel; bool more = false; auto mp = pose::sync(*scene_, hair_.curves, &rel, drag_ == Drag::None, &more);   // (⟆ the posed locks follow their cores)
+    if (!mp.empty()) { auto t = curvesTouching(*scene_, mp); pendingCurves_.insert(t.begin(), t.end()); }
+    // (anchors added into the lock's curves: those curves drawn anew — and the edge curves laid along them, with the walls on
+    // those, else the walls kept the old edges: the lock fell apart, the session of 05.12)
+    if (!rel.empty()) { std::vector<int> as; for (int id : rel) if (const Item* c = scene_->item(id)) as.insert(as.end(), c->anchors.begin(), c->anchors.end());
+      const auto t = curvesTouching(*scene_, as); pendingCurves_.insert(t.begin(), t.end()); pendingCurves_.insert(rel.begin(), rel.end()); staticRev_++; overlayRev_++; }
+    if (more) QTimer::singleShot(0, this, [this] { requestUpdate(); }); }   // (the anchors' adding goes on: the next frame asked for)
+
   { auto mb = braid::syncConnectors(*scene_, hair_.curves, cam_.sceneCenter);   // (the braids' end rings carried along with their ends)
     if (!mb.empty()) { auto t = curvesTouching(*scene_, mb); pendingCurves_.insert(t.begin(), t.end()); } }
   if (crown::crowns(*scene_).empty() && attLast_.empty()) {
@@ -137,13 +148,40 @@ void Viewport::crownFrame() {
   if (!msg.isEmpty()) ui::toast(msg);
 }
 
+// ⟆ the lock's thickness at the picked core anchors (the author, 05.12): live while the slider moves, one step on release
+void Viewport::poseSetWidth(int core, const std::vector<int>& as, double w, bool done) {
+  pose::setWidth(*scene_, core, as, w); scene_->revision++; requestUpdate();
+  if (done) { stepLabel_ = tr("Lock thickness at the core"); commit(false); }
+}
+
 bool Viewport::crownPress(QMouseEvent* e, int a) {
   bool ctrl = e->modifiers() & Qt::ControlModifier, shift = e->modifiers() & Qt::ShiftModifier;
-  if (a >= 0 && ctrl) {                                      // Ctrl + drag on an anchor sitting on a connector: it slides along it
+  // Ctrl (or Shift) + drag on an anchor sitting on a connector: it slides along it — Shift too: on a connector's anchor it
+  // slid along a lock curve beside it (its own connector left out), the user undid every one (session 05.12); a Ctrl +
+  // click without moving — the curves through it come off the connector (hgRelease → slideRelease)
+  if (a >= 0 && (ctrl || shift) && e->button() == Qt::LeftButton) {
     const Anchor* A = scene_->anchor(a); int on = -1;
     if (A->raw.value("at").isObject()) on = A->raw.value("at").toObject().value("c").toInt(-1);
     else for (int c : edit::curvesWith(*scene_, a)) if (!scene_->item(c)->conn.isEmpty()) { on = c; break; }
-    if (auto S = on >= 0 ? smp(hair_.curves, on) : nullptr) { sl_ = {}; sl_.a = a; sl_.poly = S->p; drag_ = Drag::Slide; return true; }
+    if (on >= 0 && scene_->item(on) && scene_->item(on)->raw.value("slots").toBool()) on = -1;   // (a braid's connector: only at its points — no sliding between them)
+    if (auto S = on >= 0 ? smp(hair_.curves, on) : nullptr) {
+      sl_ = {}; sl_.a = a; sl_.poly = S->p; drag_ = Drag::Slide;
+      // (the connector's other anchors: where each lies along it — the slid one keeps its place among them)
+      const Item* cn = scene_->item(on);
+      if (!cn->closed && std::find(cn->anchors.begin(), cn->anchors.end(), a) != cn->anchors.end()) {
+        sl_.conn = on; std::vector<double> L{0}; for (size_t i = 1; i < S->p.size(); i++) L.push_back(L.back() + S->p[i].distanceTo(S->p[i - 1]));
+        for (int x : cn->anchors) if (x != a) if (const Anchor* X = scene_->anchor(x)) { double bd = 1e300, bl = 0;
+          for (size_t i = 0; i + 1 < S->p.size(); i++) { const Vec3 d = S->p[i + 1] - S->p[i]; const double l2 = d.lengthSq(), t = l2 > 0 ? clamp((X->pos - S->p[i]).dot(d) / l2, 0, 1) : 0; const double dd = (S->p[i] + d * t).distanceTo(X->pos); if (dd < bd) { bd = dd; bl = L[i] + (L[i + 1] - L[i]) * t; } }
+          sl_.at[x] = bl; }
+      }
+      ui::hud(tr("Slides along %1 · let go on another root — one root for both · a click without moving — detaches").arg(cn->name), 2500);
+      return true;
+    }
+  }
+  // a plain drag of a lock's root on a connector reshapes the connector: say how to slide it / detach it instead
+  if (a >= 0 && !ctrl && !shift && e->button() == Qt::LeftButton && !scene_->anchor(a)->raw.value("at").isObject()) {
+    bool conn = false, lock = false; for (int c : edit::curvesWith(*scene_, a)) { if (!scene_->item(c)->conn.isEmpty()) conn = true; else lock = true; }
+    if (conn && lock) ui::hud(tr("Reshapes the connector · Ctrl + drag — slides the root along it · Ctrl + click — detaches the lock"), 2500);
   }
   // an old-style attached anchor of a lock curve (not a crown curve): a plain drag makes it an anchor of its connector first
   if (a >= 0 && !ctrl && !shift && scene_->anchor(a)->raw.value("at").isObject()) {
@@ -168,11 +206,42 @@ void Viewport::slideMove(const QPointF& m) {
     acc += seg;
   }
   if (!best) return;
+  if (!sl_.moved && std::hypot(m.x() - start_.x(), m.y() - start_.y()) < 3) return;   // (a click: no move — it detaches on release)
   Anchor* A = scene_->anchor(sl_.a); A->pos = *best;
   if (A->raw.value("at").isObject()) { QJsonObject at = A->raw.value("at").toObject(); at.insert("t", bl / (acc ? acc : 1)); A->raw.insert("at", at); }
-  attLast_[sl_.a] = *best;
+  if (Item* cn = sl_.conn >= 0 ? scene_->item(sl_.conn) : nullptr) {
+    // (passing another root: the slid one goes between the right neighbours — the connector ran back and forth through it, the
+    // crown folded, the locks crossed (the author, 05.12: "anchors can't be put on the connector overlapping"))
+    std::vector<int> L; for (int x : cn->anchors) if (x != sl_.a) L.push_back(x);
+    size_t k = 0; while (k < L.size() && sl_.at.count(L[k]) && sl_.at[L[k]] < bl) k++;
+    L.insert(L.begin() + long(k), sl_.a);
+    if (L != cn->anchors) { cn->anchors = L; scene_->reindex(); }
+    // (near another root on the screen: snapped onto it — let go there, the two become one)
+    const int was = sl_.onto; sl_.onto = -1; double bd = 10; const ScreenPt me = P.toScreen(*best);
+    for (int x : cn->anchors) if (x != sl_.a) if (const Anchor* X = scene_->anchor(x)) { const ScreenPt s = P.toScreen(X->pos); const double d = std::hypot(s.x - me.x, s.y - me.y); if (s.z <= 1 && d < bd) { bd = d; sl_.onto = x; } }
+    if (sl_.onto >= 0) A->pos = scene_->anchor(sl_.onto)->pos;
+    if (sl_.onto != was) ui::hud(sl_.onto >= 0 ? tr("Let go — one root for both locks") : QString(), sl_.onto >= 0 ? 4000 : 0);
+  }
+  attLast_[sl_.a] = A->pos;
   sl_.moved = true; scene_->revision++;
-  markCurves(curvesTouching(*scene_, {sl_.a}));
+  std::vector<int> touch{sl_.a}; if (sl_.conn >= 0) if (const Item* cn = scene_->item(sl_.conn)) touch.insert(touch.end(), cn->anchors.begin(), cn->anchors.end());
+  markCurves(curvesTouching(*scene_, touch));
+}
+
+// the slide let go: on another root — joined; a click without moving — detached from the connector; else the move kept
+void Viewport::slideRelease() {
+  const SlideDrag s = sl_; sl_ = {}; ui::hud({});
+  if (!s.moved) {
+    if (s.a >= 0 && scene_->anchor(s.a)) runEdit([a = s.a](Scene& sc, Selection& sel, const CurveCache&) { return crown::detachFromConnector(sc, a, sel); }, true);
+    return;
+  }
+  beforeFrame();
+  if (s.onto >= 0 && scene_->anchor(s.a) && scene_->anchor(s.onto)) {   // (one step with the slide: one undo takes both back)
+    const QString msg = crown::joinOnConnector(*scene_, hair_.curves, s.a, s.onto);
+    if (!msg.startsWith('!')) { attLast_.erase(s.a); sel_.anchors = {s.onto}; sel_.items.clear(); scene_->revision++; reloadHair(); onSelChange(); stepLabel_ = tr("Roots joined on the connector"); commit(true); ui::toast(msg); return; }
+    ui::toast(msg.mid(1));
+  }
+  commit(false);
 }
 
 // after an anchor END was dragged near a connector (and not near another anchor): offer to attach it
@@ -209,6 +278,8 @@ QString Viewport::autoAttachEnds(int curve) {
       auto S = smp(hair_.curves, k->id); if (!S) continue;
       if (auto h = nearestOnScreen(P, S->p, s.x, s.y); h && h->d < bd) { bd = h->d; bestC = k->id; }
     }
+    if (const Item* kc = bestC >= 0 ? scene_->item(bestC) : nullptr; kc && kc->raw.value("slots").toBool()) {   // (a braid's connector: its nearest point — the braid's future vertex — whatever the distance to others)
+      double bq = 1e300; for (int x : kc->anchors) { const ScreenPt q = P.toScreen(scene_->anchor(x)->pos); const double d = std::hypot(q.x - s.x, q.y - s.y); if (q.z < 1 && d < bq) { bq = d; bestA = x; } } }
     if (bestA >= 0 && bestA != a && std::find(c->anchors.begin(), c->anchors.end(), bestA) == c->anchors.end()) {   // (on a connector's anchor: that one shared)
       (end ? c->anchors.back() : c->anchors.front()) = bestA;
       // (what the curve kept at the end's anchor — its handle, a flat lock's width / turn there — goes with it to the shared one)
@@ -223,4 +294,18 @@ QString Viewport::autoAttachEnds(int curve) {
   return n == 2 ? tr("Both ends attached to the crown's connectors") : tr("Attached to the crown's connector — the lock grows out of the crown");
 }
 
+}  // namespace hm
+
+namespace hm {
+void Viewport::poseShow(bool on) {
+  bool any = false; for (int c : pose::cores(*scene_)) if (Item* it = scene_->item(c); it && it->visible != on) { it->visible = on; any = true; }
+  if (any) { staticRev_++; overlayRev_++; requestUpdate(); }
+}
+void Viewport::poseOpen(int lock) {
+  int core = pose::coreOf(*scene_, lock);
+  const Vec3 cen = cam_.sceneCenter;
+  if (core < 0) runEdit([lock, cen, &core](Scene& s, Selection& sl, const CurveCache& cc) { const QString r = pose::makeCore(s, cc, lock, cen, &core); if (core >= 0) { sl.items = {core}; sl.anchors.clear(); } return r; }, true);
+  else setSelectedItems({core});
+  poseShow(true);
+}
 }  // namespace hm

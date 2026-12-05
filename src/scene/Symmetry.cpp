@@ -97,6 +97,7 @@ QString applySymmetry(Scene& sc, int gid, const Vec3& headC, Selection& sel) {
     n.raw = QJsonObject{{"sym", QJsonValue()}, {"guides", src.raw.value("guides").toString("auto")}, {"conv", src.raw.value("conv")}, {"guidesGroup", false},
                         {"meshesGroup", false}, {"importGroup", false}, {"labels", src.raw.value("labels")}, {"guidesOff", false}, {"logic", 2},
                         {"view", QJsonValue()}, {"side", QJsonValue()}, {"spos", QJsonValue()}};
+    if (src.raw.value("braidGroup").toBool()) n.raw.insert("braidGroup", true);   // (a braid's own folder stays one)
     int id = n.id; place(sc, id, after);
     return id;
   };
@@ -129,6 +130,9 @@ QString applySymmetry(Scene& sc, int gid, const Vec3& headC, Selection& sel) {
     if (cv.round) { n.round = cv.round; n.roundSet = true; }
     if (cv.fair) { n.fair = cv.fair; n.fairSet = true; }
     if (cv.para) { n.para = true; n.raw.insert("para", true); }
+    if (cv.raw.contains("braidOf")) {   // (a braid's connector: closed, its place in the end's frame — the same in the mirrored braid's)
+      n.closed = cv.closed; n.conn = cv.conn;
+      for (const char* k : {"closed", "conn", "braidOf", "end", "strand", "outline", "rest", "rc", "c0", "slots", "lvl"}) if (cv.raw.contains(k)) n.raw.insert(k, cv.raw.value(k)); }
     std::vector<int> an; for (int a : cv.anchors) an.push_back(cpA(a));
     Item& m = *sc.item(nid); m.anchors = an;
     for (auto& [aid, o] : cv.ovr) if (amap.count(aid)) {
@@ -169,6 +173,36 @@ QString applySymmetry(Scene& sc, int gid, const Vec3& headC, Selection& sel) {
       QJsonArray ps; for (const QJsonValue& P : t.raw.value("profs").toArray()) ps.append(flipProf(P.toArray()));
       n.raw.insert("profs", ps); if (!ps.isEmpty()) n.raw.insert("profile", ps[0]);
     }
+    for (int xid : xmodsOf(sc, "tube", id)) {
+      const Item x = *sc.item(xid);
+      QJsonObject xp = x.raw.value("p").toObject();
+      if (x.raw.value("kind").toString() == "twist" && xp.value("deg").toDouble()) xp.insert("deg", -xp.value("deg").toDouble());
+      edit::nextNumber(sc, ItemType::XMod);
+      Item& y = sc.addItem(ItemType::XMod, par(xid), x.name + " mirror");
+      y.visible = x.visible;
+      y.raw = QJsonObject{{"tube", nid}, {"kind", x.raw.value("kind")}, {"p", xp}, {"mask", x.raw.value("mask").isArray() ? x.raw.value("mask") : QJsonValue()}};
+    }
+  }
+  // (05.12) the braids on the mirrored curves: the same braid with Mirror switched over — its weave the mirror image —
+  // its connectors (copied with the curves) its own, its kept centre and end frames mirrored; its extras with it
+  for (int id : list) {
+    const Item bi = *sc.item(id); if (bi.type != ItemType::Braid || !imap.count(bi.raw.value("src").toInt(-1))) continue;
+    edit::nextNumber(sc, ItemType::Braid);
+    Item& n = sc.addItem(ItemType::Braid, par(id), bi.name + " mirror"); const int nid = n.id; n.visible = bi.visible;
+    QJsonObject r = bi.raw; r.insert("src", imap[bi.raw.value("src").toInt()]);
+    QJsonObject p = r.value("p").toObject(); p.insert("mirror", !p.value("mirror").toVariant().toBool());
+    if (const QJsonArray c = p.value("cen").toArray(); c.size() == 3) { const Vec3 q = mirrorPt(Vec3(c[0].toDouble(), c[1].toDouble(), c[2].toDouble()), ax, center); p.insert("cen", QJsonArray{q.x, q.y, q.z}); }
+    r.insert("p", p);
+    QJsonArray cs; for (const QJsonValue& x : bi.raw.value("conns").toArray()) if (imap.count(x.toInt(-1))) cs.append(imap[x.toInt()]);
+    r.insert("conns", cs);
+    { QJsonArray nf; for (const QJsonValue& fv : bi.raw.value("frames").toArray()) { const QJsonArray f = fv.toArray(); if (f.size() != 12) break;
+        auto v = [&](int k) { return Vec3(f[k].toDouble(), f[k + 1].toDouble(), f[k + 2].toDouble()); };
+        const Vec3 P = mirrorPt(v(0), ax, center), N = flipV(v(3)), B = flipV(v(6)), T = flipV(v(9));   // (the mirrored braid's across axis is the mirrored one: B = T × N there)
+        nf.append(QJsonArray{P.x, P.y, P.z, N.x, N.y, N.z, B.x, B.y, B.z, T.x, T.y, T.z}); }
+      if (nf.size() == 2) r.insert("frames", nf); else r.remove("frames"); }
+    sc.item(nid)->raw = r;
+    for (const QJsonValue& x : cs) if (Item* k = sc.item(x.toInt())) k->raw.insert("braidOf", nid);
+    if (Item* g = sc.item(par(id)); g && g->raw.value("braidGroup").toBool()) { auto& ch = g->children; ch.erase(std::remove(ch.begin(), ch.end(), nid), ch.end()); ch.insert(ch.begin(), nid); }   // (first in its folder, as a made one)
     for (int xid : xmodsOf(sc, "tube", id)) {
       const Item x = *sc.item(xid);
       QJsonObject xp = x.raw.value("p").toObject();

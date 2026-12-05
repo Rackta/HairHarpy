@@ -3,6 +3,7 @@
 // edge or to the 3D up, stacked / set apart, snapped together along a seam (scene/UvAlign.cpp); and the texel density —
 // the selected shells' against the one their UV Set wants.
 #include "scene/Uv.h"
+#include "core/Plural.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
 #include <QJsonArray>
@@ -36,12 +37,12 @@ QString Viewport::uvAlign(const QString& side) {
     const auto b = uv::box(m, ks); const bool alongU = side == "left" || side == "right" || side == "hmid";
     const double target = side == "left" ? b[0] : side == "right" ? b[2] : side == "bottom" ? b[1] : side == "top" ? b[3] : side == "hmid" ? (b[0] + b[2]) / 2 : (b[1] + b[3]) / 2;
     if (!shellsMode) { uv::transform(m, ks, [&](const uv::UV& p) { return alongU ? uv::UV{float(target), p[1]} : uv::UV{p[0], float(target)}; });
-      return tr("%1 UV corner%2 lined up").arg(ks.size()).arg(ks.size() == 1 ? "" : "s"); }
+      return tr("%1 UV corner%2 lined up").arg(ks.size()).arg(ks.size() == 1 ? "" : hm::pl("s")); }
     const auto shs = shellCorners(m, T, fs);
     for (auto& sk : shs) { const auto s = uv::box(m, sk);
       const double cur = side == "left" ? s[0] : side == "right" ? s[2] : side == "bottom" ? s[1] : side == "top" ? s[3] : side == "hmid" ? (s[0] + s[2]) / 2 : (s[1] + s[3]) / 2;
       const double d = target - cur; uv::transform(m, sk, [&](const uv::UV& p) { return alongU ? uv::UV{float(p[0] + d), p[1]} : uv::UV{p[0], float(p[1] + d)}; }); }
-    return tr("%1 shell%2 lined up (%3)").arg(shs.size()).arg(shs.size() == 1 ? "" : "s").arg(side);
+    return tr("%1 shell%2 lined up (%3)").arg(shs.size()).arg(shs.size() == 1 ? "" : hm::pl("s")).arg(side);
   });
 }
 
@@ -75,7 +76,7 @@ QString Viewport::uvGrid() {
   return uvEdit([&](PolyMesh& m, const topo::TTopo& T) -> QString {
     ui::BusyScope bz(tr("Laying out as a grid"));
     const int n = uv::rectify(m, T, fs, &po); if (!n) return tr("!No quads to lay as a grid");
-    return tr("%1 shell%2 laid as a grid — the quad strips level and upright").arg(n).arg(n == 1 ? "" : "s");
+    return tr("%1 shell%2 laid as a grid — the quad strips level and upright").arg(n).arg(n == 1 ? "" : hm::pl("s"));
   });
 }
 
@@ -102,7 +103,7 @@ QString Viewport::uvOrientUpright() {
   const auto fs = tSelFaces(am); const uv::PackOpts po = uvPackOpts(am);
   return uvEdit([&](PolyMesh& m, const topo::TTopo& T) -> QString {
     const int n = uv::orientUpright(m, T, fs, &po); if (!n) return tr("!Nothing to turn");
-    return tr("%1 shell%2 turned upright — the 3D up along V").arg(n).arg(n == 1 ? "" : "s");
+    return tr("%1 shell%2 turned upright — the 3D up along V").arg(n).arg(n == 1 ? "" : hm::pl("s"));
   });
 }
 
@@ -111,7 +112,7 @@ QString Viewport::uvStack() {
   const auto fs = tSelFaces(am); const int ref = tsel_.last >= 0 && tsel_.f.count(tsel_.last) ? tsel_.last : fs.front(); const uv::PackOpts po = uvPackOpts(am);
   return uvEdit([&, ref](PolyMesh& m, const topo::TTopo& T) -> QString {
     const int n = uv::stackOnto(m, T, fs, ref, &po); if (!n) return tr("!Select two shells or more");
-    return tr("%1 shell%2 stacked over the last picked one").arg(n).arg(n == 1 ? "" : "s");
+    return tr("%1 shell%2 stacked over the last picked one").arg(n).arg(n == 1 ? "" : hm::pl("s"));
   });
 }
 
@@ -120,7 +121,7 @@ QString Viewport::uvUnstack() {
   const auto fs = tSelFaces(am); const UvTex t = uvTex(am); const double gap = t.pad / t.w;
   return uvEdit([&, gap](PolyMesh& m, const topo::TTopo& T) -> QString {
     const int n = uv::unstack(m, T, fs, gap); if (!n) return tr("!None of them lie over another");
-    return tr("%1 shell%2 set apart").arg(n).arg(n == 1 ? "" : "s");
+    return tr("%1 shell%2 set apart").arg(n).arg(n == 1 ? "" : hm::pl("s"));
   });
 }
 
@@ -129,7 +130,7 @@ QString Viewport::uvSnapTogether() {
   const std::vector<int> es(tsel_.e.begin(), tsel_.e.end()); const uv::PackOpts po = uvPackOpts(am);
   return uvEdit([&](PolyMesh& m, const topo::TTopo& T) -> QString {
     const int n = uv::snapTogether(m, T, es, &po); if (!n) return tr("!These edges don't join two shells — select a seam between two");
-    return tr("Snapped together and sewn along %1 edge%2").arg(n).arg(n == 1 ? "" : "s");
+    return tr("Snapped together and sewn along %1 edge%2").arg(n).arg(n == 1 ? "" : hm::pl("s"));
   });
 }
 
@@ -162,7 +163,7 @@ QString Viewport::uvDensitySet() {
       const auto b = uv::box(m, ks); const double cu = (b[0] + b[2]) / 2, cv = (b[1] + b[3]) / 2;
       uv::transform(m, ks, [&](const uv::UV& p) { return uv::UV{float(cu + (p[0] - cu) * k), float(cv + (p[1] - cv) * k)}; }); n++; }
     if (!n) return tr("!Nothing to scale");
-    return tr("%1 shell%2 at %3 px per cm, each in its place").arg(n).arg(n == 1 ? "" : "s").arg(t.td, 0, 'f', 2);
+    return tr("%1 shell%2 at %3 px per cm, each in its place").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(t.td, 0, 'f', 2);
   });
 }
 
@@ -256,7 +257,7 @@ QString Viewport::uvCheckSelect(const QString& kind) {
   const std::vector<int>& fs = kind == "flipped" ? r.flipped : kind == "overlap" ? r.overlap : kind == "outside" ? r.outside : kind == "padding" ? r.padding : kind == "density" ? r.density : r.asym;
   if (fs.empty()) { ui::toast(tr("Nothing of that kind")); return "!"; }
   if (topoMode != "poly") setTopoMode("poly");
-  const int n = tSelectFaces(am, fs); ui::hud(tr("%1 polygon%2 selected").arg(n).arg(n == 1 ? "" : "s"), 1200); return {};
+  const int n = tSelectFaces(am, fs); ui::hud(tr("%1 polygon%2 selected").arg(n).arg(n == 1 ? "" : hm::pl("s")), 1200); return {};
 }
 }  // namespace hm
 
@@ -339,7 +340,7 @@ QString Viewport::uvShellSet(const QString& what, double v) {
     arr.append(QJsonObject{{"k", keyOf(f)}, {"ks", ks}, {"lock", a.lock}, {"noTurn", a.noTurn}, {"sym", a.sym}, {"scale", a.scale}, {"group", a.group}, {"ovl", false}, {"stack", a.stack}, {"turn", a.turn}});
   }
   if (arr.isEmpty()) it->raw.remove("uvShellAttr"); else it->raw.insert("uvShellAttr", arr);
-  const int n = int(anchor.size()); const QString pl = n == 1 ? "" : "s";
+  const int n = int(anchor.size()); const QString pl = n == 1 ? "" : hm::pl("s");
   const QString msg = what == "lock" ? (anyOff ? tr("%1 shell%2 locked — Pack and Unfold all leave them, Pack packs round them") : tr("%1 shell%2 unlocked")).arg(n).arg(pl)
                     : what == "free" ? (anyOff ? tr("%1 shell%2 — Pack turns them freely, whatever the rest does") : tr("%1 shell%2 — Pack turns them as the rest")).arg(n).arg(pl)
                     : what == "sym" ? (anyOff ? tr("%1 shell%2 — Pack packs them symmetrically (with their mirror shells, across the axis)") : tr("%1 shell%2 — Pack packs them as the rest")).arg(n).arg(pl)
@@ -365,7 +366,7 @@ QString Viewport::uvOverlapOnto(const std::vector<int>& src, int targetFace) {
     auto facesOf = [&](int s) { std::vector<int> fs; for (int f = 0; f < T.nf; f++) if (S.of[size_t(f)] == s) fs.push_back(f); return fs; };
     (void)P; (void)S; (void)facesOf; const uv::PackOpts po = uvPackOpts(am); const int n = uv::stackOnto(m, T, src, targetFace, &po);   // (the shells brought onto it: the border and the points inside on the reference's, one to one)
     if (!n) return tr("!Nothing to overlap — the other shells and the one they go on must differ");
-    return tr("%1 shell%2 laid on the last one").arg(n).arg(n == 1 ? "" : "s"); });
+    return tr("%1 shell%2 laid on the last one").arg(n).arg(n == 1 ? "" : hm::pl("s")); });
   if (r.startsWith("!")) return r;
   std::vector<int> all = src; all.push_back(targetFace); tselApply(am, all, "set", 'f'); const QString t = uvShellSet("overlap"); histMerge(h0); return t;
 }
@@ -380,7 +381,7 @@ QString Viewport::uvOverlapSel() {
 void Viewport::uvCopyShells() {
   const int am = topoMesh(); if (am < 0 || topoMode == "object" || tsel_.id != am) { ui::toast(tr("Select polygons of the shells to copy")); return; }
   const auto fs = tSelFaces(am); if (fs.empty()) { ui::toast(tr("Select polygons of the shells to copy")); return; }
-  uvClip_ = fs; uvClipMesh_ = am; ui::hud(tr("Copied: the shells of %1 polygon%2 — pick another shell and press Ctrl+V to lay them on it").arg(fs.size()).arg(fs.size() == 1 ? "" : "s"), 2200);
+  uvClip_ = fs; uvClipMesh_ = am; ui::hud(tr("Copied: the shells of %1 polygon%2 — pick another shell and press Ctrl+V to lay them on it").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")), 2200);
 }
 QString Viewport::uvPasteShells() {
   const int am = topoMesh(); if (uvClip_.empty() || uvClipMesh_ != am) { ui::toast(tr("Nothing copied — Ctrl+C on shells first")); return "!"; }

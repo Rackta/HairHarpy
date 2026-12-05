@@ -45,6 +45,9 @@ QByteArray sourceBytes(const QJsonObject& src, const QString& projectPath, QStri
     QFileInfo pf(projectPath);
     QStringList tries;
     if (!rel.isEmpty()) tries << pf.dir().filePath(pf.completeBaseName() + "_files/" + rel);
+    // (a group's meshes put into a folder of the user's — prel: from the project's folder, so the two moved together still
+    // find each other; then where the files were written)
+    if (const QString prel = ref.value("prel").toString(); !prel.isEmpty() && !projectPath.isEmpty()) tries << QDir::cleanPath(pf.dir().filePath(prel));
     if (!file.isEmpty()) tries << file;
     for (const QString& cand : tries) { QFile f(cand); if (f.open(QIODevice::ReadOnly)) return f.readAll(); }
     if (error) *error = QStringLiteral("Missing mesh file: %1 — shown empty; the reference is kept").arg(rel.isEmpty() ? file : rel);
@@ -65,6 +68,29 @@ void readMesh(Item& it, const QJsonObject& src, const QString& projectPath, Load
 }
 
 }  // namespace
+
+// (the packed source has no textures, colours or see-through of the file's own: they go into the look's sets where the
+// look does not set its own)
+bool bakeOwnMaps(QJsonObject& o, const PolyMesh& B) {
+  const std::vector<TexSet> ts = texSets(B);
+  QJsonObject L = looks::norm(o.value("look"), ts); QJsonArray S = L.value("sets").toArray(); bool baked = false;
+  for (int i = 0; i < S.size() && size_t(i) < ts.size(); i++) {
+    const int mat = ts[size_t(i)].mat; QJsonObject s = S[i].toObject(), maps = s.value("maps").toObject(); bool ch = false;
+    for (int slot = 0; slot < 2; slot++) {
+      const char* k = looks::SLOT_KEY[slot]; if (maps.contains(k) || mat < 0 || size_t(mat) >= B.matMaps.size()) continue;
+      const PolyMesh::Map& own = B.matMaps[size_t(mat)][size_t(slot)]; if (own.data.isEmpty()) continue;
+      const QString e = QFileInfo(own.name).suffix().toLower();
+      const QString mime = e == "jpg" || e == "jpeg" ? "image/jpeg" : e == "webp" ? "image/webp" : e == "bmp" ? "image/bmp" : e == "tga" ? "image/x-tga" : "image/png";
+      maps.insert(k, QJsonObject{{"name", own.name.isEmpty() ? QString("texture") : own.name}, {"data", "data:" + mime + ";base64," + QString::fromLatin1(own.data.toBase64())}}); ch = true;
+    }
+    const bool hasMap = maps.value("map").isObject();
+    if (!hasMap && !s.contains("color") && !ts[size_t(i)].color.isEmpty()) { s.insert("color", ts[size_t(i)].color); ch = true; }
+    if (!s.contains("alpha") && ts[size_t(i)].alpha) { s.insert("alpha", true); ch = true; }
+    if (ch) { s.insert("maps", maps); S[i] = s; baked = true; }
+  }
+  if (baked) { L.insert("sets", S); o.insert("look", L); }
+  return baked;
+}
 
 std::shared_ptr<PolyMesh> readMeshSource(const QJsonObject& src, const QString& projectPath, QString* error) {
   QByteArray bytes = sourceBytes(src, projectPath, error); if (bytes.isEmpty()) return nullptr;
@@ -339,25 +365,7 @@ void sceneRecords(const Scene& sc, const SaveExtras& x, QJsonArray& items, QJson
       case ItemType::IMesh:                                    // (edited in the Topology room: its geometry as a packed source)
         if (o.value("src").toObject().value("live").toBool() && it->base) {
           o.insert("src", QJsonObject{{"ext", "pmesh"}, {"b64", QString::fromLatin1(topo::packPMesh(*it->base).toBase64())}, {"blobKind", "b64"}});
-          // (the packed source has no textures, colours or see-through of the file's own: they go into the look's sets
-          // where the look does not set its own)
-          const PolyMesh& B = *it->base; const std::vector<TexSet> ts = texSets(B);
-          QJsonObject L = looks::norm(o.value("look"), ts); QJsonArray S = L.value("sets").toArray(); bool baked = false;
-          for (int i = 0; i < S.size() && size_t(i) < ts.size(); i++) {
-            const int mat = ts[size_t(i)].mat; QJsonObject s = S[i].toObject(), maps = s.value("maps").toObject(); bool ch = false;
-            for (int slot = 0; slot < 2; slot++) {
-              const char* k = looks::SLOT_KEY[slot]; if (maps.contains(k) || mat < 0 || size_t(mat) >= B.matMaps.size()) continue;
-              const PolyMesh::Map& own = B.matMaps[size_t(mat)][size_t(slot)]; if (own.data.isEmpty()) continue;
-              const QString e = QFileInfo(own.name).suffix().toLower();
-              const QString mime = e == "jpg" || e == "jpeg" ? "image/jpeg" : e == "webp" ? "image/webp" : e == "bmp" ? "image/bmp" : e == "tga" ? "image/x-tga" : "image/png";
-              maps.insert(k, QJsonObject{{"name", own.name.isEmpty() ? QString("texture") : own.name}, {"data", "data:" + mime + ";base64," + QString::fromLatin1(own.data.toBase64())}}); ch = true;
-            }
-            const bool hasMap = maps.value("map").isObject();
-            if (!hasMap && !s.contains("color") && !ts[size_t(i)].color.isEmpty()) { s.insert("color", ts[size_t(i)].color); ch = true; }
-            if (!s.contains("alpha") && ts[size_t(i)].alpha) { s.insert("alpha", true); ch = true; }
-            if (ch) { s.insert("maps", maps); S[i] = s; baked = true; }
-          }
-          if (baked) { L.insert("sets", S); o.insert("look", L); }
+          bakeOwnMaps(o, *it->base);
         }
         o.remove("headTag");                                   // (the head mark is no more: Head Collision's objects are its group's)
         break;
@@ -397,7 +405,7 @@ QByteArray projectJson(const Scene& sc, const SaveExtras& x) {
 
   // the keys in projectData()'s order (the thumb near the start: the File window reads it from there)
   std::vector<std::pair<QString, QJsonValue>> top = {
-    {"app", F.value("app")}, {"version", F.value("version")},
+    {"app", QStringLiteral("anime-hair-modeler")}, {"version", F.value("version")},   // (the tag always: a scene made without New project — a test run — had none and would not open)
     {"thumb", x.thumb.isEmpty() ? F.value("thumb") : QJsonValue(x.thumb)},
     {"roots", roots}, {"anchors", anchors}, {"items", items},
     {"conv", F.value("conv")}, {"counters", F.value("counters")}};

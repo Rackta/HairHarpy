@@ -3,6 +3,7 @@
 // the upper and the lower teeth sewn along their bite) cut apart; each part's polygons turned one way; the separate
 // parts made meshes of their own (an option)
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include "scene/TopoEdit.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
@@ -107,25 +108,25 @@ QString Viewport::tFixMesh() {
     if (ttools.fixOrient) for (int f : order) if (bool(flip[size_t(f)]) != keepFlipped) { auto& F = E.f[size_t(f)]; std::reverse(F.v.begin(), F.v.end()); std::reverse(F.uv.begin(), F.uv.end()); std::reverse(F.n.begin(), F.n.end()); turned++; }
     parts++; }
   QStringList did; if (welded) did << tr("%1 vert%2 in one place welded").arg(welded).arg(welded == 1 ? "ex" : "ices");
-  if (collapsed) did << tr("%1 collapsed polygon%2 out").arg(collapsed).arg(collapsed == 1 ? "" : "s");
+  if (collapsed) did << tr("%1 collapsed polygon%2 out").arg(collapsed).arg(collapsed == 1 ? "" : hm::pl("s"));
   if (doubled) did << tr("%1 doubled out").arg(doubled);
   if (unwelded) did << tr("%1 vert%2 unwelded").arg(unwelded).arg(unwelded == 1 ? "ex" : "ices");
-  if (turned) did << tr("%1 polygon%2 turned").arg(turned).arg(turned == 1 ? "" : "s");
-  if (nonMan) did << tr("%1 non-manifold fix%2").arg(nonMan).arg(nonMan == 1 ? "" : "es");
+  if (turned) did << tr("%1 polygon%2 turned").arg(turned).arg(turned == 1 ? "" : hm::pl("s"));
+  if (nonMan) did << tr("%1 non-manifold fix%2").arg(nonMan).arg(nonMan == 1 ? "" : hm::pl("es"));
   // (5) a piece cut apart here (the teeth sewn along their bite): its largest part stays this mesh's, each other part a
   // mesh of its own beside it (in world space, looking as this one does)
   std::vector<int> size(size_t(parts), 0), pieceOf(size_t(parts), -1); for (size_t f = 0; f < part.size(); f++) { size[size_t(part[f])]++; pieceOf[size_t(part[f])] = orig[f]; }
   std::map<int, int> biggest; for (int p = 0; p < parts; p++) { auto b = biggest.find(pieceOf[size_t(p)]); if (b == biggest.end() || size[size_t(p)] > size[size_t(b->second)]) biggest[pieceOf[size_t(p)]] = p; }
   std::vector<int> out; for (int p = 0; p < parts; p++) if (biggest[pieceOf[size_t(p)]] != p && size[size_t(p)] >= 3) out.push_back(p);   // (a scrap of a polygon or two stays)
   const bool split = ttools.fixSplit && !out.empty();
-  if (did.isEmpty() && !split) { const QString msg = tr("FixMesh: nothing to fix (%1 part%2)").arg(parts).arg(parts == 1 ? "" : "s"); ui::toast(msg); return msg; }
+  if (did.isEmpty() && !split) { const QString msg = tr("FixMesh: nothing to fix (%1 part%2)").arg(parts).arg(parts == 1 ? "" : hm::pl("s")); ui::toast(msg); return msg; }
   if (!split) return ttDone(m, E, B, tr("FixMesh: ") + did.join(", "));
   const Affine M = meshmods::meshMatrix(*scene_, *it); const QString name = it->name; const int parent = it->parent; const QJsonObject look = it->raw;
   std::vector<PolyMesh> others;
   for (int p : out) { MeshEd Ep = E; std::vector<char> del(Ep.f.size(), 0); for (size_t f = 0; f < Ep.f.size(); f++) del[f] = part[f] != p; Ep.removeFaces(del);
     PolyMesh d = Ep.to(B); for (auto& x : d.pos) x = M.apply(x); others.push_back(std::move(d)); }
   { const std::set<int> gone(out.begin(), out.end()); std::vector<char> del(E.f.size(), 0); for (size_t f = 0; f < E.f.size(); f++) del[f] = gone.count(part[f]) > 0; E.removeFaces(del); }
-  did << tr("%1 part%2 cut apart made mesh%3 of %4 own").arg(others.size()).arg(others.size() == 1 ? "" : "s").arg(others.size() == 1 ? "" : "es").arg(others.size() == 1 ? "its" : "their");
+  did << tr("%1 part%2 cut apart made mesh%3 of %4 own").arg(others.size()).arg(others.size() == 1 ? "" : hm::pl("s")).arg(others.size() == 1 ? "" : hm::pl("es")).arg(others.size() == 1 ? "its" : "their");
   const QString msg = tr("FixMesh: ") + did.join(", ");
   const int h0 = histIdx_;                                   // (the fix and the meshes cut apart: one step to undo)
   ttDone(m, E, B, {});

@@ -4,6 +4,7 @@
 // the forks, routes of service curves, splitting a wall or a trunk, recalc / optimize / reverse. Items marked "more" open
 // the next menu at the pointer when held on (as a marking menu); hovering an item shows what it works on.
 #include "app/MainWindow.h"
+#include "core/Plural.h"
 #include "app/Outliner.h"
 #include "scene/AnchorOps.h"
 #include "scene/Crown.h"
@@ -66,7 +67,7 @@ void MainWindow::openMainPie(const QPoint& global) {
   // ◎ the curves of the lock the selection belongs to
   std::optional<ui::PieItem> lk;
   { auto cs = aops::lockCurvesFrom(sc, S.items, S.anchors);
-    if (!cs.empty()) lk = item(tr("◎ Select all curves of the lock (%1)").arg(cs.size()), [vp, cs] { vp->setSelectedItems({}); vp->setSelectedItems(cs); ui::toast(tr("%1 curve%2 of the lock selected").arg(cs.size()).arg(cs.size() == 1 ? "" : "s")); }); }
+    if (!cs.empty()) lk = item(tr("◎ Select all curves of the lock (%1)").arg(cs.size()), [vp, cs] { vp->setSelectedItems({}); vp->setSelectedItems(cs); ui::toast(tr("%1 curve%2 of the lock selected").arg(cs.size()).arg(cs.size() == 1 ? "" : hm::pl("s"))); }); }
 
   // ---- the sub-menus ----
   // ⫘ zip the curves at an anchor: which side, then onto what
@@ -218,7 +219,7 @@ void MainWindow::openMainPie(const QPoint& global) {
     if (lk) bottom.push_back(*lk);
     if (cut::isX(sc, a) && !cut::wallsAcrossX(sc, a).empty()) bottom.push_back(item(tr("✂ Separate the zones at this X (cut the lock across)"), [this, vp, a] {
       vp->runEdit([a](Scene& s2, Selection& sl, const CurveCache&) { int made = 0, kept = 0; if (!cut::separateAtX(s2, sl, a, &made, &kept)) return QString("!") + tr("This anchor is no X junction");
-        return tr("Zones separated at the X: %1 walls above and below it — the curves stay whole%2").arg(made).arg(kept ? tr(" (%1 wall%2 with a curve too far from it — left as they were)").arg(kept).arg(kept > 1 ? "s" : "") : QString()); }, true); }));
+        return tr("Zones separated at the X: %1 walls above and below it — the curves stay whole%2").arg(made).arg(kept ? tr(" (%1 wall%2 with a curve too far from it — left as they were)").arg(kept).arg(kept > 1 ? hm::pl("s") : "") : QString()); }, true); }));
     if (as.size() >= 2) bottom.insert(bottom.begin(), item(tr("∿ Create curve through the anchors (%1, in pick order)").arg(as.size()), [vp, as] { vp->runEdit([as](Scene& s2, Selection& sl, const CurveCache& c2) { return aops::curveThroughAnchors(s2, c2, as, sl); }, true); }));
     { std::set<int> selA(as.begin(), as.end()); std::vector<int> cs;
       for (const Item* c : sc.curves()) if (c->ring < 0 && !c->closed) for (int x : c->anchors) if (selA.count(x)) { cs.push_back(c->id); break; }
@@ -251,7 +252,7 @@ void MainWindow::openMainPie(const QPoint& global) {
         int n = 0; for (int x : glued) { Anchor* an = s2.anchor(x);
           if (an->raw.contains("lk")) { int b = an->raw.value("lk").toInt(); if (Anchor* pb = s2.anchor(b)) pb->raw.remove("lk"); an->raw.remove("lk"); n++; }
           else if (an->raw.value("at").isObject()) { an->raw.remove("at"); an->raw.remove("attPos"); n++; } }
-        return n ? tr("⇶ %1 anchor%2 unglued — %3 on %4 own now").arg(n).arg(n == 1 ? "" : "s").arg(n == 1 ? tr("it moves") : tr("they move")).arg(n == 1 ? tr("its") : tr("their")) : QString("!") + tr("None of these anchors is glued"); }, true); }));
+        return n ? tr("⇶ %1 anchor%2 unglued — %3 on %4 own now").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(n == 1 ? tr("it moves") : tr("they move")).arg(n == 1 ? tr("its") : tr("their")) : QString("!") + tr("None of these anchors is glued"); }, true); }));
     s.top.push_back(item(tr("✖ Delete anchor"), [vp, as] { vp->deleteAnchors(as, false); }, true));
     s.top.push_back(item(tr("✖ Delete anchor, keep shape"), [vp, as] { vp->deleteAnchors(as, true); }, true));
     s.top.push_back(item(tr("↺ Recalculate handles"), [vp, as] { vp->recalcAnchors(as); }));
@@ -326,7 +327,7 @@ void MainWindow::openMainPie(const QPoint& global) {
     if (auto ps = pathItem(netSel)) s.top.push_back(*ps);
     s.top.push_back(fillItem());
     QString nn = tr("%1 curves").arg(netSel.size());
-    s.bottom.push_back(item(tr("▦ Create NURBS surface (%1 path%2%3)").arg(pc.size()).arg(pc.size() == 1 ? "" : "s").arg(pc.size() >= 2 ? ": " + names(pc) : QString()), [vp, pc] {
+    s.bottom.push_back(item(tr("▦ Create NURBS surface (%1 path%2%3)").arg(pc.size()).arg(pc.size() == 1 ? "" : hm::pl("s")).arg(pc.size() >= 2 ? ": " + names(pc) : QString()), [vp, pc] {
       if (pc.size() < 2) { ui::toast(tr("The selection is one path — select two or more for a wall between them")); return; }
       vp->runEdit([pc](Scene& s2, Selection& sl, const CurveCache& c2) { QString m; auto made = edit::wallsAlongPaths(s2, c2, pc, &m); if (made.empty()) return "!" + m; sl.anchors.clear(); sl.items = made; return m; }, true); }));
     if (netSel.size() == 2) s.bottom.push_back(item(tr("∿ Create average curve"), [vp, netSel] { vp->runEdit([netSel](Scene& s2, Selection& sl, const CurveCache& c2) { int id = edit::averageCurve(s2, c2, netSel[0], netSel[1]); if (id < 0) return QString("!"); sl.anchors.clear(); sl.items = {id}; return tr("Average curve created"); }, true); }));
@@ -385,8 +386,8 @@ void MainWindow::openTopoPie(const QPoint& global, bool hold) {
     if (st == "rect" || st == "lasso" || st == "cursor")
       s.inner.push_back(opt(tr("Visible only"), !vp->tset.selThrough, tr("On — only what the camera sees is picked; off — the hidden side too (everything inside)"),
                             [vp] { vp->tset.selThrough = !vp->tset.selThrough; }));
-    if (st == "fill") for (auto [k, lb] : {std::pair<const char*, const char*>{"normal", "Fill: normal"}, {"shell", "Fill: UV shell"}, {"hard", "Fill: hard edges"}, {"crease", "Fill: creases"}, {"group", "Fill: polygroup island"}}) {
-      ui::PieItem it; it.label = tr(lb); it.cur = QString(k) == "normal" ? vp->tset.fillMode == "normal" : vp->fillHas(k); it.keep = true; const QString key = k; it.act = [vp, key] { vp->setFillMode(key); }; s.inner.push_back(it); }
+    if (st == "fill") for (auto [k, lb] : {std::pair<const char*, const char*>{"normal", QT_TRANSLATE_NOOP("QObject", "Fill: normal")}, {"shell", QT_TRANSLATE_NOOP("QObject", "Fill: UV shell")}, {"hard", QT_TRANSLATE_NOOP("QObject", "Fill: hard edges")}, {"crease", QT_TRANSLATE_NOOP("QObject", "Fill: creases")}, {"group", QT_TRANSLATE_NOOP("QObject", "Fill: polygroup island")}}) {
+      ui::PieItem it; it.label = QObject::tr(lb); it.cur = QString(k) == "normal" ? vp->tset.fillMode == "normal" : vp->fillHas(k); it.keep = true; const QString key = k; it.act = [vp, key] { vp->setFillMode(key); }; s.inner.push_back(it); }
     if (st == "loop" || st == "ring") {
       s.inner.push_back(opt(tr("Stop before selected"), vp->tset.loopStopSel, tr("The walk ends before an element already picked"), [vp] { vp->tset.loopStopSel = !vp->tset.loopStopSel; }));
       s.inner.push_back(opt(tr("Stop before n-gon"), vp->tset.loopStopNgon, tr("The walk ends before a polygon of more than four sides"), [vp] { vp->tset.loopStopNgon = !vp->tset.loopStopNgon; }));

@@ -15,7 +15,7 @@ namespace hm {
 
 QString Viewport::brushMode() const { return scene_->fileRaw.value("settings").toObject().value("brushMode").toString("screen"); }
 void Viewport::setBrushMode(const QString& m) { QJsonObject S = scene_->fileRaw.value("settings").toObject(); S.insert("brushMode", m); scene_->fileRaw.insert("settings", S); }
-void Viewport::brushResize(double k) { brushR = clamp(brushR * k, 8, 800); overlayRev_++; requestUpdate(); }
+void Viewport::brushResize(double k) { if (hgResize(k)) return; brushR = clamp(brushR * k, 8, 800); overlayRev_++; requestUpdate(); }
 void Viewport::panelsLater() {
   if (!panelsLater_) { panelsLater_ = new QTimer(this); panelsLater_->setSingleShot(true); panelsLater_->setInterval(300); connect(panelsLater_, &QTimer::timeout, this, [this] { emit brushChanged(); }); }
   panelsLater_->start();
@@ -149,6 +149,7 @@ void Viewport::startInflate(const QPointF& m, int sign) {
 }
 
 void Viewport::brushMove(const QPointF& m) {
+  if (sb_.braid >= 0 && (drag_ == Drag::Brush || drag_ == Drag::BrushSmooth || drag_ == Drag::Inflate)) { segBrushMove(m); overlayRev_++; requestUpdate(); return; }   // (a braid's segments)
   switch (drag_) {
     case Drag::Brush: {
       { std::vector<Vec3> D(bd_.cap.size());

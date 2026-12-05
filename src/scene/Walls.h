@@ -41,4 +41,17 @@ std::vector<WallMesh> buildWalls(const Scene& sc, const CurveCache& cc, bool inc
 // one curve sampled as rebuildCurve does
 CurveSampling sampleCurveFull(const Scene& sc, const Item& c);
 
+// a wall whose two curves end on one braid connector (on its anchors or attached to it): the ring's points between the two
+// ends both ways round, as anchor ids, each arc ordered from curve a's end to curve b's (p.broot — "Segments to the
+// connector": the wall's width segments end on the points of one arc, its twin's on the other's)
+struct WallBraidRoot { int conn = -1, ea = -1, eb = -1; std::array<std::vector<int>, 2> arc; };
+std::vector<WallBraidRoot> wallBraidRoots(const Scene& sc, const Item& sf);
+// which arc the wall itself takes (the twin — the other): the shorter way round between its curves' ends (the author, 28.11:
+// "to the shortest" — two neighbouring points: one segment), the other one with "Bulge to the other side"
+// (p.brule 2 — the shortest; a wall stuck to a connector before (no brule) — the longer, as it was made: its "Bulge to the
+// other side" was set to get the short way, so it stays as the author left it)
+inline int wallBraidArc(const WallBraidRoot& r, bool flip, bool shortest = true) {
+  return int(shortest ? r.arc[1].size() < r.arc[0].size() : r.arc[1].size() > r.arc[0].size()) ^ int(flip); }
+inline bool wallBraidShortest(const QJsonObject& p) { return p.value("brule").toInt(0) >= 2; }
+
 }  // namespace hm

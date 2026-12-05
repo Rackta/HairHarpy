@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace hm {
@@ -34,7 +35,7 @@ public:
   int repairPathCurves();
   int joinThroughNodes();
   bool autoNetNames(std::map<std::string, std::string>& netSig);
-  std::map<int, QString> netNamePlan(int group);       // (group −1: outside the groups)
+  std::map<int, QString> netNamePlan(int group, const CurveCache* fresh = nullptr);   // (group −1: outside the groups; fresh — every curve sampled as it is now, else sampled here)
 
   void weldInto(int a, int b);
   std::vector<QString> extendYBranches(int J);
@@ -51,7 +52,8 @@ public:
   Item& makeCurve(int parent);
   void pruneAnchors();                                 // anchors no curve holds any more go
 
-  std::vector<NetPath> curvePaths(const std::vector<int>& sel, bool all = true) const;   // all: hidden curves too
+  // all: hidden curves too; only: the walks go through these curves alone (a lock's own: not on up a crown curve from its root)
+  std::vector<NetPath> curvePaths(const std::vector<int>& sel, bool all = true, const std::set<int>* only = nullptr, const std::set<int>* skip = nullptr) const;   // skip: never through these
   Vec3 leaveDir(const Item& c, int a) const;
   int dropOrphanServiceCurves();                       // Hole curves left by walls deleted before
 
@@ -77,6 +79,10 @@ private:
   const CurveCache& samples_;
   std::vector<int>& sel_;
   std::vector<int>& asel_;
+  // (netNamePlan's own network, nothing edited while it reads: curvePaths' map of the curves' ends made once — before, anew for every
+  // curve of every group, 03.12)
+  bool keepEnds_ = false;
+  mutable std::unordered_map<int, std::vector<const Item*>> endsKept_[2]; mutable bool endsOk_[2] = {false, false};
 };
 
 }  // namespace hm

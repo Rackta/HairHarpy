@@ -39,7 +39,9 @@ if ($Package -and -not $Debug) {
   New-Item -ItemType Directory -Force $dist | Out-Null
   Copy-Item (Join-Path $bld "HairHarpy.exe") $dist
   & (Join-Path $QtDir "bin\windeployqt.exe") --release --no-translations --no-system-d3d-compiler --no-system-dxc-compiler `
-    --no-opengl-sw --no-compiler-runtime --skip-plugin-types tls,networkinformation,generic (Join-Path $dist "HairHarpy.exe") | Out-Null
+    --no-opengl-sw --no-compiler-runtime --skip-plugin-types networkinformation,generic (Join-Path $dist "HairHarpy.exe") | Out-Null
+  # (TLS: only Windows' own Schannel — the update check, HTTPS to api.github.com, when the user asks or ticked it)
+  Get-ChildItem (Join-Path $dist "tls") -Filter "*.dll" -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "qschannelbackend.dll" } | Remove-Item -Force
   if ($LASTEXITCODE) { exit $LASTEXITCODE }
   $crt = Get-ChildItem (Join-Path $env:VCToolsRedistDir "x64") -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
   if (-not $crt) { throw "MSVC runtime not found in $env:VCToolsRedistDir" }

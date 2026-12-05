@@ -7,6 +7,7 @@
 // turn. Pins: Alt+V / Alt+T straightened and pinned, Alt+Shift+C off — the item's raw "uvPins" [[a, b, 'v' | 'h'], …].
 // And the preview: the shell under the pointer in 3D shown unwrapped in the editor.
 #include "scene/Uv.h"
+#include "core/Plural.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
 #include <QCursor>
@@ -145,11 +146,11 @@ QString Viewport::uvSeamKey() {
         if (L < 1e-9) { dx = 1; dy = 0; } else { dx /= L; dy /= L; }
         const double gap = 0.03 * std::max(b[2] - b[0], b[3] - b[1]) + 0.004;
         uv::transform(m, ks, [&](const uv::UV& p) { return uv::UV{float(p[0] + dx * gap), float(p[1] + dy * gap)}; }); } }
-    const QString ring = (r.asymPair ? tr(" · %1 mirror pair%2 cut differently on the two sides — each unfolded on its own: mark the same seams on both").arg(r.asymPair).arg(r.asymPair == 1 ? "" : "s") : QString()) + (r.collapsed ? tr(" · %1 ring%2 left as %3 — no seam across: mark one across it (Edge mode → Mark seam), then Unfold").arg(r.collapsed).arg(r.collapsed == 1 ? "" : "s").arg(r.collapsed == 1 ? tr("it was") : tr("they were")) : QString());
-    if (!r.done) return r.collapsed ? tr("!Cut, but not laid out") + ring : n ? tr("%1 seam%2 marked").arg(n).arg(n == 1 ? "" : "s") : tr("!Nothing to cut — the area is a shell already");
-    if (!ring.isEmpty()) return (had ? tr("Cut off: %1 polygon%2 (%3 seam%4)").arg(fs.size()).arg(fs.size() == 1 ? "" : "s").arg(n).arg(n == 1 ? "" : "s") : tr("Cut off and unfolded: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s")) + ring;
-    return had ? tr("Cut off: %1 polygon%2 — a UV shell of its own (%3 seam%4)").arg(fs.size()).arg(fs.size() == 1 ? "" : "s").arg(n).arg(n == 1 ? "" : "s")
-               : tr("Cut off and unfolded: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : "s");
+    const QString ring = (r.asymPair ? tr(" · %1 mirror pair%2 cut differently on the two sides — each unfolded on its own: mark the same seams on both").arg(r.asymPair).arg(r.asymPair == 1 ? "" : hm::pl("s")) : QString()) + (r.collapsed ? tr(" · %1 ring%2 left as %3 — no seam across: mark one across it (Edge mode → Mark seam), then Unfold").arg(r.collapsed).arg(r.collapsed == 1 ? "" : hm::pl("s")).arg(r.collapsed == 1 ? tr("it was") : tr("they were")) : QString());
+    if (!r.done) return r.collapsed ? tr("!Cut, but not laid out") + ring : n ? tr("%1 seam%2 marked").arg(n).arg(n == 1 ? "" : hm::pl("s")) : tr("!Nothing to cut — the area is a shell already");
+    if (!ring.isEmpty()) return (had ? tr("Cut off: %1 polygon%2 (%3 seam%4)").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")).arg(n).arg(n == 1 ? "" : hm::pl("s")) : tr("Cut off and unfolded: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s"))) + ring;
+    return had ? tr("Cut off: %1 polygon%2 — a UV shell of its own (%3 seam%4)").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s")).arg(n).arg(n == 1 ? "" : hm::pl("s"))
+               : tr("Cut off and unfolded: %1 polygon%2").arg(fs.size()).arg(fs.size() == 1 ? "" : hm::pl("s"));
   });
 }
 
@@ -211,7 +212,7 @@ QString Viewport::uvPinStraight(bool vertical) {
     if (Item* it = scene_->item(am)) { QJsonArray a;   // (the pins kept with the mesh, in this same step; one pinned again on the same side: its way now; the other side's kept)
       for (const QJsonValue& x : it->raw.value("uvPins").toArray()) { const QJsonArray p = x.toArray(); if (p.size() >= 2) { auto g = madeF.find(ekey(p[0].toInt(), p[1].toInt())); if (g != madeF.end() && (p.size() < 4 || std::find(g->second.begin(), g->second.end(), p[3].toInt()) != g->second.end())) continue; } a.append(x); }
       for (auto& [k, fsd] : madeF) for (int f : fsd) a.append(QJsonArray{k.first, k.second, vertical ? "v" : "h", f}); it->raw.insert("uvPins", a); }
-    return tr("%1 edge%2 straightened %3 — Unfold keeps them straight, the shell free").arg(es.size()).arg(es.size() == 1 ? "" : "s").arg(vertical ? tr("up (V)") : tr("across (U)"));
+    return tr("%1 edge%2 straightened %3 — Unfold keeps them straight, the shell free").arg(es.size()).arg(es.size() == 1 ? "" : hm::pl("s")).arg(vertical ? tr("up (V)") : tr("across (U)"));
   });
   if (!msg.startsWith('!')) uvChanged();
   return msg;
@@ -231,7 +232,7 @@ QString Viewport::uvUnpin() {
   if (!n) { ui::toast(tr("None of these edges is pinned")); return "!"; }
   if (keep.isEmpty()) it->raw.remove("uvPins"); else it->raw.insert("uvPins", keep);
   stepLabel_ = tr("UV pins off"); scene_->revision++; commit(false); uvChanged(); emit topoState();
-  ui::toast(tr("%1 pin%2 off").arg(n).arg(n == 1 ? "" : "s")); return {};
+  ui::toast(tr("%1 pin%2 off").arg(n).arg(n == 1 ? "" : hm::pl("s"))); return {};
 }
 
 // Smooth Edge Chain for the UV: the selected edges — each plain run of them (two ends, no branches) — pulled into a smooth curve through its ends:
@@ -265,7 +266,7 @@ QString Viewport::uvSmoothChain(double amount) {
       for (size_t i = 1; i + 1 < n; i++) { const double s = cum[i] / tot3 * totA; size_t j = 1; while (j + 1 < n && arc[j] < s) j++;
         const double t = arc[j] > arc[j - 1] ? (s - arc[j - 1]) / (arc[j] - arc[j - 1]) : 0; setPt(order[i], X[j - 1][0] + (X[j][0] - X[j - 1][0]) * t, X[j - 1][1] + (X[j][1] - X[j - 1][1]) * t); }
       runsDone++; }
-    return runsDone ? tr("%1 chain%2 smoothed").arg(runsDone).arg(runsDone == 1 ? "" : "s") : tr("!A plain run of edges, one chain with two ends — no branches");
+    return runsDone ? tr("%1 chain%2 smoothed").arg(runsDone).arg(runsDone == 1 ? "" : hm::pl("s")) : tr("!A plain run of edges, one chain with two ends — no branches");
   });
   if (!msg.startsWith('!')) uvChanged();
   return msg;

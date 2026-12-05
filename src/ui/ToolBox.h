@@ -1,5 +1,5 @@
-﻿// The tools at the top of the right column (the HTML version's #toolbar): ⧉ SEL, About the author, Support the author
-// over rows of icons — Cursor, Move, Rotate, Scale, Brush; Curves: Curve, Scissors, Curve modifiers, Crown, Edges;
+﻿// The tools at the top of the right column (the HTML version's #toolbar): ⧉ SEL (the author's site and the support page:
+// the chimera in the viewport's corner and the start screen's supporters block — app/Supporters.h) over rows of icons — Cursor, Move, Rotate, Scale, Brush; Curves: Curve, Scissors, Curve modifiers, Crown, Edges;
 // Cocoons: Cocoon (an action), Shell modifiers. The tool in use lit.
 #pragma once
 #include <QFrame>
@@ -32,8 +32,6 @@ signals:
   void symClicked();
   void symSettings(QWidget* anchor);
   void selCopy();
-  void about();
-  void support();
 private:
   QHash<QString, QPushButton*> btns_;
   QWidget* rows_ = nullptr;

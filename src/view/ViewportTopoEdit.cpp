@@ -4,6 +4,7 @@
 // Bake, the snap mask (from the picked polygroups — the covered parts left out —, the brush, the lasso, mirror, invert),
 // the transform table under Settings.
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
 #include <QDateTime>
@@ -66,6 +67,7 @@ void Viewport::saveTopoPrefs() const {
 // ---------- the geometry written as a new source ----------
 void Viewport::topoWrite(int m, std::shared_ptr<PolyMesh> B) {
   Item* it = scene_->item(m); if (!it || !B) return;
+  if (it->raw.contains("segEdit")) segEditPin(*it, *B, B->pos);   // (a braid's segment being edited: its rim back where it was)
   if (thov_.m == m) thov_ = {};                              // (what a click would pick was found on the old polygons: gone with them)
   std::shared_ptr<PolyMesh> old = baseSp(*it);
   // (a drag's end: the base edited in place — what is shown followed it already; nothing made again)
@@ -184,7 +186,7 @@ QString Viewport::tgMoveSelHere(int m, int gi) {
   int gi2 = gi; for (int x : gone) if (x < gi) gi2--;
   QString name = size_t(gi2) < d.groupNames.size() ? d.groupNames[size_t(gi2)] : QString();
   auto nb = std::make_shared<PolyMesh>(std::move(d)); topo::shareTopo(nb, baseSp(*it)); topoWrite(m, nb);
-  TOPO_DONE(tr("%1 polygon%2 moved into %3").arg(n).arg(n == 1 ? "" : "s").arg(name) + (gone.empty() ? QString() : tr(" · %1 empty group%2 removed").arg(gone.size()).arg(gone.size() == 1 ? "" : "s")));
+  TOPO_DONE(tr("%1 polygon%2 moved into %3").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(name) + (gone.empty() ? QString() : tr(" · %1 empty group%2 removed").arg(gone.size()).arg(gone.size() == 1 ? "" : hm::pl("s"))));
 }
 
 QString Viewport::tgDetach(int m, int gi) {
@@ -258,7 +260,7 @@ QString Viewport::tSelectIdentical(int m, int gi) {
   const Item* it = scene_->item(m); if (!it) return "!";
   ui::BusyScope bz(tr("Comparing the parts"));
   int parts = 0, own = 0; auto fs = topo::identicalFaces(baseSp(*it), gi, &parts, &own);
-  ui::toast(parts == own ? tr("No other part of this mesh is topologically the same") : tr("%1 topologically identical part%2").arg(parts).arg(parts == 1 ? "" : "s"));
+  ui::toast(parts == own ? tr("No other part of this mesh is topologically the same") : tr("%1 topologically identical part%2").arg(parts).arg(parts == 1 ? "" : hm::pl("s")));
   tSelectFaces(m, fs); return {};
 }
 QString Viewport::tSelectSymmetric(int m, int gi) {
@@ -401,7 +403,7 @@ QString Viewport::smCreate(int m) {
   }
   smSet(*it, arr); smPickedOff(m);
   int got = int(cand.size()) - cut;
-  TOPO_DONE(tr("Snap mask: %1 polygon%2 of %3 polygroup%4").arg(got).arg(got == 1 ? "" : "s").arg(gs.size()).arg(gs.size() == 1 ? "" : "s") + (cut ? tr(" · %1 covered left out").arg(cut) : QString()));
+  TOPO_DONE(tr("Snap mask: %1 polygon%2 of %3 polygroup%4").arg(got).arg(got == 1 ? "" : hm::pl("s")).arg(gs.size()).arg(gs.size() == 1 ? "" : hm::pl("s")) + (cut ? tr(" · %1 covered left out").arg(cut) : QString()));
 }
 
 QString Viewport::smAddGroups(int m, const std::set<int>& gs) {
@@ -410,7 +412,7 @@ QString Viewport::smAddGroups(int m, const std::set<int>& gs) {
   int n = 0; for (size_t f = 0; f < a.size(); f++) if (!a[f] && f < B.faceGroup.size() && gs.count(B.faceGroup[f])) { a[f] = 1; n++; }
   if (!n) TOPO_NO(tr("Those polygons are in the snap mask already"));
   smSet(*it, a);
-  TOPO_DONE(tr("%1 polygon%2 into the snap mask").arg(n).arg(n == 1 ? "" : "s"));
+  TOPO_DONE(tr("%1 polygon%2 into the snap mask").arg(n).arg(n == 1 ? "" : hm::pl("s")));
 }
 
 QString Viewport::tgAddGroup(int m, int after) {
@@ -437,7 +439,7 @@ QString Viewport::smRemoveGroups(int m, const std::set<int>& gs) {
   Item* it = scene_->item(m); auto a = smArr(m); if (!it || a.empty()) return "!";
   const PolyMesh& B = *baseOf(*it); int n = 0; for (size_t f = 0; f < a.size(); f++) if (a[f] && gs.count(B.faceGroup[f])) { a[f] = 0; n++; }
   smSet(*it, a);
-  TOPO_DONE(tr("%1 polygon%2 out of the snap mask").arg(n).arg(n == 1 ? "" : "s"));
+  TOPO_DONE(tr("%1 polygon%2 out of the snap mask").arg(n).arg(n == 1 ? "" : hm::pl("s")));
 }
 
 // the mask mirrored across the mesh's X = 0: dir +1 — the +X side copied onto −X, −1 — the other way
@@ -446,7 +448,7 @@ QString Viewport::smMirror(int m, int dir) {
   auto Pp = topo::smPartners(baseSp(*it)); auto a = a0; int n = 0;
   for (size_t f = 0; f < a.size(); f++) if (Pp->cx[f] * dir < -Pp->plane) { int p = Pp->part[f]; a[f] = p >= 0 ? a0[size_t(p)] : 0; n += a[f]; }
   smSet(*it, a);
-  TOPO_DONE(tr("Snap mask mirrored %1: %2 polygon%3").arg(dir > 0 ? "+X → −X" : "−X → +X").arg(n).arg(n == 1 ? "" : "s"));
+  TOPO_DONE(tr("Snap mask mirrored %1: %2 polygon%3").arg(dir > 0 ? "+X → −X" : "−X → +X").arg(n).arg(n == 1 ? "" : hm::pl("s")));
 }
 
 // the picked polygroups added to the snap mask / taken off it (the rest of it stays)
@@ -456,7 +458,7 @@ QString Viewport::smGroups(int m, bool add) {
   const PolyMesh& B = *baseOf(*it); const int nf = B.faceCount(); auto a = smArr(m); if (int(a.size()) != nf) a.assign(size_t(nf), 0);
   int n = 0; for (int f = 0; f < nf && size_t(f) < B.faceGroup.size(); f++) if (gs.count(B.faceGroup[size_t(f)])) { a[size_t(f)] = add ? 1 : 0; n++; }
   smSet(*it, a); smPickedOff(m); scene_->revision++; commit(false); emit topoState();
-  const QString msg = add ? tr("Added to the snap mask: %1 polygon%2").arg(n).arg(n == 1 ? "" : "s") : tr("Taken off the snap mask: %1 polygon%2").arg(n).arg(n == 1 ? "" : "s"); ui::toast(msg); return msg;
+  const QString msg = add ? tr("Added to the snap mask: %1 polygon%2").arg(n).arg(n == 1 ? "" : hm::pl("s")) : tr("Taken off the snap mask: %1 polygon%2").arg(n).arg(n == 1 ? "" : hm::pl("s")); ui::toast(msg); return msg;
 }
 void Viewport::smPickedOff(int m) {
   if (tgPick.id == m) tgPick = {}; if (tgSel.id == m) tgSel = {}; tgHover_ = {};
@@ -556,7 +558,7 @@ void Viewport::smLasso() {
     }
     if (!n) return;
     smSet(*it, pxApply(X, pm0, pm, smArr(m), faceLocked(m))); scene_->revision++; commit(false); emit topoState();
-    ui::toast(tr("%1 triangle%2 of the proxy %3 the snap mask").arg(n).arg(n == 1 ? "" : "s").arg(td_.erase ? tr("out of") : tr("into")));
+    ui::toast(tr("%1 triangle%2 of the proxy %3 the snap mask").arg(n).arg(n == 1 ? "" : hm::pl("s")).arg(td_.erase ? tr("out of") : tr("into")));
     return;
   }
   const PickCache* pc = pickCacheOf(m); auto bvh = bvhOf(m, false); if (!pc || !bvh) return;
@@ -577,7 +579,7 @@ void Viewport::smLasso() {
   if (tset.sym && !ch.empty()) { auto Pp = topo::smPartners(baseSp(*it)); size_t n0 = ch.size(); for (size_t i = 0; i < n0; i++) { int q = Pp->part[size_t(ch[i])]; if (q >= 0 && arr[size_t(q)] != v) { arr[size_t(q)] = v; ch.push_back(q); } } }
   if (ch.empty()) return;
   smSet(*it, arr); scene_->revision++; commit(false); emit topoState();
-  ui::toast(tr("%1 polygon%2 %3 the snap mask").arg(ch.size()).arg(ch.size() == 1 ? "" : "s").arg(td_.erase ? tr("out of") : tr("into")));
+  ui::toast(tr("%1 polygon%2 %3 the snap mask").arg(ch.size()).arg(ch.size() == 1 ? "" : hm::pl("s")).arg(td_.erase ? tr("out of") : tr("into")));
 }
 
 // ---------- the transform table ----------
@@ -630,7 +632,7 @@ Affine Viewport::meshFrame(int m) const {
 Viewport::TtTarget Viewport::ttTarget() const {
   TtTarget t; if (room() != "topo") return t;
   // (a group alone picked, Object mode: its own point and axes)
-  if (topoMode == "object" && sel_.items.size() == 1) if (const Item* g = scene_->item(sel_.items[0]); g && g->type == ItemType::Group) { t.m = g->id; t.kind = 4; return t; }
+  if (sel_.items.size() == 1) if (const Item* g = scene_->item(sel_.items[0]); g && g->type == ItemType::Group) { t.m = g->id; t.kind = 4; return t; }   // (any mode — a modifier group as any group)
   int m = topoMesh();
   if (m < 0) for (int id : sel_.items) if (const Item* it = scene_->item(id); it && it->type == ItemType::IMesh && it->poly) m = id;
   if (m < 0) return t;
@@ -731,7 +733,7 @@ QString Viewport::smHiddenOff(int m) {
   int n = 0; for (size_t f = 0; f < a.size() && f < lk.size(); f++) if (lk[f] && a[f]) { a[f] = 0; n++; }
   if (!n) TOPO_NO(tr("The hidden parts are not in the mask"));
   smSet(*it, a); scene_->revision++; commit(false); emit topoState();
-  const QString msg = tr("Hidden parts taken off the snap mask: %1 polygon%2").arg(n).arg(n == 1 ? "" : "s"); ui::toast(msg); return msg;
+  const QString msg = tr("Hidden parts taken off the snap mask: %1 polygon%2").arg(n).arg(n == 1 ? "" : hm::pl("s")); ui::toast(msg); return msg;
 }
 }  // namespace hm
 #undef TOPO_NO

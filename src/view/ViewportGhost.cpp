@@ -11,6 +11,7 @@
 // PolyPen snaps to its vertices, then its edges (before the bare surface); a moved vertex let go near a ghost vertex
 // sits on it; Shift+RMB fills the ghost polygon under the pointer.
 #include "scene/MeshMods.h"
+#include "core/Plural.h"
 #include "scene/TopoEdit.h"
 #include "ui/Pie.h"
 #include "view/Viewport.h"
@@ -426,7 +427,7 @@ QString Viewport::revealApply() {
     if (exists) { skipped++; continue; }
     newF.push_back(E.addFace(vs)); }
   if (newF.empty()) { ui::hud(tr("Reveal: those polygons are built already"), 900); return "!"; }
-  const QString msg = tr("Revealed: %1 polygon%2 from the ghost").arg(newF.size()).arg(newF.size() == 1 ? "" : "s");
+  const QString msg = tr("Revealed: %1 polygon%2 from the ghost").arg(newF.size()).arg(newF.size() == 1 ? "" : hm::pl("s"));
   if (it) { tt_.symNew = true; return ttDone(m, E, *baseOf(*it), msg, 'f', newF); }   // (Symmetry: the polygons made — mirrored exactly)
   // (no mesh picked: a new one of them — RetopoMesh)
   if (tset.sym && room() == "topo") symAddFaces(E, 0);   // (Symmetry: their exact mirror too)
