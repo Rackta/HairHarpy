@@ -9,7 +9,8 @@ couple of minutes after that.
    CMake and Ninja.
 2. **Qt 6.8.3** for **MSVC 2022 64-bit**, from the [Qt Online Installer](https://www.qt.io/download-qt-installer-oss)
    (open-source edition, free account). Pick *Qt 6.8.3 → MSVC 2022 64-bit* and, under *Additional Libraries*, nothing
-   else is required. The default place is `C:\Qt\6.8.3\msvc2022_64`; another place is passed with `-QtDir`.
+   else is required. The default place is `C:\Qt\6.8.3\msvc2022_64`; another place is passed with `-QtDir`. Without
+   that switch the folder is detected from `QT_ROOT_DIR` / `Qt6_DIR` or from CMake's cache (how CI finds its Qt).
 3. **Git** (CMake uses it to fetch ufbx and the Vulkan headers).
 4. Optional: the **Vulkan SDK**. Without it CMake downloads the Vulkan headers and the glslang shader compiler (pinned
    versions, the compiler checked by its SHA-256). The SDK is needed only for the validation layers of Debug builds.

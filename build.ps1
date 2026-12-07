@@ -12,6 +12,27 @@ $bld = Join-Path $root "build\$cfg"
 if ($Publish) { $bld = Join-Path $root "build\Publish" }
 $devTools = "ON"   # (the session recording ships in the release too, since 2.0.0: TRUST.md describes it)
 
+# Find the Qt root from a path that may point deeper (Qt6_DIR = <root>\lib\cmake\Qt6) or be a semicolon list.
+function Find-QtRoot([string[]]$paths) {
+  foreach ($p in $paths) {
+    if (-not $p) { continue }
+    foreach ($part in ($p -split ';')) {
+      $cur = $part.Trim()
+      for ($i = 0; $i -lt 6 -and $cur; $i++) {
+        if (Test-Path (Join-Path $cur "bin\windeployqt.exe")) { return $cur }
+        $cur = Split-Path $cur -Parent
+      }
+    }
+  }
+  return $null
+}
+# CI installs Qt outside the default C:\Qt path and exports QT_ROOT_DIR / Qt6_DIR (install-qt-action).
+$autoQtDir = -not $PSBoundParameters.ContainsKey('QtDir')
+if ($autoQtDir -and -not (Test-Path (Join-Path $QtDir "bin\windeployqt.exe"))) {
+  $found = Find-QtRoot @($env:QT_ROOT_DIR, $env:Qt6_DIR)
+  if ($found) { $QtDir = $found }
+}
+
 # the MSVC environment, once per shell
 if (-not $env:VCToolsInstallDir) {
   $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -28,6 +49,17 @@ if (-not $env:VULKAN_SDK) { $env:VULKAN_SDK = [Environment]::GetEnvironmentVaria
 
 cmake -S $root -B $bld -G Ninja "-DCMAKE_BUILD_TYPE=$cfg" "-DCMAKE_PREFIX_PATH=$QtDir" "-DHM_DEVTOOLS=$devTools"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+# CMake may have found Qt via its own environment even when the default -QtDir path does not exist; trust its cache.
+if ($autoQtDir -and -not (Test-Path (Join-Path $QtDir "bin\windeployqt.exe"))) {
+  $cache = Join-Path $bld "CMakeCache.txt"
+  $fromCache = @()
+  if (Test-Path $cache) {
+    Select-String -Path $cache -Pattern '^(?:Qt6_DIR|QT_QMAKE_EXECUTABLE|CMAKE_PREFIX_PATH):[^=]*=(.*)$' |
+      ForEach-Object { $fromCache += $_.Matches[0].Groups[1].Value }
+  }
+  $found = Find-QtRoot $fromCache
+  if ($found) { $QtDir = $found }
+}
 cmake --build $bld
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
@@ -38,7 +70,9 @@ if ($Package -and -not $Debug) {
   if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
   New-Item -ItemType Directory -Force $dist | Out-Null
   Copy-Item (Join-Path $bld "HairHarpy.exe") $dist
-  & (Join-Path $QtDir "bin\windeployqt.exe") --release --no-translations --no-system-d3d-compiler --no-system-dxc-compiler `
+  $deploy = Join-Path $QtDir "bin\windeployqt.exe"
+  if (-not (Test-Path $deploy)) { throw "windeployqt.exe not found under $QtDir; pass -QtDir <Qt root>" }
+  & $deploy --release --no-translations --no-system-d3d-compiler --no-system-dxc-compiler `
     --no-opengl-sw --no-compiler-runtime --skip-plugin-types networkinformation,generic (Join-Path $dist "HairHarpy.exe") | Out-Null
   # (TLS: only Windows' own Schannel — the update check, HTTPS to api.github.com, when the user asks or ticked it)
   Get-ChildItem (Join-Path $dist "tls") -Filter "*.dll" -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "qschannelbackend.dll" } | Remove-Item -Force
