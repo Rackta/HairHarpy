@@ -11,6 +11,8 @@
 #include <QFile>
 #include <QHBoxLayout>
 #include <QJsonArray>
+#include <QTextBlock>
+#include <QTextDocument>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -562,6 +564,18 @@ void startChimera(QWidget* toolbox, QWidget* activeTool) {
   }
   if (rnd() < 1.0 / 3) QTimer::singleShot(1500, c, [c] { c->show(-1); QTimer::singleShot(1200, [] { grant("lucky"); }); });   // (right at the start)
   else c->later(true);
+}
+
+// (07.12, checks) every line the FAQ shows — its titles and its text's paragraphs as the text view splits them, with the
+// default keys: the English the built-in machine translation of the FAQ (F1 over its text) is made from
+QStringList faqLines() {
+  QStringList out;
+  for (const Sec& a : faq().secs) {
+    if (!out.contains(a.title)) out << a.title;
+    QTextDocument d; d.setHtml(QString("<h3>%1</h3>%2").arg(a.title.toHtmlEscaped(), faqBody(a)));
+    for (QTextBlock b = d.begin(); b.isValid(); b = b.next()) if (const QString t = b.text().trimmed(); !t.isEmpty() && !out.contains(t)) out << t;
+  }
+  return out;
 }
 
 }  // namespace hm::extras

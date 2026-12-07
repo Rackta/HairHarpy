@@ -37,7 +37,7 @@ public:
     std::function<std::array<double, 3>()> lightVec;               // (toward the light in the world: the turn icon shows it as each view sees it)
   };
   ViewFrame(QWidget* host, Viewport* vp, Hooks hooks);
-  static QImage lightIcons(const toon::Sun& s);                     // (the light's three icons and Flat light side by side, 2× — checks)
+  static QImage lightIcons(const toon::Sun& s);                     // (the light's three icons, Silhouette and Flat light side by side, then Silhouette on, 2× — checks)
   static QImage wireIcons(bool cullOn);                             // (the wire, culling, grid and axes icons as in a view's corner, 2× — checks)
   struct Impl;
 private:

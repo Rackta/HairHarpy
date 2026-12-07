@@ -143,6 +143,7 @@ const std::vector<ParamDef>& params() {
     {"outlineColor", QT_TRANSLATE_NOOP("QObject", "Colour"), "outline", 'c', 0, 0, 0, ""},
     {"outlineWidth", QT_TRANSLATE_NOOP("QObject", "Width"), "outline", 'f', 0, 12, 1.5, QT_TRANSLATE_NOOP("QObject", "Pixels at 1.5 m from the camera when Fixed on the model, else pixels on the screen at any distance; times the Outline width map")},
     {"outlineFixed", QT_TRANSLATE_NOOP("QObject", "Fixed on the model"), "outline", 'b', 0, 1, 1, QT_TRANSLATE_NOOP("QObject", "The line keeps its width on the model: thinner as the camera goes away, as the model itself (02.12). Off — the same pixels at any distance")},
+    {"outlineScreen", QT_TRANSLATE_NOOP("QObject", "Lines at the joins"), "outline", 'b', 0, 1, 0, QT_TRANSLATE_NOOP("QObject", "Drawn from the picture instead of the pushed-out mesh: the same width everywhere, and the line also runs where parts meet — a strand lying on the head, the fringe on the face. Exported: the web draws it in hh.render, Unity with the HH Toon Screen Outline renderer feature, Unreal as a post process (there the parts of one mesh get a line only where the depth jumps)")},
     {"mapOutline", QT_TRANSLATE_NOOP("QObject", "Width map"), "outline", 's', 0, 0, 0, MAPTIP},
     {"overOn", QT_TRANSLATE_NOOP("QObject", "On"), "over", 'b', 0, 1, 1, ""},
     {"role", QT_TRANSLATE_NOOP("QObject", "Role"), "over", 'e', 0, 2, 0, QT_TRANSLATE_NOOP("QObject", "Hair — the hair (the parts over the hair show through it); Over the hair — brows, lashes, the eyes: seen through the hair where the face looks at the camera (the head locator)")},
@@ -359,7 +360,7 @@ QJsonArray uboLayout() {
     c3("emisColor", "emisIntensity"),                                                       // 10
     {"emisOn", "normalOn", "normalStrength", "hairRound"},                                  // 11
     {"lightOn ? lightIntensity : 1", "lightOn ? ambientI : 0", "lightOn ? 0 : 1", "anisoLit"},   // 12
-    c3("ambientColor", "0"),                                                                // 13
+    c3("ambientColor", "outlineScreen"),                                                    // 13 (w, 06.12: the screen outline)
     {hs(SBase), hs(SShade), hs(SShadowMask), hs(SSpec)},                                    // 14
     {hs(SRim), hs(SEmission), hs(SNormal), hs(SFlow)},                                      // 15
     {hs(SSdf), hs(SOutline), hs(SOverHair), hs(SMatId)},                                    // 16
@@ -408,7 +409,7 @@ std::array<float, UboVec4 * 4> ubo(const QJsonObject& p, const std::array<bool, 
   c3("emisColor", f("emisIntensity"));                                           // 10
   v4(b("emisOn"), b("normalOn"), f("normalStrength"), f("hairRound"));          // 11 (w: the hair's shading normal smoothed round the head)
   v4(lightB ? f("lightIntensity") : 1.f, lightB ? f("ambientI") : 0.f, lightB ? 0.f : 1.f, f("anisoLit"));   // 12 (w: the hair band hidden in the shadow) (z: the light off — the viewport's brightness not applied)
-  c3("ambientColor", 0);                                                         // 13
+  c3("ambientColor", b("outlineScreen"));                                        // 13 (w, 06.12: the outline drawn on the screen — outline_id / outline_comp)
   v4(has[SBase], has[SShade], has[SShadowMask], has[SSpec]);                     // 14
   v4(has[SRim], has[SEmission], has[SNormal], has[SFlow]);                       // 15
   v4(has[SSdf], has[SOutline], has[SOverHair], has[SMatId]);                     // 16

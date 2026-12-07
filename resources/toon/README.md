@@ -14,7 +14,7 @@
 | Ядро шейдера | `toon_core.glsl` (для Unity — копия `unity/hh_toon_core.hlsl`) |
 | Unreal Engine 5 | `unreal/hh_toon_import.py` |
 | Сайт (three.js) | `web/hh_toon.js` |
-| Unity (URP) | `unity/HHToon.shader`, `unity/Editor/HHToonImporter.cs` |
+| Unity (URP) | `unity/HHToon.shader`, `unity/Editor/HHToonImporter.cs`, `unity/HHToonScreenOutline.cs` + `.shader` (обводка по экрану) |
 
 Карты нормалей — OpenGL (зелёный вверх по картинке). Строки картинок — как в HairHarpy: строка 0 — верх.
 
@@ -183,6 +183,13 @@ M_HHToon_Outline → MIO_<модель> → MIO_<модель>_<материал
 - Локатор головы переводится в оси Unreal (Z вверх) так же, как модель при импорте FBX.
 - Проверено в UE 5.5, 5.7 и 5.8. В 5.5 Python не умеет подключать выход World Position Offset: скрипт напишет об этом
   в Output Log — откройте `M_HHToon_Outline` и соедините Custom-ноду с World Position Offset (один провод), иначе обводки не видно.
+- **Обводка по экрану** (Outline → Lines at the joins в HairHarpy): скрипт делает `M_HHToon_ScreenOutline` (post process),
+  `MIS_<модель>` (цвет, толщина и Fixed on the model — от главного материала модели), включает компонентам этих частей
+  Render CustomDepth с номером (stencil), ставит в проекте Custom Depth-Stencil Pass = Enabled with Stencil и кладёт в уровень
+  `HHToon_ScreenOutline` (Post Process Volume, Infinite Extent). Переключатель на весь проект — `Materials/MPC_HHToon` →
+  `ScreenOutline`: 1 — линия по экрану, 0 — обычная оболочка. В другом уровне добавьте `MIS_<модель>` в его Post Process Volume.
+  Unreal различает детали по компонентам: внутри одного меша (персонаж одним мешем) линия идёт там, где глубина прыгает, а прядь,
+  лежащая вплотную на голове того же меша, линии не получает. Карта толщины обводки здесь не действует.
 - Повторный запуск скрипта пересоздаёт инстансы (`MI_…`, `MIO_…`) — ручные правки в них пропадут. Свои настройки держите в своих
   инстансах-потомках или меняйте в HairHarpy и экспортируйте снова.
 
@@ -198,6 +205,8 @@ hh.applyTo(model);
 hh.setLight(new THREE.Vector3(0.4, 0.8, 0.5));
 hh.setViewSize(innerWidth, innerHeight); // толщина обводки в пикселях
 hh.setHead(headBone);                    // по желанию: кость головы (вперёд +Z, вверх +Y)
+// каждый кадр — вместо renderer.render(scene, camera):
+hh.render(renderer, scene, camera);      // сцена и обводка по экрану (Lines at the joins); hh.screenOutline = false — оболочка
 ```
 
 `hh_toon.js` грузит `hh_toon.json`, `toon_core.glsl` и карты из этой папки (по относительным путям), делает материал на каждый
@@ -212,3 +221,8 @@ hh.setHead(headBone);                    // по желанию: кость го
 Импортёр выставляет картам sRGB / линейность, создаёт материалы `HH_<объект>_<сет>` (шейдер `HairHarpy/Toon`) и раздаёт их
 рендерерам сцены. Части «поверх волос» получают второй материал (рисуется поверх волос по stencil); свет — главный свет URP.
 Локатор головы отражается по X, как модель при импорте FBX в Unity.
+
+Обводка по экрану (Outline → Lines at the joins): в URP Renderer (Universal Renderer Data) → Add Renderer Feature →
+**HH Toon Screen Outline**. Пока фича включена, у этих частей линия рисуется по экрану; выключена — обычная оболочка.
+`Widest Line` — до скольких пикселей проход ищет линию (толщина «Fixed on the model» вблизи больше — поднимите). Unity 6
+(Render Graph) и Unity 2022 LTS (URP 14).

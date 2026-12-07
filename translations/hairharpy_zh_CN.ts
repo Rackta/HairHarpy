@@ -18209,12 +18209,12 @@ Scale %3</source>
     </message>
     <message>
         <location line="-1"/>
-        <source>The lit colour of the surface â€” what every toon shader starts from. Its alpha can carry the cut-out (hair tips, lashes).</source>
+        <source>The lit colour of the surface — what every toon shader starts from. Its alpha can carry the cut-out (hair tips, lashes).</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>A cut-out of its own, when it is not kept in the colour&apos;s alpha: white â€” solid, black â€” gone.</source>
+        <source>A cut-out of its own, when it is not kept in the colour&apos;s alpha: white — solid, black — gone.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18224,12 +18224,12 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>The relief painted as a bump â€” raise and lower, 50% gray is flat â€” and turned into the normal map (with the baked normals where the Bake mask lets them through). Folds, seams, stitches.</source>
+        <source>The relief painted as a bump — raise and lower, 50% gray is flat — and turned into the normal map (with the baked normals where the Bake mask lets them through). Folds, seams, stitches.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>Where the normals come from the high-poly: paint white over the folds of the cloth and only they are baked and used â€” the rest of the model keeps its own smooth normals.</source>
+        <source>Where the normals come from the high-poly: paint white over the folds of the cloth and only they are baked and used — the rest of the model keeps its own smooth normals.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18240,7 +18240,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>The shadows&apos; tint (as Guilty Gear&apos;s SSS map): the shadow is the base colour darkened, then tinted by this map so it is not gray â€” skin warm, cloth cool. Its bottom layer is the Tint of the material the UV set wears; colours painted here tint the shadow locally.</source>
+        <source>The shadows&apos; tint (as Guilty Gear&apos;s SSS map): the shadow is the base colour darkened, then tinted by this map so it is not gray — skin warm, cloth cool. Its bottom layer is the Tint of the material the UV set wears; colours painted here tint the shadow locally.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18251,7 +18251,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>Where the light turns to shadow sooner or later (ILM green, the light map&apos;s AO, MToon&apos;s shading shift): darker â€” always in shadow (under the chin, creases), lighter â€” hard to shade. 50% gray â€” the light decides.</source>
+        <source>Where the light turns to shadow sooner or later (ILM green, the light map&apos;s AO, MToon&apos;s shading shift): darker — always in shadow (under the chin, creases), lighter — hard to shade. 50% gray — the light decides.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18271,7 +18271,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>Where a highlight may show and how strong (ILM red / blue, the light map&apos;s specular): black â€” none. Metal, eyes, lips, the hair&apos;s band.</source>
+        <source>Where a highlight may show and how strong (ILM red / blue, the light map&apos;s specular): black — none. Metal, eyes, lips, the hair&apos;s band.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18291,7 +18291,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>The direction the anisotropic highlight runs across â€” the stroke&apos;s own direction is written. The hair&apos;s band of light, satin.</source>
+        <source>The direction the anisotropic highlight runs across — the stroke&apos;s own direction is written. The hair&apos;s band of light, satin.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18308,7 +18308,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>Where the sequins and the glitter are (the material&apos;s Glitter block): white â€” flakes, black â€” none. Gray â€” fewer of them shine.</source>
+        <source>Where the sequins and the glitter are (the material&apos;s Glitter block): white — flakes, black — none. Gray — fewer of them shine.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18329,7 +18329,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>Where the rim light shows (MToon&apos;s rim multiply, UTS / lilToon rim mask): black â€” no rim (inside the mouth, under the hair).</source>
+        <source>Where the rim light shows (MToon&apos;s rim multiply, UTS / lilToon rim mask): black — no rim (inside the mouth, under the hair).</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18346,7 +18346,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>What glows by itself: eyes&apos; sparks, lamps, magic. Black â€” nothing.</source>
+        <source>What glows by itself: eyes&apos; sparks, lamps, magic. Black — nothing.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18356,7 +18356,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>The outline&apos;s thickness over the mesh (UTS outline width map, MToon outline width multiply, Guilty Gear&apos;s vertex alpha): black â€” no line (the lips&apos; inside, eyelashes), white â€” the full width.</source>
+        <source>The outline&apos;s thickness over the mesh (UTS outline width map, MToon outline width multiply, Guilty Gear&apos;s vertex alpha): black — no line (the lips&apos; inside, eyelashes), white — the full width.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18366,7 +18366,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>Where a part whose role is Over the hair (brows, lashes, the eyes) shows through the hair in the shader mode, and how much: white â€” fully, black â€” the hair hides it as always. Not painted â€” the whole part shows through.</source>
+        <source>Where a part whose role is Over the hair (brows, lashes, the eyes) shows through the hair in the shader mode, and how much: white — fully, black — the hair hides it as always. Not painted — the whole part shows through.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18377,7 +18377,7 @@ Scale %3</source>
     </message>
     <message>
         <location line="+1"/>
-        <source>How rough the surface is for the Standard shader: white â€” matte, no highlight; black â€” a mirror. The ground (60 % gray) is the material&apos;s own Roughness.</source>
+        <source>How rough the surface is for the Standard shader: white — matte, no highlight; black — a mirror. The ground (60 % gray) is the material&apos;s own Roughness.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
@@ -18388,12 +18388,12 @@ Scale %3</source>
     </message>
     <message>
         <location line="+0"/>
-        <source>Where the surface is metal for the Standard shader: white â€” metal (the highlight takes the colour), black â€” not.</source>
+        <source>Where the surface is metal for the Standard shader: white — metal (the highlight takes the colour), black — not.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <location line="+1"/>
-        <source>The face&apos;s shadow as Genshin&apos;s: the base â€” the face lit, and the shadow painted at a few light angles (the slider of its list); the SDF made of them turns the shadow smoothly with the light. Painted alone.</source>
+        <source>The face&apos;s shadow as Genshin&apos;s: the base — the face lit, and the shadow painted at a few light angles (the slider of its list); the SDF made of them turns the shadow smoothly with the light. Painted alone.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>

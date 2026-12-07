@@ -38,8 +38,16 @@ const Viewport::InspC& Viewport::inspOf(int m) const {
   // (the slow checks — the double walls' overlaps, the rays of the interior — only while their highlight is on: each
   // edit of a mesh of tens of thousands of polygons made them again, near a second a step)
   const int heavyNow = (insp.doubles ? 1 : 0) | (insp.interior ? 2 : 0) | (insp.asym ? 4 : 0);
-  if (c.key == key && c.shown == it->poly.get() && c.tol == insp.planarTol && c.heavy == heavyNow) return c;
-  c = {}; c.key = key; c.shown = it->poly.get(); c.tol = insp.planarTol; c.heavy = heavyNow;
+  // (07.12 rec: while a drag goes on — a brush stroke, the gizmo — the slow checks are kept from before it: the interior's
+  //  rays and the mirror's twins made again every frame took 150 ms a frame; done once when the drag ends)
+  const bool busy = drag_ != Drag::None;
+  if (c.key == key && c.shown == it->poly.get() && c.tol == insp.planarTol && c.heavy == heavyNow && !(c.heavyStale && !busy)) return c;
+  // (the drag's first step copies the mesh — another pointer, the same polygons: held by their counts)
+  const bool keepHeavy = busy && heavyNow && c.heavy == heavyNow && (c.key == key || (c.nf == B->faceCount() && c.nv == int(B->pos.size())));
+  InspC old; if (keepHeavy) old = std::move(c);
+  c = {}; c.key = key; c.shown = it->poly.get(); c.tol = insp.planarTol; c.heavy = heavyNow; c.nf = B->faceCount(); c.nv = int(B->pos.size());
+  if (keepHeavy) { c.heavyStale = true; c.doubles = std::move(old.doubles); c.asym = std::move(old.asym); c.asymPts = std::move(old.asymPts); c.interior = std::move(old.interior); c.interiorPts = std::move(old.interiorPts); }
+  const bool doHeavy = !keepHeavy;
   auto T = topo::ttopo(B); const auto& P = it->poly->pos; if (P.size() < size_t(T->n)) return c;
   const std::vector<char> hid = meshmods::hiddenFaces(*it, *B); auto shown = [&](int f) { return hid.empty() || !hid[size_t(f)]; };
   // n-gons, non-planar
@@ -56,14 +64,14 @@ const Viewport::InspC& Viewport::inspOf(int m) const {
   }
   // double walls: polygons lying one on another — the same corners' places (a mirror copied onto itself, a piece pasted
   // twice), whether their vertices are shared or not
-  if (insp.doubles) { const double q = std::max(1e-9, B->bounds().size().length() * 1e-4); std::map<std::vector<std::array<long long, 3>>, std::vector<int>> at;
+  if (insp.doubles && doHeavy) { const double q = std::max(1e-9, B->bounds().size().length() * 1e-4); std::map<std::vector<std::array<long long, 3>>, std::vector<int>> at;
     for (int f = 0; f < T->nf; f++) { if (!shown(f)) continue; const int s = T->fo[size_t(f)], n = T->faceSize(f); std::vector<std::array<long long, 3>> k;
       for (int j = 0; j < n; j++) { const Vec3& p = P[size_t(T->fv[size_t(s + j)])]; k.push_back({std::llround(p.x / q), std::llround(p.y / q), std::llround(p.z / q)}); }
       at[tedit::cycleKey(k)].push_back(f); }
     for (auto& [k, fs] : at) if (fs.size() > 1) c.doubles.insert(c.doubles.end(), fs.begin(), fs.end()); }
   // (and polygons slid partly over one another — a seam not welded, its rows lying over the next ones: no corner shared,
   // facing one way, flush — within a twentieth of an edge — their areas overlapping by a tenth of the smaller one)
-  if (insp.doubles && T->nf <= 60000) {
+  if (insp.doubles && doHeavy && T->nf <= 60000) {
     // (each triangle: its normal and its box's first cell kept; a pair tested in one cell only — the first both boxes
     // share — so no set of pairs tested; the cheap tests — facing, flush — before the corners shared and the clipping)
     struct Tri { Vec3 a, b, c, n; int f; long long x0, y0, z0; };
@@ -107,7 +115,7 @@ const Viewport::InspC& Viewport::inspOf(int m) const {
       const std::set<int> had(c.doubles.begin(), c.doubles.end()); for (int f : over) if (!had.count(f)) c.doubles.push_back(f); } }
   // asymmetry: the polygons with a corner that has no twin under the Symmetry settings' first mirror, or one off its
   // twin's mirrored place by over a fiftieth of an edge — the side edited by hand apart from the other
-  if (insp.asym) { const SymSet S = symSet(m, B->pos);
+  if (insp.asym && doHeavy) { const SymSet S = symSet(m, B->pos);
     if (!S.T.empty() && !S.pr.empty()) { const auto& pr = S.pr.front(); const Affine& Tm = S.T.front(); double el = 0; int ne = 0;
       for (int e = 0; e < T->ne; e += std::max(1, T->ne / 4000)) { el += B->pos[size_t(T->ea[size_t(e)])].distanceTo(B->pos[size_t(T->eb[size_t(e)])]); ne++; }
       const double tolA = std::max(1e-6, (ne ? el / ne : 1.0) * 0.02); std::vector<char> bad(B->pos.size(), 0);
@@ -126,7 +134,7 @@ const Viewport::InspC& Viewport::inspOf(int m) const {
   // interior polygons joined to the rest (an inner wall sewn onto the outer shell — no loose piece for the test below):
   // from a polygon's middle, rays every way nearly all hit the mesh — it is closed in all round. A polygon of the outer
   // shell sees out on its open side
-  if (!insp.interior) return c;
+  if (!insp.interior || !doHeavy) return c;
   if (T->nf <= 60000) {
     std::vector<uint32_t> tris; std::vector<int> triFace;
     for (int f = 0; f < T->nf; f++) { const int s = T->fo[size_t(f)]; for (int k = s + 1; k + 1 < T->fo[size_t(f) + 1]; k++) {

@@ -114,6 +114,31 @@ QString Viewport::tMirrorReplace() {
     if (u >= 0) { image[v] = u; matched++; } }
   if (bv.empty() || matched < int(bv.size()) * 6 / 10) {
     ui::toast(tr("Replace: the other side does not match the selection's border (%1 of %2 border vertices found mirrored) — the mesh is not symmetric there").arg(matched).arg(bv.size())); return "!"; }
+  // (06.12 rec: the half's own cut along the middle — open edges right by the plane — was copied as a second edge beside it, an
+  //  open double seam down the back; such a vertex (its mirror within the weld distance) is laid onto the plane and shared by the copy)
+  { std::map<std::pair<int, int>, int> ec; for (int f : fs) { const auto& V = E.f[size_t(f)].v; for (size_t k = 0; k < V.size(); k++) { int x = V[k], y = V[(k + 1) % V.size()]; if (x > y) std::swap(x, y); ec[{x, y}]++; } }
+    std::set<int> rimSel; for (auto& [e, c] : ec) if (c == 1 && E.facesOfEdge(e.first, e.second).size() == 1) { rimSel.insert(e.first); rimSel.insert(e.second); }
+    // (07.12 rec: only where it lays the rim along the plane — a hole's or a fold's rim near the middle laid onto it folded
+    //  the polygons round it into a fan: a vertex whose move would flip or squash a polygon of the selection (under half
+    //  its area, or turned over) stays where it is, apart)
+    //  (and only a rim running along the plane — a seam down the middle; one crossing it — a mouth's slit — kept: its
+    //  vertices beside the middle were laid onto one point. Near: within a third of the vertex's own shortest edge)
+    std::map<int, std::vector<int>> rimNb; for (auto& [e, c] : ec) if (c == 1 && E.facesOfEdge(e.first, e.second).size() == 1) { rimNb[e.first].push_back(e.second); rimNb[e.second].push_back(e.first); }
+    std::map<int, double> shortest; for (int f : fs) { const auto& V = E.f[size_t(f)].v; for (size_t k = 0; k < V.size(); k++) { const int x = V[k], y = V[(k + 1) % V.size()]; const double l = E.pos[size_t(x)].distanceTo(E.pos[size_t(y)]);
+        for (int z : {x, y}) { auto f2 = shortest.find(z); if (f2 == shortest.end() || l < f2->second) shortest[z] = l; } } }
+    Vec3 nP; { const Vec3 o = E.pos.empty() ? Vec3() : E.pos[0] + Vec3(1, 2, 3); nP = o - T.apply(o); if (nP.lengthSq() > 0) nP = nP.normalized(); }   // (the plane's normal: a point's way to its mirror)
+    std::map<int, Vec3> to; for (int v : rimSel) { if (image.count(v)) continue; const Vec3 p = E.pos[size_t(v)], q = T.apply(p); const double d = p.distanceTo(q) * 0.5;
+      if (p.distanceTo(q) > tol * 2 || d > shortest[v] / 3) continue;
+      bool along = false; for (int w : rimNb[v]) { Vec3 u = E.pos[size_t(w)] - p; if (u.lengthSq() <= 0) continue; u = u.normalized(); if (std::abs(u.dot(nP)) < 0.5) along = true; }
+      if (!along) continue; to[v] = (p + q) * 0.5; }
+    auto areaN = [&](const std::vector<int>& V, bool moved) { Vec3 n; for (size_t k = 0; k < V.size(); k++) { auto at = [&](int x) { if (moved) { auto f = to.find(x); if (f != to.end()) return f->second; } return E.pos[size_t(x)]; };
+        const Vec3 a = at(V[k]), b = at(V[(k + 1) % V.size()]); n += Vec3((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y)); } return n; };
+    for (int round = 0; round < 32 && !to.empty(); round++) { std::set<int> drop;
+      for (int f : fs) { const auto& V = E.f[size_t(f)].v; int far = -1; double fd = -1; for (int x : V) if (auto g = to.find(x); g != to.end()) { const double d = E.pos[size_t(x)].distanceTo(g->second); if (d > fd) { fd = d; far = x; } }
+        if (far < 0) continue; const Vec3 n0 = areaN(V, false), n1 = areaN(V, true); const double l0 = n0.length(), l1 = n1.length();
+        if (l1 < l0 * 0.75 || (l0 > 0 && l1 > 0 && n0.dot(n1) < 0.7 * l0 * l1)) drop.insert(far); }
+      if (drop.empty()) break; for (int v : drop) to.erase(v); }
+    for (auto& [v, q] : to) { E.pos[size_t(v)] = q; image[v] = v; matched++; } }
   // the wall there: each border edge's ends' images joined by the shortest way along the mesh's own edges (the other
   // side's topology need not be the selection's mirrored); an end with no image found — the vertex nearest its mirrored
   // place (within an edge and a half, else the nearest at all)
@@ -129,6 +154,8 @@ QString Viewport::tMirrorReplace() {
     if (!from.count(t)) return out; for (int x = t; x != s; x = from[x]) out.push_back(x); out.push_back(s); return out; };
   std::set<tedit::EK> wall; int gaps = 0; for (auto& [x, y] : border) { const int u = imgOf(x), w = imgOf(y); if (u < 0 || w < 0) { gaps++; continue; } const auto p = way(u, w); if (u != w && p.empty()) gaps++; for (size_t k = 0; k + 1 < p.size(); k++) wall.insert(ek(p[k], p[k + 1])); }
   lastReplaceInfo_ = QString("border %1 edges, %2 vertices, matched %3, wall %4 edges, gaps %5").arg(border.size()).arg(bv.size()).arg(matched).arg(wall.size()).arg(gaps);
+  { std::map<int, int> by; for (auto& [v, u] : image) by[u]++; int dup = 0, on = 0; for (auto& [u, k] : by) if (k > 1) dup++; for (auto& [v, u] : image) if (u == v) on++;
+    lastReplaceInfo_ += QString(", one image for several %1, on the plane %2").arg(dup).arg(on); }
   // the region there: from the polygons under the selection's mirrored middles, up to the mirrored border
   std::vector<Vec3> cen(E.f.size()); PtGrid FG(edge * 1.5); for (size_t f = 0; f < E.f.size(); f++) { cen[f] = E.center(int(f)); FG.add(cen[f], int(f)); }
   std::map<tedit::EK, std::vector<int>> byEdge; for (size_t f = 0; f < E.f.size(); f++) { const auto& v = E.f[f].v; for (size_t k = 0; k < v.size(); k++) byEdge[ek(v[k], v[(k + 1) % v.size()])].push_back(int(f)); }
@@ -171,6 +198,9 @@ QString Viewport::tMirrorReplace() {
   // the copy: its border onto the vertices found there, a vertex on the plane kept as it is
   std::map<int, int> map; for (auto& [v, u] : image) map[v] = u;
   const auto made0 = copyFaces(E, fs, T, map, nullptr, ttools.mirNormals);
+  // (07.12 rec: only the copies of the border's vertices left with no image may be welded below — a copy's own open rim,
+  //  a mouth's slit mirrored, is open on purpose: its vertex by the middle was welded onto the lip's across it)
+  std::set<int> stitchable; for (int v : bv) if (!image.count(v)) if (auto f = map.find(v); f != map.end()) stitchable.insert(f->second);
   del.resize(E.f.size(), 0);
   const int removed = int(std::count(del.begin(), del.end(), 1));
   E.removeFaces(del);
@@ -184,7 +214,7 @@ QString Viewport::tMirrorReplace() {
     std::set<int> fixedV; for (auto& [v, u] : image) fixedV.insert(u);
     PtGrid OG(edge * 0.6); for (int v : openV) if (!copyV.count(v)) OG.add(E.pos[size_t(v)], v);
     std::vector<std::tuple<double, int, int>> cand;
-    for (int v : openV) { if (!copyV.count(v) || fixedV.count(v)) continue;
+    for (int v : openV) { if (!copyV.count(v) || fixedV.count(v) || !stitchable.count(v)) continue;
       const int u = OG.near(E.pos[size_t(v)], [&](int i) { return E.pos[size_t(i)]; }, [](int) { return true; }); if (u >= 0) cand.push_back({E.pos[size_t(v)].distanceTo(E.pos[size_t(u)]), v, u}); }
     std::sort(cand.begin(), cand.end()); std::map<int, int> to; std::set<int> taken;
     for (auto& [d, v, u] : cand) if (!taken.count(u)) { taken.insert(u); to[v] = u; }

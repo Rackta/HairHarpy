@@ -121,6 +121,18 @@ Gizmo::Handle Gizmo::pick(const Camera& cam, double W, double H, double mx, doub
   return {};
 }
 
+// the ball under the pointer (world direction from its centre): inside the ring — on its front, outside — on its rim
+Vec3 Gizmo::ballAt(double mx, double my) const {
+  double x = (mx - tbCx_) / tbR_, y = -(my - tbCy_) / tbR_; const double d2 = x * x + y * y; double z = 0;
+  if (d2 > 1) { const double l = std::sqrt(d2); x /= l; y /= l; } else z = std::sqrt(1 - d2);
+  return (tbR3_ * x + tbU3_ * y - tbD3_ * z).normalized();
+}
+bool Gizmo::inBall(const Camera& cam, double W, double H, double mx, double my) const {
+  if (mode != Mode::Rotate || lock[0] || lock[1] || lock[2]) return false;
+  Projector P(cam, W, H); const ScreenPt c = P.toScreen(pivot), r = P.toScreen(pivot + cam.right() * (1.15 * unit(cam, W, H)));
+  return std::hypot(mx - c.x, my - c.y) < std::hypot(r.x - c.x, r.y - c.y) - 7;
+}
+
 void Gizmo::begin(const Handle& h, const Camera& cam, double W, double H, double mx, double my) {
   active = h; p0_ = pivot; q0_ = quat; rot_ = Quat{}; mx0_ = mx; my0_ = my; axisK_ = -1;
   Ray r = rayAt(cam, mx, my, W, H);
@@ -135,6 +147,10 @@ void Gizmo::begin(const Handle& h, const Camera& cam, double W, double H, double
     } else if (ax.size() == 2) { int k = 3 - QString("XYZ").indexOf(ax[0]) - QString("XYZ").indexOf(ax[1]); hit0_ = planeHit(r, p0_, axisVec(k)).value_or(p0_); }
     else hit0_ = planeHit(r, p0_, cam.dir()).value_or(p0_);
   } else if (mode == Mode::Rotate) {
+    if (ax == "T") {                                       // (the ball: the point grabbed on it follows the pointer)
+      Projector P(cam, W, H); const ScreenPt c = P.toScreen(p0_), r = P.toScreen(p0_ + cam.right() * (1.15 * unit(cam, W, H)));
+      tbCx_ = c.x; tbCy_ = c.y; tbR_ = std::max(20.0, std::hypot(r.x - c.x, r.y - c.y)); tbR3_ = cam.right(); tbU3_ = cam.upVec(); tbD3_ = cam.dir();
+      tbV0_ = ballAt(mx, my); return; }
     rotAxis_ = ax == "E" ? -cam.dir() : axisVec(QString("XYZ").indexOf(ax[0]));
     Vec3 hp = planeHit(r, p0_, rotAxis_).value_or(p0_ + cam.right());
     u0_ = (hp - p0_).normalized();
@@ -164,6 +180,13 @@ Affine Gizmo::drag(const Camera& cam, double W, double H, double mx, double my, 
     d = lockRemove(d);
     if (shift && moveStep > 0) { Vec3 l = q0_.conj().rotate(d); l.x = std::round(l.x / moveStep) * moveStep; l.y = std::round(l.y / moveStep) * moveStep; l.z = std::round(l.z / moveStep) * moveStep; d = q0_.rotate(l); }   // (Shift — steps)
     M.t = d; pivot = p0_ + d;
+    return M;
+  }
+  if (mode == Mode::Rotate && ax == "T") {
+    const Vec3 v1 = ballAt(mx, my), ax3 = tbV0_.cross(v1); const double sn = ax3.length(), cs = tbV0_.dot(v1);
+    rot_ = sn > 1e-9 ? Quat::fromAxisAngle(ax3 * (1 / sn), std::atan2(sn, cs) * 1.5) : Quat{};   // (a little faster than the hand: a quarter turn from the middle to the ring's edge reads slow)
+    M = Affine::fromQuat(rot_); M.t = p0_ - M.lin(p0_);
+    quat = (rot_ * q0_).normalized();
     return M;
   }
   if (mode == Mode::Rotate) {

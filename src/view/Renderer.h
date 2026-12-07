@@ -66,7 +66,8 @@ private:
   VkPipeline makePipeline(VkPipelineLayout layout, const QString& vs, const QString& fs, VkPrimitiveTopology topo,
                           const VkVertexInputBindingDescription& bind, const VkVertexInputAttributeDescription* attrs, int nAttrs,
                           bool depthTest, bool depthWrite, bool blend, bool depthBias, bool lineWidthDynamic, bool colorWrite = true,
-                          int stencil = 0, VkCullModeFlags cull = VK_CULL_MODE_NONE);   // (stencil: 0 — none, 1 — writes 1, 2 — writes 0, 3 — drawn where it is 3, 4 — sets bit 2)
+                          int stencil = 0, VkCullModeFlags cull = VK_CULL_MODE_NONE,
+                          VkRenderPass pass = VK_NULL_HANDLE, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM);   // (pass / samples: another render pass than the window's — the screen outline's buffer)   // (stencil: 0 — none, 1 — writes 1, 2 — writes 0, 3 — drawn where it is 3, 4 — sets bit 2)
   GpuMesh uploadMesh(int itemId, const MeshDraw& d, const float color[4], const std::vector<LineVertex>* wire);
   void uploadLines(GpuLines& g, const LineBatch& b);
   void syncStatic();
@@ -178,6 +179,16 @@ private:
   VkRenderPass offPass_ = VK_NULL_HANDLE;
   bool ensureOff(int w, int h);
   void destroyOff();
+  // (06.12: the screen outline — the solid toon parts drawn first into a buffer of their own (outline_id.frag: depth, its slope, the
+  //  object, the line's width and colour), then the line drawn from it over each pane (outline_comp.frag); only while some part uses it)
+  struct LineBuf { VkImage color = VK_NULL_HANDLE, depth = VK_NULL_HANDLE; VkDeviceMemory colorM = VK_NULL_HANDLE, depthM = VK_NULL_HANDLE;
+                   VkImageView colorV = VK_NULL_HANDLE, depthV = VK_NULL_HANDLE; VkFramebuffer fb = VK_NULL_HANDLE; int w = 0, h = 0; } line_;
+  VkRenderPass linePass_ = VK_NULL_HANDLE; VkPipeline toonIdPipe_ = VK_NULL_HANDLE, outlineCompPipe_ = VK_NULL_HANDLE;
+  VkPipelineLayout compLayout_ = VK_NULL_HANDLE; VkDescriptorSetLayout compSetLayout_ = VK_NULL_HANDLE; VkDescriptorPool compPool_ = VK_NULL_HANDLE;
+  VkDescriptorSet compDs_ = VK_NULL_HANDLE; VkSampler nearest_ = VK_NULL_HANDLE;
+  bool ensureLine(int w, int h);
+  void destroyLine();
+  bool makeImage(int W, int H, VkFormat f, VkSampleCountFlagBits s, VkImageUsageFlags u, VkImageAspectFlags asp, VkImage& img, VkDeviceMemory& mem, VkImageView& view);
   struct Dead { Buf b; int frames; };
   std::vector<Dead> dead_;
 };

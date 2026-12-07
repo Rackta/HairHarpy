@@ -392,7 +392,8 @@ QString Viewport::ttDone(int m, const MeshEd& E_, const PolyMesh& src, const QSt
   auto vm = [&](int v) { return size_t(v) < vmap.size() ? vmap[size_t(v)] : -1; };
   // (PolyPen with a selection there: it stays as it was — what the pen made isn't picked instead)
   const bool penKeep = selKey && tool_ == "tpen" && topoMode != "object" && tsel_.id == m && (!tsel_.f.empty() || !tsel_.e.empty() || !tsel_.v.empty());
-  if (penKeep || (tool_ == "tpen" && selKey == 'f')) selKey = 0;   // (the polygon the pen made isn't picked: it would stand lit over the model being built)
+  // (06.12 rec, the author: "remove this auto-selection of the edge" — the edge a Ctrl+drag pulled out isn't picked either)
+  if (penKeep || (tool_ == "tpen" && (selKey == 'f' || selKey == 'e'))) selKey = 0;   // (the polygon the pen made isn't picked: it would stand lit over the model being built)
   if (!selKey && tsel_.id == m && (!tsel_.f.empty() || !tsel_.e.empty() || !tsel_.v.empty())) if (Item* it0 = scene_->item(m)) {
     auto T0 = topo::ttopo(baseSp(*it0)); const auto& P0 = baseSp(*it0)->pos; keepKey = tKey(); const bool same = baseSp(*it0).get() == &src;
     if (keepKey == 'f') for (int f : tsel_.f) { if (f < 0 || f >= T0->nf) continue; std::vector<Q> k; std::vector<int> ki; bool ok = same;
@@ -637,8 +638,11 @@ std::vector<Viewport::TTPt> Viewport::penFillPick(const QPointF& mp) const {
     auto o = [](std::pair<double, double> p, std::pair<double, double> q, std::pair<double, double> r) { return (q.first - p.first) * (r.second - p.second) - (q.second - p.second) * (r.first - p.first); };
     const double d1 = o(a, b, c), d2 = o(a, b, d), d3 = o(c, d, a), d4 = o(c, d, b), eps = 1e-6;
     return ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps)); };
-  auto holds = [&](std::vector<C> pick) { std::sort(pick.begin(), pick.end(), [&](const C& a, const C& b) { return std::atan2(a.y - mp.y(), a.x - mp.x()) < std::atan2(b.y - mp.y(), b.x - mp.x()); });
-    std::vector<std::pair<double, double>> poly; for (auto& c : pick) poly.push_back({c.x, c.y}); if (!insidePolygon(poly, mp.x(), mp.y())) return std::vector<C>{};
+  double near = 0; auto holds = [&](std::vector<C> pick) { std::sort(pick.begin(), pick.end(), [&](const C& a, const C& b) { return std::atan2(a.y - mp.y(), a.x - mp.x()) < std::atan2(b.y - mp.y(), b.x - mp.x()); });
+    std::vector<std::pair<double, double>> poly; for (auto& c : pick) poly.push_back({c.x, c.y});
+    if (!insidePolygon(poly, mp.x(), mp.y())) {   // (06.12 rec: Shift+RMB by the anchor just put, a little outside the gap — the gap still meant: within near px of its outline)
+      if (near <= 0) return std::vector<C>{}; double dm = 1e300; for (size_t i = 0; i < poly.size(); i++) { const auto a = poly[i], b = poly[(i + 1) % poly.size()]; double t; dm = std::min(dm, segDistT(mp.x(), mp.y(), a.first, a.second, b.first, b.second, &t)); }
+      if (dm > near) return std::vector<C>{}; }
     for (auto& q : mids) if (insidePolygon(poly, q.first, q.second)) return std::vector<C>{};   // (over a polygon there is)
     double gx = 0, gy = 0; for (auto& p : poly) { gx += p.first; gy += p.second; } gx /= double(poly.size()); gy /= double(poly.size());
     for (size_t i = 0; i < poly.size(); i++) { const auto a = poly[i], b = poly[(i + 1) % poly.size()];
@@ -648,6 +652,7 @@ std::vector<Viewport::TTPt> Viewport::penFillPick(const QPointF& mp) const {
         for (size_t j = 0; j < fp.size(); j++) if (cross(a, b, fp[j], fp[(j + 1) % fp.size()])) return std::vector<C>{}; } }
     for (auto& c : cs) { bool in = false; for (auto& p : pick) if (&p != &c && p.x == c.x && p.y == c.y) in = true; if (!in && insidePolygon(poly, c.x, c.y)) return std::vector<C>{}; }   // (a point inside it)
     return pick; };
+  for (int pass = 0; pass < 2; pass++) { near = pass ? 30.0 : 0.0;   // (first a pick holding the pointer; none — one the pointer is next to)
   for (size_t k : {size_t(4), size_t(3)}) {
     if (cs.size() < k) continue;
     std::vector<C> best; double bs = 1e300; const size_t n = cs.size();
@@ -656,6 +661,7 @@ std::vector<Viewport::TTPt> Viewport::penFillPick(const QPointF& mp) const {
       for (size_t i = start; i < n; i++) { idx[depth] = int(i); rec(i + 1, depth + 1); } };
     rec(0, 0);
     if (!best.empty()) { std::vector<TTPt> out; for (auto& c : best) out.push_back(c.p); return out; }
+  }
   }
   return {};
 }
@@ -1071,6 +1077,7 @@ QString Viewport::chainApply(bool commitIt) {
     if (!tg.empty()) { const Affine M = meshmods::meshMatrix(*scene_, *it), Mi = M.inverse();
       for (int v : C.verts) { const Vec3 p = M.apply(P[size_t(v)]); double bd = 1e300; Vec3 best = p; for (auto& b : tg) { double d; auto q = b->closest(p, nullptr, &d); if (q && d < bd) { bd = d; best = *q; } } P[size_t(v)] = Mi.apply(best); } }
   }
+  if (tset.sym) symApply(symSet(C.m, C.base), P, C.verts, C.base);   // (07.12 rec: Symmetry — the chain's twins off it follow mirrored; one on the plane kept on it)
   topoLive(C.m, P);
   if (commitIt) { topoWrite(C.m, baseSp(*it)); scene_->revision++; commit(false); emit topoState(); }
   ttTouch();
@@ -1247,12 +1254,20 @@ bool Viewport::topoToolMove(const QPointF& mp, Qt::KeyboardModifiers mods) {
       auto h = planeHit(ray(mp), M.apply(tt_.ec.a[size_t(tt_.eca)]), cam_.dir()); if (!h) return true;
       Vec3 w = *h; if (tset.snap) w = ttSnapW(w, m);   // (Snap: onto the references where it is seen; off — free, in the view's plane)
       if (ttools.chainAnchor == "surface") if (auto sr = tPick(mp, {m})) w = sr->point;   // (the option "On the mesh": the anchor laid on the mesh under the pointer)
-      tt_.ec.a[size_t(tt_.eca)] = Mi.apply(w); chainApply(false); return true;
+      { const Vec3 was = tt_.ec.a[size_t(tt_.eca)], now = Mi.apply(w); tt_.ec.a[size_t(tt_.eca)] = now;
+        // (07.12 rec: Symmetry — the anchor across the plane follows mirrored; one on the plane stays on it)
+        if (tset.sym && !tt_.ec.base.empty()) { const SymSet S = symSet(m, tt_.ec.base);
+          if (!S.T.empty() && !S.radial) { const Affine& Tm = S.T.front(); auto& A = tt_.ec.a; double span = 0; for (size_t k = 1; k < A.size(); k++) span += A[k].distanceTo(A[k - 1]);
+            const double near = std::max(S.tol, span / std::max<size_t>(1, A.size()) * 0.35);
+            if (Tm.apply(was).distanceTo(was) <= near) { for (auto& [c, n] : S.planes) A[size_t(tt_.eca)] = A[size_t(tt_.eca)] - n * (A[size_t(tt_.eca)] - c).dot(n); }
+            else { int tw = -1; double bd = near; const Vec3 mw = Tm.apply(was); for (size_t k = 0; k < A.size(); k++) if (int(k) != tt_.eca) if (const double d = A[k].distanceTo(mw); d < bd) { bd = d; tw = int(k); }
+              if (tw >= 0) A[size_t(tw)] = Tm.apply(A[size_t(tt_.eca)]); } } } }
+      chainApply(false); return true;
     }
     if (tt_.drag == 8) {
-      const double wpp = worldPerPixelAt(tt_.ref), off0 = (tool_ == "tinset" ? ttools.insOffset : ttools.bevOffset) + (mp.x() - tt_.press.x()) * wpp, off = tool_ == "tinset" || tt_.bevEdges ? std::max(0.0, off0) : off0;   // (Extrude: to the left past 0 — inward)
+      const double wpp = worldPerPixelAt(tt_.ref), off0 = (tool_ == "tinset" ? ttools.insOffset : tt_.bevEdges ? ttools.bevBevel : ttools.bevOffset) + (mp.x() - tt_.press.x()) * wpp, off = tool_ == "tinset" || tt_.bevEdges ? std::max(0.0, off0) : off0;   // (Extrude: to the left past 0 — inward)
       tt_.delta = Vec3(off, 0, 0); bevelApply(m, off, tool_ == "tinset");
-      ui::hud(tr("%1: %2").arg(tool_ == "tinset" ? tr("Inset") : tr("Extrude")).arg(off, 0, 'g', 3)); return true;
+      ui::hud(tr("%1: %2").arg(tool_ == "tinset" ? tr("Inset") : tt_.bevEdges ? tr("Bevel width") : tr("Extrude")).arg(off, 0, 'g', 3)); return true;
     }
     return true;
   }
@@ -1340,23 +1355,55 @@ bool Viewport::topoToolRelease(const QPointF& mp) {
   if (kind == 2 && !tt_.moved) { penDelete(tt_.pressPt, tt_.pressF); return true; }
   if (kind == 1 && tt_.moved) {                                    // (the pen's drag ended: a vertex let go on another — welded)
     { // (each moved vertex let go on another — a vertex, an edge or a polygon dragged — welded to it; onto a vertex of its
-      // own polygons only when put right onto it (a sliver collapsed on purpose — not an edge folded by a drag passing near), not onto one hidden behind the surface)
-      Projector P = projector(); const auto W = ttWorld(m); std::set<int> mv(tt_.verts.begin(), tt_.verts.end()); std::vector<int> to(W.size(), -1); int n = 0;
-      const PolyMesh& B0 = *baseOf(*it); std::map<int, std::set<int>> own; std::vector<char> used(W.size(), 0);
+      // own sides only when put right onto it (a sliver collapsed on purpose — not an edge folded by a drag passing near), not onto one hidden behind the surface)
+      Projector P = projector(); const auto W = ttWorld(m); std::set<int> mv(tt_.verts.begin(), tt_.verts.end()); std::vector<int> to(W.size(), -1); int n = 0; lastDropInfo_.clear();
+      const PolyMesh& B0 = *baseOf(*it); std::map<int, std::set<int>> edgeNb; std::vector<char> used(W.size(), 0);
+      // (07.12 rec, notes 7 and 10: the drag's own vertex at rest and where the drag put it before Snap — Snap laid it on the
+      //  reference under the pointer, at the mouth the inside deep behind the lip, and the vertex it was let go on counted
+      //  as far; and the radius narrowed by its own sides measured after the move, so 8 px shrank to 3)
+      const Affine Mw = meshmods::meshMatrix(*scene_, *it); const Vec3 dl = Mw.inverse().lin(tt_.delta);
+      auto restW = [&](int v) { return size_t(v) < tt_.base.size() ? Mw.apply(tt_.base[size_t(v)]) : W[size_t(v)]; };
+      auto dragW = [&](int v) { return size_t(v) < tt_.base.size() ? Mw.apply(tt_.base[size_t(v)] + dl) : W[size_t(v)]; };
       const std::vector<char> hidF = meshmods::hiddenFaces(*it, B0);   // (a hidden polygroup's vertices: not welded onto)
       for (int fi = 0; fi < B0.faceCount(); fi++) { const int s0 = B0.faceStart[size_t(fi)], e0 = B0.faceStart[size_t(fi) + 1]; bool has = false; const bool vis = hidF.empty() || !hidF[size_t(fi)];
         for (int k = s0; k < e0; k++) { const int x = B0.faceVerts[size_t(k)]; if (vis && size_t(x) < used.size()) used[size_t(x)] = 1; if (mv.count(x)) has = true; }
-        if (has) for (int k = s0; k < e0; k++) for (int k2 = s0; k2 < e0; k2++) if (mv.count(B0.faceVerts[size_t(k)])) own[B0.faceVerts[size_t(k)]].insert(B0.faceVerts[size_t(k2)]); }
+        if (has) for (int k = s0; k < e0; k++) { const int x = B0.faceVerts[size_t(k)]; if (!mv.count(x)) continue;
+          edgeNb[x].insert(B0.faceVerts[size_t(k == s0 ? e0 - 1 : k - 1)]); edgeNb[x].insert(B0.faceVerts[size_t(k + 1 == e0 ? s0 : k + 1)]); } }
       auto seen = [&](const Vec3& p) { return ttSeen(p, m); };   // (not one behind the surface — its own or a reference's)
+      // (an open edge's vertex — the rim drawn over everything, what a seam is stitched to — near in space: welded onto though
+      //  its own lip hangs over it, as the upper lip over the mouth's slit; 07.12 rec, note 7)
+      std::vector<char> openV(W.size(), 0); { std::map<std::pair<int, int>, int> ec;
+        for (int fi = 0; fi < B0.faceCount(); fi++) { const int s0 = B0.faceStart[size_t(fi)], e0 = B0.faceStart[size_t(fi) + 1];
+          for (int k = s0; k < e0; k++) { const int a = B0.faceVerts[size_t(k)], c = B0.faceVerts[size_t(k + 1 == e0 ? s0 : k + 1)]; ec[{std::min(a, c), std::max(a, c)}]++; } }
+        for (auto& [e, c] : ec) if (c == 1) { if (size_t(e.first) < openV.size()) openV[size_t(e.first)] = 1; if (size_t(e.second) < openV.size()) openV[size_t(e.second)] = 1; } }
+      // (07.12 rec: the polygons the dragged vertex takes along lie over what it is let go on — the lower lip's quad pulled up
+      //  over the upper lip's vertex tucked in its crease: that vertex counted hidden, not welded, nothing asked. They no
+      //  longer hide it; the rest of the mesh and the references as before)
+      auto seenDrop = [&](const Vec3& p, int v, int tgt) {   // (tgt: the vertex let go on — its own polygons round it don't hide it either)
+        if (seen(p)) return true;
+        auto b = bvhOf(m, false); if (!b || !it->poly) return false;
+        const double big = it->poly->bounds().size().length(), tol = std::max(1e-6, big * 1e-3);
+        const Vec3 o = cam_.ortho() ? p - cam_.dir() * (big * 10) : cam_.pos; const double L = o.distanceTo(p); if (L <= tol) return true; const Vec3 d = (p - o) * (1.0 / L);
+        const int tw = size_t(v) < tt_.symPairs.size() ? tt_.symPairs[size_t(v)] : -1; double t0 = 0;
+        for (int k = 0; k < 24; k++) { const auto h = b->ray(o + d * t0, d, L - tol - t0); if (!h) break; bool mine = false;
+          for (int j = 0; j < 3; j++) { const int x = int(b->idx[size_t(h->second) * 3 + size_t(j)]); if (mv.count(x) || x == tw || x == tgt) mine = true; }
+          if (!mine) { lastDropInfo_ += QString("[own tri %1: %2 %3 %4 at %5 of %6] ").arg(h->second).arg(b->idx[size_t(h->second) * 3]).arg(b->idx[size_t(h->second) * 3 + 1]).arg(b->idx[size_t(h->second) * 3 + 2]).arg(t0 + h->first, 0, 'g', 4).arg(L, 0, 'g', 4); return false; } t0 += h->first + tol * 0.01; if (t0 >= L - tol) break; }
+        const double tolR = std::max(big * 0.01, worldPerPixelAt(p) * 4);
+        for (auto& [id, t] : scene_->items) if (id != m && t.type == ItemType::IMesh && t.poly && scene_->isVisible(t)) if (auto rb = bvhOf(id, true); rb && rb->ray(o, d, L - tolR)) { lastDropInfo_ += QString("[ref %1 tolR %2] ").arg(id).arg(tolR, 0, 'g', 3); return false; }
+        return true; };
       std::vector<std::pair<Vec3, Vec3>> doubt, doubtMir; std::set<int> doubtTo;   // (within the weld radius but not for sure — its own polygon's vertex, one behind the surface, past the narrowed radius: asked)
       const size_t cpN = it->poly && !B0.pos.empty() && it->poly->pos.size() > B0.pos.size() && it->poly->pos.size() % B0.pos.size() == 0 ? B0.pos.size() : 0;   // (the copies after its own vertices)
       std::vector<std::pair<int, Vec3>> onCopy;
-      for (int v : tt_.verts) { if (size_t(v) >= W.size()) continue; int target = -1; ScreenPt sv = P.toScreen(W[size_t(v)]); const auto& ov = own[v];
+      for (int v : tt_.verts) { if (size_t(v) >= W.size()) continue; int target = -1; ScreenPt sv = P.toScreen(W[size_t(v)]); const auto& ov = edgeNb[v];   // (its own sides only: a polygon's far corner is welded onto as any vertex — a quad folded to a triangle on purpose)
+        const Vec3 pv = dragW(v); auto nearW = [&](size_t w, double lim) { return W[w].distanceTo(W[size_t(v)]) <= lim || W[w].distanceTo(pv) <= lim; };
+        const ScreenPt sp = P.toScreen(pv); auto scr = [&](const ScreenPt& s) { double d = std::hypot(s.x - sv.x, s.y - sv.y); if (sp.z < 1) d = std::min(d, std::hypot(s.x - sp.x, s.y - sp.y)); return d; };   // (on screen: from where it lies or where the pointer let it go)
         // (the weld radius no wider than about half its shortest side on the screen: small parts — an eyelid, a nostril — not
         // welded to their own neighbours that happen to lie within it)
-        double bd = ttools.penWeld; for (int w : ov) if (w != v && size_t(w) < W.size()) { const ScreenPt s = P.toScreen(W[size_t(w)]); if (s.z < 1) bd = std::min(bd, std::max(3.0, 0.45 * std::hypot(s.x - sv.x, s.y - sv.y))); }
+        double bd = ttools.penWeld; { const ScreenPt sr = P.toScreen(restW(v)); for (int w : ov) if (w != v && size_t(w) < W.size()) { const ScreenPt s = P.toScreen(restW(w)); if (s.z < 1 && sr.z < 1) bd = std::min(bd, std::max(3.0, 0.45 * std::hypot(s.x - sr.x, s.y - sr.y))); } }   // (its sides as they were before the drag)
         const double far4 = ttools.penWeld * 6 * worldPerPixelAt(W[size_t(v)]);   // (near in space too: not one on the far side of the mesh lined up with it)
-        for (size_t w = 0; w < W.size(); w++) { if (mv.count(int(w)) || !used[w]) continue; ScreenPt s = P.toScreen(W[w]); const double d = std::hypot(s.x - sv.x, s.y - sv.y); if (s.z < 1 && d < (ov.count(int(w)) ? std::min(bd, 4.0) : bd) && W[w].distanceTo(W[size_t(v)]) <= far4 && seen(W[w])) { bd = d; target = int(w); } }
+        for (size_t w = 0; w < W.size(); w++) { if (mv.count(int(w)) || !used[w]) continue; ScreenPt s = P.toScreen(W[w]); const double d = scr(s); if (s.z < 1 && d < (ov.count(int(w)) ? std::min(bd, 4.0) : bd) && nearW(w, far4) && (openV[w] || seenDrop(W[w], v, int(w)))) { bd = d; target = int(w); } }
+        { int cw = -1; double cdd = 1e9; for (size_t w = 0; w < W.size(); w++) { if (mv.count(int(w)) || !used[w]) continue; const ScreenPt s = P.toScreen(W[w]); const double d = scr(s); if (s.z < 1 && d < cdd) { cdd = d; cw = int(w); } }   // (tests: why it was or wasn't welded)
+          if (cw >= 0) lastDropInfo_ += QString("v%1 bd %2 near %3 d %4 3d %5/%6 far4 %7 edge %8 seen %9 seenDrop %10 -> %11; ").arg(v).arg(bd, 0, 'f', 1).arg(cw).arg(cdd, 0, 'f', 1).arg(W[size_t(cw)].distanceTo(W[size_t(v)]), 0, 'g', 3).arg(W[size_t(cw)].distanceTo(pv), 0, 'g', 3).arg(far4, 0, 'g', 3).arg(int(ov.count(cw))).arg(int(seen(W[size_t(cw)]))).arg(int(seenDrop(W[size_t(cw)], v, cw))).arg(target); }
         if (target >= 0) { to[size_t(v)] = target; n++; continue; }
         if (sv.z >= 1) continue;
         if (cpN) {   // (none of its own: a vertex of the mesh's Array / symmetry copies near it — put right onto it, not welded: a copy is not the mesh's own)
@@ -1366,7 +1413,7 @@ bool Viewport::topoToolRelease(const QPointF& mp) {
           if (ct >= 0) { onCopy.push_back({v, CP[size_t(ct)]}); continue; } }
         double dd = ttools.penWeld; int maybe = -1;
         const double near3 = ttools.penWeld * 2 * worldPerPixelAt(W[size_t(v)]);   // (near in space too: not one on the far side of the mesh that only lines up with it on the screen)
-        for (size_t w = 0; w < W.size(); w++) { if (mv.count(int(w)) || !used[w]) continue; const ScreenPt s = P.toScreen(W[w]); const double d = std::hypot(s.x - sv.x, s.y - sv.y); if (s.z < 1 && d < dd && (!ov.count(int(w)) || d < 8) && W[w].distanceTo(W[size_t(v)]) <= near3) { dd = d; maybe = int(w); } }   // (its own polygon.s vertex: asked only when put close onto it)
+        for (size_t w = 0; w < W.size(); w++) { if (mv.count(int(w)) || !used[w]) continue; const ScreenPt s = P.toScreen(W[w]); const double d = scr(s); if (s.z < 1 && d < dd && (!ov.count(int(w)) || d < 8) && nearW(w, near3)) { dd = d; maybe = int(w); } }   // (its own polygon.s vertex: asked only when put close onto it)
         if (maybe >= 0 && !doubtTo.count(maybe)) { doubt.push_back({W[size_t(v)], W[size_t(maybe)]}); doubtTo.insert(maybe);
           const auto& Sp = tt_.symPairs;   // (Symmetry: the twins' weld asked with it — welded together on Weld)
           if (size_t(v) < Sp.size() && size_t(maybe) < Sp.size()) { const int pv = Sp[size_t(v)], pt = Sp[size_t(maybe)];
@@ -1441,8 +1488,9 @@ bool Viewport::topoToolRelease(const QPointF& mp) {
     return true;
   }
   if (kind == 8) {
-    if (!tt_.moved) { bevelApply(m, tool_ == "tinset" ? ttools.insOffset : ttools.bevOffset, tool_ == "tinset"); }
-    else { (tool_ == "tinset" ? ttools.insOffset : ttools.bevOffset) = tt_.delta.x; saveModelPrefs(); }
+    double& keep = tool_ == "tinset" ? ttools.insOffset : tt_.bevEdges ? ttools.bevBevel : ttools.bevOffset;   // (edges: the Bevel slider is the loop's width)
+    if (!tt_.moved) { bevelApply(m, keep, tool_ == "tinset"); }
+    else { keep = tt_.delta.x; saveModelPrefs(); }
     const Item* ci = scene_->item(m); const bool made = ci && baseSp(*ci) != tt_.before;                  // (nothing made — every try refused: no undo step, no edit to make again)
     tt_.before.reset();
     if (!made) { ui::hud({}); ttTouch(); return true; }
@@ -1730,6 +1778,10 @@ QString Viewport::testFreePoint(const QPointF& mp) {
 
 namespace hm {
 // (checks) the vertices of mesh m close on screen to another one not welded with it — pairs, their screen points
+QString Viewport::testVertScreen(int m, int v) {
+  const Item* it = scene_->item(m); if (!it) return "no mesh"; const auto W = ttWorld(m); if (v < 0 || size_t(v) >= W.size()) return QString("%1 none").arg(v);
+  const ScreenPt s = projector().toScreen(W[size_t(v)]); return QString("%1(%2,%3) z %4 at %5 %6 %7").arg(v).arg(s.x, 0, 'f', 1).arg(s.y, 0, 'f', 1).arg(s.z, 0, 'f', 4).arg(W[size_t(v)].x).arg(W[size_t(v)].y).arg(W[size_t(v)].z);
+}
 QString Viewport::testNearVerts(int m, double px) {
   const Item* it = scene_->item(m); if (!it) return "no mesh"; Projector P = projector(); const auto W = ttWorld(m); QStringList o; const PolyMesh& B = *(it->base ? it->base : it->poly);
   std::vector<char> used(W.size(), 0); for (int v : B.faceVerts) if (size_t(v) < used.size()) used[size_t(v)] = 1;
@@ -1796,6 +1848,14 @@ QString Viewport::testReplace(double x, double r) {
   std::vector<int> fs; int there = 0; const Vec3 pm(-B.pos[size_t(pv)].x, B.pos[size_t(pv)].y, B.pos[size_t(pv)].z); for (size_t f = 0; f < E.f.size(); f++) { if (E.center(int(f)).distanceTo(B.pos[size_t(pv)]) < r) fs.push_back(int(f)); if (E.center(int(f)).distanceTo(pm) < r) there++; }
   setTopoMode("poly", true); tselApply(m, fs, "set", 'f'); ttools.mirType = "mirror"; ttools.mirAxis = 0; ttools.mirReplace = true;
   return QString("%1 picked (%5 there) round %2 %3 %4 → ").arg(fs.size()).arg(B.pos[size_t(pv)].x).arg(B.pos[size_t(pv)].y).arg(B.pos[size_t(pv)].z).arg(there) + tMirrorMesh() + " · " + ui::lastToast() + " · " + lastReplaceInfo_;
+}
+// (checks) Mirror → Replace of the active mesh's polygons on one side of X = 0 (sign: +1 the +X side), as a Fill of a half
+QString Viewport::testReplaceHalf(int sign) {
+  const int m = topoMesh(); Item* it = m >= 0 ? scene_->item(m) : nullptr; if (!it) return "no mesh";
+  const PolyMesh& B = *baseOf(*it); MeshEd E = MeshEd::from(B); std::vector<int> fs;
+  for (size_t f = 0; f < E.f.size(); f++) if (E.center(int(f)).x * sign > 0) fs.push_back(int(f));
+  setTopoMode("poly", true); tselApply(m, fs, "set", 'f'); ttools.mirType = "mirror"; ttools.mirAxis = 0; ttools.mirReplace = true;
+  return QString("%1 picked → ").arg(fs.size()) + tMirrorMesh() + " · " + ui::lastToast() + " · " + lastReplaceInfo_;
 }
 }  // namespace hm
 

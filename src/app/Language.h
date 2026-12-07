@@ -6,6 +6,7 @@
 // no build, no Qt Linguist release step — or a .qm made from it. It is used instead of the built-in one of that language,
 // and a language the program doesn't have yet is listed from it ("your translation").
 #pragma once
+#include <QHash>
 #include <QString>
 #include <vector>
 
@@ -23,6 +24,10 @@ QString current();                         // the saved choice ("en" — none)
 void setCurrent(const QString& code);
 bool translated(const QString& code);      // its translation has anything in it yet (English: always)
 void install(QCoreApplication& app);       // the saved language's translations — before any window is made
+
+// (07.12) the program's English strings → their translation into a language (its volunteer's .ts, else the built-in .ts;
+// none — empty): what the translation under the pointer (F1) looks up before it asks the internet
+QHash<QString, QString> phrases(const QString& code);
 
 QString userDir();                         // Documents/HairHarpy Translations
 // a volunteer's file for a language: Documents/HairHarpy Translations/hairharpy_<code>.ts — every string of the program,

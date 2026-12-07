@@ -73,6 +73,7 @@ if(WIN32)
 endif()
 if(WIN32)
   target_link_libraries(HairHarpy PRIVATE winmm)   # (PlaySound: the achievements' chime, the confetti's arpeggio)
+  target_link_libraries(HairHarpy PRIVATE crypt32)   # (DPAPI: a translation service's key kept encrypted for this Windows user - 07.12)
 endif()   # (Network: the live bridge to Blender / Maya on 127.0.0.1)
 
 # console check of the core (no GPU): hm_selftest <project.hairmesh>
@@ -123,7 +124,8 @@ endforeach()
 
 # GLSL -> SPIR-V at build time, embedded as Qt resources (:/shaders/<name>.spv)
 set(SHADER_SOURCES shaders/mesh.vert shaders/mesh.frag shaders/line.vert shaders/line.frag
-                   shaders/point.vert shaders/point.frag shaders/mesh_tex.vert shaders/mesh_tex.frag shaders/toon.frag shaders/toon_outline.vert shaders/toon_outline.frag)
+                   shaders/point.vert shaders/point.frag shaders/mesh_tex.vert shaders/mesh_tex.frag shaders/toon.frag shaders/toon_outline.vert shaders/toon_outline.frag
+                   shaders/outline_id.frag shaders/outline_comp.vert shaders/outline_comp.frag)
 set(SPV_FILES)
 foreach(src ${SHADER_SOURCES})
   get_filename_component(name ${src} NAME)
@@ -139,7 +141,8 @@ qt_add_resources(HairHarpy shaders PREFIX / BASE ${CMAKE_CURRENT_BINARY_DIR} FIL
 # HairHarpy Toon's export: the shading core (one text for every engine) and the templates for Unreal, the website, Unity (:/toon/...)
 qt_add_resources(HairHarpy toonsrc PREFIX /toon BASE shaders FILES shaders/toon_core.glsl)
 qt_add_resources(HairHarpy toontpl PREFIX /toon BASE resources/toon FILES resources/toon/README.md resources/toon/hh_toon.js
-                 resources/toon/hh_toon_import.py resources/toon/HHToon.shader resources/toon/HHToonImporter.cs)
+                 resources/toon/hh_toon_import.py resources/toon/HHToon.shader resources/toon/HHToonImporter.cs
+                 resources/toon/HHToonScreenOutline.shader resources/toon/HHToonScreenOutline.cs)
 # the pictures the HTML version embedded (tool icons, Mara, achievements, the puzzle): :/img/<name>.<ext>
 file(GLOB HM_IMAGES CONFIGURE_DEPENDS resources/images/*)
 qt_add_resources(HairHarpy images PREFIX /img BASE resources/images FILES ${HM_IMAGES})
@@ -155,6 +158,12 @@ qt_add_resources(HairHarpy faq PREFIX /faq BASE resources/faq FILES resources/fa
 qt_add_resources(HairHarpy supporters PREFIX /supporters BASE resources/supporters FILES resources/supporters/supporters.json)
 # the braid presets made of the author's own segments (Leaf, Beads — 29.11): own-type templates shipped with the program
 qt_add_resources(HairHarpy braids PREFIX /braids BASE resources/braids FILES resources/braids/leaf.json resources/braids/beads.json)
+# translation under the pointer (F1): the program's own machine translation of its strings, a language a file - :/mtr/<code>.json,
+# {"English": "translation"}; made from the sources each release (07.12), a volunteer's translation goes before it
+file(GLOB HM_MTR CONFIGURE_DEPENDS resources/mtr/*.json)
+if(HM_MTR)
+  qt_add_resources(HairHarpy mtr PREFIX /mtr BASE resources/mtr FILES ${HM_MTR})
+endif()
 # the interface's translations (GitHub #5): translations/hairharpy_<code>.ts — made / brought up to date from the sources by
 # `cmake --build <dir> --target update_translations` (lupdate), translated in Qt Linguist; built into the exe as
 # :/i18n/hairharpy_<code>.qm, with Qt's own qtbase_<code>.qm (its standard dialogs). A new language: its .ts here and a line

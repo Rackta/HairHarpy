@@ -33,6 +33,7 @@
 #include "app/ViewWindow.h"
 #include "app/ViewFrame.h"
 #include "app/Extras.h"
+#include <QTextBrowser>
 #include <QComboBox>
 #include <QToolBar>
 #include <QDockWidget>
@@ -53,6 +54,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include "app/ConvertPanel.h"
+#include "app/HoverTranslate.h"
 #include "app/Outliner.h"
 #include "app/PropsPanel.h"
 #include "app/Scheme.h"
@@ -374,6 +376,7 @@ void MainWindow::buildUi(QVulkanInstance* vk) {
         auto* th = new QHBoxLayout(tb); th->setContentsMargins(6, 2, 3, 2); th->setSpacing(2); auto* tl = new QLabel(title); tl->setAttribute(Qt::WA_TransparentForMouseEvents); th->addWidget(tl); th->addStretch(1); connect(d, &QDockWidget::windowTitleChanged, tl, &QLabel::setText);
         auto tbtn = [&](const QString& t, const QString& tip) { auto* b = new QToolButton; b->setText(t); b->setToolTip(tip); b->setCursor(Qt::PointingHandCursor); th->addWidget(b); return b; };
         auto* hq = tbtn("?", tr("About this panel")); hq->setVisible(!helpOf(body).isEmpty() || QByteArray(obj) == "pdSettings");
+        hq->setProperty("helpBody", QVariant::fromValue<QObject*>(body)); hq->setProperty("helpTitle", title);   // (07.12: F1's translation reads the notes this ? shows)
         connect(hq, &QToolButton::clicked, this, [this, hq, body, title] { showPanelHelp(this, hq, title, helpOf(body)); });
         auto* fl = tbtn(QString::fromUtf8("❐"), tr("Float / dock (or drag the title; double click)")); connect(fl, &QToolButton::clicked, d, [d] { d->setFloating(!d->isFloating()); });
         auto* cl = tbtn(QString::fromUtf8("✕"), tr("Close (back through ▦ Panels)")); connect(cl, &QToolButton::clicked, d, [d] { d->close(); });
@@ -673,7 +676,8 @@ QWidget* MainWindow::buildTopBar() {
   dispTopo_ = makeTopoDisplay(this, viewport_, &scene_, [this] { return scene_.fileRaw.value("settings").toObject().value("view").toObject(); }, [this](const QString& k, const QJsonValue& v) { setViewSetting(k, v); });
   // (the interface size: its own popup under the button, in place of Display)
   { auto* pop = new QFrame(this, Qt::Popup); pop->setObjectName("ifBar"); pop->setStyleSheet("#ifBar{background:#262626;border:1px solid #555;border-radius:6px}");
-    auto* ph = new QHBoxLayout(pop); ph->setContentsMargins(10, 6, 10, 6); ph->addWidget(uiScaleControl()); pop->hide();
+    auto* ph = new QVBoxLayout(pop); ph->setContentsMargins(10, 6, 10, 8); ph->setSpacing(8); ph->addWidget(uiScaleControl());
+    ph->addWidget(hovertr::settingsRow(pop)); pop->hide();   // (07.12: F1 — the translation under the pointer, off by default)
     connect(dispBtn_, &QPushButton::clicked, this, [this, pop] { if (pop->isVisible()) { pop->hide(); return; } pop->adjustSize(); pop->move(dispBtn_->mapToGlobal(QPoint(0, dispBtn_->height() + 4))); pop->show(); }); }
   return bar;
 }
@@ -1029,6 +1033,7 @@ void MainWindow::runAction(const QString& id) {
 #ifdef HM_DEVTOOLS
   if (dev_) dev_->event("action", {{"id", id}});   // (development: the session's record)
 #endif
+  if (id == "hoverTranslate") { hovertr::trigger(); return; }   // (from a pie of one's own — the key itself is taken before)
   if (id.startsWith("c:")) {
     if (ui::Keymap::get().triggerCustom(id)) return;
     // (a button of a tool's options, that tool not in use: its options made for a moment, the button pressed, the tool back)
@@ -2198,6 +2203,50 @@ static QString curveStatOf(const Scene& sc, const CurveCache& cc, int g) {
 // (checks: the braids' build times, a wall's root on a connector, a lock's curves' kinks) — apart from runEvents, whose
 // loop is at the compiler's limit of blocks
 bool MainWindow::checkEvent(const QStringList& w, QStringList& log) {
+    // hovertr <x,y | text> [lang]: what F1 would translate there — a place of the main window, or the first visible button / label
+    // with that text (_ for spaces); its ready translation (no internet: lines waiting for Google show as "3:?")
+    if (w.size() >= 2 && w[0] == "hovertr") {
+      QPoint g; const QStringList xy = w[1].split(',');
+      if (xy.size() == 2 && !xy[0].isEmpty() && xy[0][0].isDigit()) g = mapToGlobal(QPoint(xy[0].toInt(), xy[1].toInt()));
+      else { const QString t = QString(w[1]).replace('_', ' '); QWidget* hit = nullptr;
+        for (QWidget* x : findChildren<QWidget*>()) { if (!x->isVisible()) continue;
+          const QString s = qobject_cast<QAbstractButton*>(x) ? static_cast<QAbstractButton*>(x)->text() : qobject_cast<QLabel*>(x) ? static_cast<QLabel*>(x)->text() : QString();
+          if (s == t) { hit = x; break; } }
+        if (!hit) { log << "hovertr: no visible widget with the text " + t; return true; }
+        g = hit->mapToGlobal(hit->rect().center()); }
+      QWidget* at = nullptr; if (!(xy.size() == 2 && !xy[0].isEmpty() && xy[0][0].isDigit())) at = QApplication::widgetAt(g);
+      for (QWidget* x : findChildren<QWidget*>()) if (x->isVisible() && x->rect().contains(x->mapFromGlobal(g)) && (qobject_cast<QAbstractButton*>(x) || qobject_cast<QLabel*>(x))) {
+        const QString s = qobject_cast<QAbstractButton*>(x) ? static_cast<QAbstractButton*>(x)->text() : static_cast<QLabel*>(x)->text();
+        if (s == QString(w[1]).replace('_', ' ')) { at = x; break; } }
+      log << "hovertr " + w[1] + ": " + hovertr::probe(g, w.value(2), at); return true; }
+    if (w.size() >= 4 && w[0] == "hovertrshot") {   // hovertrshot <plaque|warn|row|picker> <png> <x,y | text> [lang / search]
+      QPoint g; const QStringList xy = w[3].split(',');
+      if (xy.size() == 2 && !xy[0].isEmpty() && xy[0][0].isDigit()) g = mapToGlobal(QPoint(xy[0].toInt(), xy[1].toInt()));
+      else { const QString t = QString(w[3]).replace('_', ' ');
+        for (QWidget* x : findChildren<QWidget*>()) if (x->isVisible()) if (auto* b = qobject_cast<QAbstractButton*>(x); b && b->text() == t) { g = b->mapToGlobal(b->rect().center()); break; } }
+      log << "hovertrshot " + w[1] + ": " + hovertr::shot(w[1], w[2], g, QString(w.value(4)).replace('_', ' ')); return true; }
+    if (w.size() >= 1 && w[0] == "hovertrhelp") {   // hovertrhelp [lang]: every visible ? button and the FAQ's text, as F1 reads them
+      int n = 0;
+      for (QWidget* t : QApplication::topLevelWidgets()) for (auto* b : t->findChildren<QAbstractButton*>()) if (b->isVisible() && b->text() == "?" && n < 4) { n++;
+        log << "hovertrhelp ? " + hovertr::probe(b->mapToGlobal(b->rect().center()), w.value(1), b).left(400); }
+      extras::openFaqAt(this, scene_.room, "Save"); for (int i = 0; i < 5; i++) QApplication::processEvents();
+      for (QWidget* t : QApplication::topLevelWidgets()) if (t->isVisible()) if (auto* tb = t->findChild<QTextBrowser*>(); tb && tb->isVisible() && t->windowTitle() == tr("FAQ")) {
+        for (int y : {30, 90, 160}) log << QString("hovertrhelp faq y%1 ").arg(y) + hovertr::probe(tb->viewport()->mapToGlobal(QPoint(60, y)), w.value(1), tb->viewport()).left(400);
+        t->close(); }
+      return true; }
+    if (w.size() == 1 && w[0] == "hovertrkey") {   // hovertrkey: F1 as Windows gives it, sent to the window — the plaque made (and closed at once)?
+      QKeyEvent k(QEvent::KeyPress, Qt::Key_F1, Qt::NoModifier, 0x3b, 0x70, 0); QApplication::sendEvent(this, &k);
+      QKeyEvent r(QEvent::KeyRelease, Qt::Key_F1, Qt::NoModifier, 0x3b, 0x70, 0); QApplication::sendEvent(this, &r);
+      for (int i = 0; i < 5; i++) QApplication::processEvents();
+      bool shown = false; for (QWidget* t : QApplication::topLevelWidgets()) if (t->objectName() == "hoverTr" && t->isVisible()) { shown = true; t->close(); }
+      log << QString("hovertrkey: key %1, plaque %2").arg(ui::Keymap::get().key("hoverTranslate"), shown ? "shown" : "NOT shown"); return true; }
+    if (w.size() == 2 && w[0] == "hovertrsvc") { hovertr::setService(w[1]); log << "hovertrsvc " + hovertr::service(); return true; }   // hovertrsvc <none|google|deepl|claude>
+    if (w.size() >= 3 && w[0] == "hovertrstr") { log << "hovertrstr " + w[1] + ": " + hovertr::probeText(w[1], w.mid(2).join(' ').replace("\\n", "\n")); return true; }   // hovertrstr <lang> <text…> (\n — a line break)
+    if (w.size() == 2 && w[0] == "faqlines") {   // faqlines <json>: the FAQ's lines as F1 reads them (the machine translation's sources)
+      QJsonArray a; for (const QString& s : extras::faqLines()) a.append(s);
+      QFile f(w[1]); const bool ok = f.open(QIODevice::WriteOnly) && f.write(QJsonDocument(a).toJson()) > 0;
+      log << QString("faqlines: %1 lines %2").arg(a.size()).arg(ok ? "written" : "NOT written"); return true; }
+    if (w.size() >= 3 && w[0] == "hovertrnet") { log << "hovertrnet " + w[1] + ": " + hovertr::askNow(w[1], w.mid(2).join(' ')); return true; }   // hovertrnet <lang> <text…>: Google asked
     if (w.size() == 4 && w[0] == "segbench") {   // segbench <braid> <n> <pairs>: built n times, each with one pair more (cold: a new assembly each)
       const Item* b0 = scene_.item(w[1].toInt());
       for (int i = 0; b0 && i < w[2].toInt(); i++) { Item b = *b0; QJsonObject p = b.raw.value("p").toObject(); p.insert("fit", 0); p.insert("pairs", w[3].toInt() + i); b.raw.insert("p", p);
@@ -2381,7 +2430,7 @@ QString MainWindow::runEvents(const QString& script) {
       log << "modapply " + w[1]; continue; }
     if (w.size() == 3 && w[0] == "xadd") { int t = w[1].toInt(); QString k = w[2];
       viewport_->runEdit([t, k](Scene& s, Selection& sl, const CurveCache& c) { sl.items = {t}; return tube::addExtra(s, c, sl, k); }, true); viewport_->beforeFrame(); log << "xadd " + w[1] + " " + k; continue; }
-    if (w.size() == 3 && w[0] == "viewset") { const QJsonValue v = w[2] == "true" ? QJsonValue(true) : w[2] == "false" ? QJsonValue(false) : QJsonValue(w[2].toDouble()); setViewSetting(w[1], v); viewport_->beforeFrame(); log << "viewset " + w[1] + " " + w[2]; continue; }   // (viewset key true|false|number — a Display setting)
+    if (w.size() == 3 && w[0] == "viewset") { const QJsonValue v = w[2] == "true" ? QJsonValue(true) : w[2] == "false" ? QJsonValue(false) : w[2].startsWith('[') ? QJsonValue(QJsonDocument::fromJson(w[2].toUtf8()).array()) : QJsonValue(w[2].toDouble());   /* (an array too: viewset paneSil [true,false,false,false]) */ setViewSetting(w[1], v); viewport_->beforeFrame(); log << "viewset " + w[1] + " " + w[2]; continue; }   // (viewset key true|false|number — a Display setting)
     if (w.size() >= 5 && w[0] == "graphdrag") {   // graphdrag <anchor> <part 0|1|2> <dx> <dy> [alt]: the panel's graph — that knob pressed, dragged by dx, dy px, let go
       QApplication::processEvents(); GraphEdit* g = nullptr; for (QWidget* xw : findChildren<QWidget*>()) if (auto* x = dynamic_cast<GraphEdit*>(xw); x && x->isVisible()) { g = x; break; }
       if (!g) { log << "graphdrag: no graph shown"; continue; }
@@ -2906,8 +2955,8 @@ QString MainWindow::runEvents(const QString& script) {
     if (w.size() == 1 && w[0] == "convsum") { auto S = viewport_->convertSummary(); log << QString("convsum: %1 locks, %2 polys, %3 tris, %4 verts").arg(S.locks).arg(S.polys).arg(S.tris).arg(S.verts); continue; }
     if (w.size() == 2 && w[0] == "inspshot") { if (!insp_->isVisible()) inspBtn_->click(); QApplication::processEvents(); bool ok = insp_->grab().save(w[1]); log << (ok ? "inspector shot " : "inspector shot FAILED ") + w[1]; continue; }
     if (w.size() == 3 && w[0] == "insp") { auto& I = viewport_->insp; bool on = w[2] == "1"; if (w[1] == "ngons") I.ngons = on; else if (w[1] == "open") I.open = on; else if (w[1] == "planar") I.nonPlanar = on; else if (w[1] == "manifold") I.nonManifold = on; else if (w[1] == "interior") I.interior = on; else if (w[1] == "hard") I.hard = on; else if (w[1] == "doubles") I.doubles = on; else if (w[1] == "asym") I.asym = on; viewport_->inspChanged(); viewport_->beforeFrame();
-      size_t a = 0, b = 0, c3 = 0, d = 0, e = 0, pc = 0, hd = 0; for (int m : viewport_->topoMeshes()) { const auto& c = viewport_->inspOf(m); a += c.ngons.size(); b += c.open.size(); c3 += c.nonPlanar.size(); d += c.nonMan.size(); e += c.interior.size(); pc += c.interiorPts.size(); hd += c.hard.size(); }
-      log << QString("insp %1 %2: ngons %3 open %4 nonplanar %5 nonmanifold %6 interior %7 (%8 pieces) hard %9").arg(w[1], w[2]).arg(a).arg(b).arg(c3).arg(d).arg(e).arg(pc).arg(hd); continue; }
+      size_t a = 0, b = 0, c3 = 0, d = 0, e = 0, pc = 0, hd = 0, as = 0; for (int m : viewport_->topoMeshes()) { const auto& c = viewport_->inspOf(m); as += c.asym.size(); a += c.ngons.size(); b += c.open.size(); c3 += c.nonPlanar.size(); d += c.nonMan.size(); e += c.interior.size(); pc += c.interiorPts.size(); hd += c.hard.size(); }
+      log << QString("insp %1 %2: ngons %3 open %4 nonplanar %5 nonmanifold %6 interior %7 (%8 pieces) hard %9").arg(w[1], w[2]).arg(a).arg(b).arg(c3).arg(d).arg(e).arg(pc).arg(hd) + QString(" asym %1").arg(as); continue; }
     if (w.size() == 1 && w[0] == "lsmesh") { viewport_->beforeFrame(); for (auto& [id, it] : scene_.items) if (it.type == ItemType::IMesh) { const PolyMesh* B = it.base ? it.base.get() : it.poly.get();
         log << QString("mesh %1 %2 (in " + (it.parent >= 0 && scene_.item(it.parent) ? scene_.item(it.parent)->name : QString("root")) + "): %3 faces, %4 mats, uv %5, polypaint %6, textured %7").arg(id).arg(it.name).arg(B ? B->faceCount() : -1).arg(B ? int(B->matNames.size()) : -1).arg(B && !B->cornerUV.empty()).arg(it.poly ? int(it.poly->vcol.size()) : 0).arg(looks::shown(it)) + QString(" · proxy %1 · mask %2").arg(viewport_->maskProxyTris(id)).arg([&] { auto a = viewport_->smArr(id); return int(std::count(a.begin(), a.end(), 1)); }()) + (viewport_->lodOf(id) ? QString(", lod %1 verts %2 colours").arg(viewport_->lodOf(id)->pos.size()).arg(viewport_->lodOf(id)->vcol.size()) : QString()); } continue; }
     if (w.size() == 2 && w[0] == "propshot") { QApplication::processEvents(); QElapsedTimer t; t.start(); while (t.elapsed() < 300) QApplication::processEvents(); if (dpProps_) for (auto* sa : dpProps_->findChildren<QScrollArea*>()) sa->verticalScrollBar()->setValue(w[1].endsWith("_top.png") ? 0 : sa->verticalScrollBar()->maximum()); QApplication::processEvents(); bool ok = dpProps_ && dpProps_->grab().save(w[1]); log << (ok ? "props shot " : "props shot FAILED ") + w[1]; continue; }
@@ -3181,6 +3230,9 @@ QString MainWindow::runEvents(const QString& script) {
       if (op == "del") viewport_->patchDeleteCurve();   // (patch sel c 0; patch del — that curve gone)
       if (op == "kind" && w.size() == 3) P.kind = w[2].at(0).toLatin1();   // (patch kind p|l|s)
       if (op == "width" && w.size() == 3) P.stripW = w[2].toDouble();
+      if (op == "follow" && w.size() == 3) P.tubeFollow = w[2] == "1";   // (patch follow 0|1 — Tube: Even loops / Loops follow the guides)
+      if (op == "wheel" && w.size() == 5) { const bool ok = viewport_->patchWheelAt(QPointF(w[2].toDouble(), w[3].toDouble()), w[4].toInt()); log << QString("wheel %1 · shown %2").arg(ok).arg(P.wheelTxt); }   // (patch wheel x y steps — notches there)
+      if (op == "time") { P.key.clear(); for (auto& c : P.c) c.lk.clear(); QElapsedTimer t; t.start(); viewport_->patchBuild(); QString rl; for (char r : P.role) rl += r ? QChar(r) : QChar(0x2d); log << QString("patch build %1 ms · roles %2 · loose %3").arg(t.elapsed()).arg(rl).arg(P.loose.size()); }   // (patch time — a build from scratch timed)
       if (op == "update") viewport_->patchRedetect();
       if (op == "spanwheel" && w.size() == 5) { viewport_->setMouseAt(QPointF(w[2].toDouble(), w[3].toDouble())); log << QString("spanwheel %1").arg(viewport_->patchSpanWheel(w[4].toInt())); }   // (patch spanwheel x y steps)
       auto xy = [&](const QString& s) { const auto p = s.split(QChar(0x2c)); return QPointF(p.value(0).toDouble(), p.value(1).toDouble()); };
@@ -3195,6 +3247,22 @@ QString MainWindow::runEvents(const QString& script) {
       if (op == "show" && w.size() == 3) P.show = w[2] == "1";
       if (op == "fillop" && w.size() == 3) P.fillOp = w[2].toDouble();
       if (op == "addw" && w.size() >= 8) { Viewport::PatchCurve C; for (int i = 2; i + 2 < w.size(); i += 3) C.a.push_back(Vec3(w[i].toDouble(), w[i + 1].toDouble(), w[i + 2].toDouble())); C.div = 6; viewport_->patchPush(); P.c.push_back(C); P.selC = int(P.c.size()) - 1; }   // (patch addw x y z x y z … — a curve through world points)
+      if (op == "cutbox" && w.size() == 8) { const int m = viewport_->topoMesh(); const Item* it = scene_.item(m);   // (patch cutbox x0 y0 z0 x1 y1 z1 — the built mesh's polygons whose middle lies in that box deleted: a hole to test on)
+        if (it) { const PolyMesh& B = *(it->base ? it->base : it->poly); const Affine M = meshmods::meshMatrix(scene_, *it); const Vec3 a(w[2].toDouble(), w[3].toDouble(), w[4].toDouble()), b(w[5].toDouble(), w[6].toDouble(), w[7].toDouble());
+          std::vector<int> fs; for (int f = 0; f < B.faceCount(); f++) { Vec3 c; const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1]; for (int k = s; k < e; k++) c += B.pos[size_t(B.faceVerts[size_t(k)])]; c = M.apply(c * (1.0 / (e - s)));
+            if (c.x >= std::min(a.x, b.x) && c.x <= std::max(a.x, b.x) && c.y >= std::min(a.y, b.y) && c.y <= std::max(a.y, b.y) && c.z >= std::min(a.z, b.z) && c.z <= std::max(a.z, b.z)) fs.push_back(f); }
+          viewport_->setTopoMode("poly", true); viewport_->tSelectFaces(m, fs); log << QString("cutbox %1 polygons: %2").arg(fs.size()).arg(viewport_->tDeleteSel()); } }
+      if (op == "rims") { const Item* it = scene_.item(viewport_->topoMesh());   // (patch rims — the built mesh's open rim: its edges, the vertices on an odd count of them, the loops a walk along it closes)
+        if (it) { const auto Bs = it->base ? it->base : it->poly; auto T = topo::ttopo(Bs); const auto hid = meshmods::hiddenFaces(*it, *Bs); auto vis = [&](int f) { return f >= 0 && (size_t(f) >= hid.size() || !hid[size_t(f)]); };
+          std::vector<std::vector<int>> nb(size_t(T->n)); int re = 0; for (int e = 0; e < T->ne; e++) if (vis(T->ef0[size_t(e)]) != vis(T->ef1[size_t(e)])) { re++; nb[size_t(T->ea[size_t(e)])].push_back(T->eb[size_t(e)]); nb[size_t(T->eb[size_t(e)])].push_back(T->ea[size_t(e)]); }
+          int odd = 0, four = 0; for (auto& x : nb) { if (x.size() % 2) odd++; if (x.size() > 2) four++; }
+          std::set<std::pair<int, int>> used; QStringList ls; int inLoops = 0, open = 0;
+          for (int v0 = 0; v0 < T->n; v0++) for (int first : nb[size_t(v0)]) { if (used.count({std::min(v0, first), std::max(v0, first)})) continue;
+            std::vector<int> L{v0}; int prev = v0, cur = first; used.insert({std::min(v0, first), std::max(v0, first)});
+            for (int guard = 0; cur != v0 && guard < T->n + 2; guard++) { L.push_back(cur); int nx = -1; for (int x : nb[size_t(cur)]) if (x != prev && !used.count({std::min(cur, x), std::max(cur, x)})) { nx = x; break; }
+              if (nx < 0) break; used.insert({std::min(cur, nx), std::max(cur, nx)}); prev = cur; cur = nx; }
+            if (cur == v0 && L.size() >= 3) { ls << QString::number(L.size()); inLoops += int(L.size()); } else { open++; ls << QString("open%1").arg(L.size()); } }
+          log << QString("rims: %1 rim edges, %2 odd vertices, %3 with more than 2 · loops [%4] · %5 walks not closed").arg(re).arg(odd).arg(four).arg(ls.join(" ")).arg(open); } }
       if (op == "commit") log << "patch commit: " + viewport_->patchCommit();
       viewport_->patchChanged(); viewport_->patchBuild(); viewport_->beforeFrame();
       int tri = 0, quad = 0, ngon = 0; for (auto& f : P.F) (f.size() == 3 ? tri : f.size() == 4 ? quad : ngon)++;
@@ -3305,7 +3373,7 @@ QString MainWindow::runEvents(const QString& script) {
       else if (op == "look" && w.size() >= 3) { auto p = w[2].split(QChar(0x2c)); const Vec3 c(p[0].toDouble(), p[1].toDouble(), p[2].toDouble()); const double rr = p.size() > 3 ? p[3].toDouble() : 3; Box3 b; b.expand(c - Vec3(rr, rr, rr)); b.expand(c + Vec3(rr, rr, rr)); viewport_->fitToBox(b); r = "look"; }
       else if (op == "fillat" && w.size() >= 3) { auto p = w[2].split(QChar(0x2c)); viewport_->fillAimAt(Vec3(p[0].toDouble(), p[1].toDouble(), p[2].toDouble())); r = viewport_->ttState(); } else if (op == "chain") r = viewport_->chainCreate(); else if (op == "reapply") r = viewport_->modelReapply();
       else if (op == "set" && w.size() >= 4) { auto& T = viewport_->ttools; const QString k = w[2]; const double x = w[3].toDouble();
-        if (k == "normMode") T.normMode = w[3]; else if (k == "shapePlane") T.shapePlane = w[3]; else if (k == "normNose") T.normNose = x; else if (k == "weldMode") T.weldMode = w[3]; else if (k == "weldPos") T.weldPos = w[3]; else if (k == "bevTop") T.bevTop = x != 0; else if (k == "bevSelSides") T.bevSelSides = x != 0; else if (k == "bevSelTop") T.bevSelTop = x != 0; else if (k == "brushAll") viewport_->tset.brushAll = x != 0; else if (k == "planeMode") T.planeMode = w[3]; else if (k == "loopCuts") T.loopCuts = int(x); else if (k == "loopPct") T.loopPct = x;
+        if (k == "normMode") T.normMode = w[3]; else if (k == "shapePlane") T.shapePlane = w[3]; else if (k == "normNose") T.normNose = x; else if (k == "weldMode") T.weldMode = w[3]; else if (k == "weldPos") T.weldPos = w[3]; else if (k == "bevTop") T.bevTop = x != 0; else if (k == "bevSelSides") T.bevSelSides = x != 0; else if (k == "bevSelTop") T.bevSelTop = x != 0; else if (k == "brushAll") viewport_->tset.brushAll = x != 0; else if (k == "brushConn") viewport_->tset.brushConn = x != 0; else if (k == "brushKind") viewport_->tset.brushKind = w[3]; else if (k == "brushR") viewport_->brushR = x; else if (k == "planeMode") T.planeMode = w[3]; else if (k == "loopCuts") T.loopCuts = int(x); else if (k == "loopPct") T.loopPct = x;
         else if (k == "nBrush") T.nBrush = x != 0; else if (k == "normOp") T.normOp = x; else if (k == "normLen") T.normLen = x; else if (k == "normShow") T.normShow = x != 0; else if (k == "nBrushVal") T.nBrushVal = x; else if (k == "normSmooth") T.normSmooth = x; else if (k == "planeCuts") T.planeCuts = int(x); else if (k == "planeSpacing") T.planeSpacing = x; else if (k == "bevOffset") T.bevOffset = x; else if (k == "bevSmart") T.bevSmart = x != 0; else if (k == "bevBevel") T.bevBevel = x; else if (k == "bevSeg") T.bevSeg = int(x);
         else if (k == "insOffset") T.insOffset = x; else if (k == "insCircleN") T.insCircleN = int(x); else if (k == "insCircleR") T.insCircleR = x; else if (k == "brSeg") T.brSeg = int(x); else if (k == "knifeThrough") T.knifeThrough = x != 0;
         else if (k == "chainEqual") T.chainEqual = x != 0; else if (k == "fillMode") T.fillMode = w[3]; else if (k == "soft") viewport_->tset.soft = x != 0; else if (k == "snap") viewport_->tset.snap = x != 0; else if (k == "fillSub") T.fillSub = int(x); else if (k == "mirType") T.mirType = w[3]; else if (k == "mirReplace") T.mirReplace = x != 0; else if (k == "mirAxis") T.mirAxis = int(x); else if (k == "mirLocal") T.mirLocal = x != 0; else if (k == "mirCount") T.mirCount = int(x); else if (k == "optWeld") T.optWeld = x; else if (k == "optMode") T.optMode = w[3]; else if (k == "fillFlow") T.fillFlow = x; else if (k == "insGroups") T.insGroups = x != 0; else if (k == "bevBottom") T.bevBottom = x != 0;
@@ -4168,8 +4236,11 @@ QT_WARNING_POP
     if (w.size() == 2 && w[0] == "pxparts") { log << "pxparts: " + viewport_->testProxyParts(w[1].toInt()); continue; }   // pxparts <mesh>: its small parts kept by the mask proxy
     if (w.size() == 3 && w[0] == "repl") { log << "repl: " + viewport_->testReplace(w[1].toDouble(), w[2].toDouble()); continue; }   // repl <x> <r>: Mirror → Replace of the polygons round there
     if (w.size() == 3 && w[0] == "pensym") { log << "pensym: " + viewport_->testPenSym(w[1], w[2].toInt(), 0); continue; }   // pensym f|e|v|loop <face>: PolyPen with Symmetry on that face
+    if (w.size() == 2 && w[0] == "replhalf") { log << "replhalf: " + viewport_->testReplaceHalf(w[1].toInt()); continue; }   // replhalf <±1>: Mirror → Replace of one X side
     if (w.size() == 1 && w[0] == "mirhalf") { log << "mirhalf: " + viewport_->testMirrorHalf(); continue; }   // mirhalf: the active mesh halved and mirrored back
     if (w.size() == 2 && w[0] == "mirn") { log << "mirn: " + viewport_->testMirrorNormals(w[1].toInt()); continue; }   // mirn <mesh>: its corner normals against their mirror
+    if (w.size() == 1 && w[0] == "dropinfo") { log << "dropinfo: " + viewport_->lastDropInfo_; continue; }   // dropinfo: the PolyPen drop weld's last reasons
+    if (w.size() >= 3 && w[0] == "vscr") { QStringList o; for (int k = 2; k < w.size(); k++) o << viewport_->testVertScreen(w[1].toInt(), w[k].toInt()); log << "vscr: " + o.join("; "); continue; }   // vscr <mesh> <v>...: where the vertices are on screen
     if (w.size() == 3 && w[0] == "nearv") { log << "nearv: " + viewport_->testNearVerts(w[1].toInt(), w[2].toDouble()); continue; }   // nearv <mesh> <px>: unwelded vertices close on screen
     if (w.size() == 2 && w[0] == "holes") {   // holes <mesh>: its open outlines (sizes), its hidden polygons — the PolyPen fill's checks
       const Item* it = scene_.item(w[1].toInt()); if (!it) { log << "holes: no mesh"; continue; }
@@ -4190,6 +4261,7 @@ QT_WARNING_POP
     if (w.size() >= 2 && (w[0] == "fillnear" || w[0] == "fillnear0" || w[0] == "fillnearsel")) { for (const QString& s : w[1].split(QChar(0x2c))) for (int sd : {1, -1}) log << "fillnear " + viewport_->fillTestNear(s.toInt(), sd, w[0] == "fillnear" ? 1 : w[0] == "fillnearsel" ? 2 : 0); continue; }   // (fillnearsel: the selection as it is)
     if (w.size() == 1 && w[0] == "segcurves") { QStringList q; for (auto& [id, it] : scene_.items) if (it.type == ItemType::Curve && it.seg && scene_.isVisible(it)) q << QString::number(id); log << "segcurves " + q.join(QChar(0x2c)); continue; }
     if ((w.size() == 3 || w.size() == 4) && w[0] == "fillat") { const bool ok = viewport_->startFillAt(viewport_->mapToGlobal(QPoint(w[1].toInt(), w[2].toInt()))); log << QString("fillat %1 %2: %3 '%4'").arg(w[1], w[2]).arg(ok).arg(viewport_->fillTitle); if (ui::Pie* pp = ui::Pie::current(); pp && w.value(3) != "keep") pp->close(); continue; }   // (fillat x y [keep]: keep — its pie left open, the outline in the picture)
+    if (w.size() == 1 && w[0] == "gzinfo") { viewport_->beforeFrame(); log << viewport_->gzInfo(); continue; }
     if (w.size() == 1 && w[0] == "gztargets") { QStringList m; for (int id : viewport_->gizmoObjectsForCheck()) m << QString::number(id); log << "gztargets: " + m.join(','); continue; }   // (checks: the objects a move of the selection takes)
     if (w.size() == 2 && w[0] == "select") { std::vector<int> ids; for (const QString& s : w[1].split(',')) ids.push_back(s.toInt()); viewport_->setSelectedItems(ids); log << "select " + w[1]; continue; }
     if (w.size() == 2 && w[0] == "pvat" && paint_) { const auto pp = pointOf(w[1]); if (!pp) continue;   // (checks: what the brush sees under a viewport point)
@@ -5333,7 +5405,8 @@ QString MainWindow::toonExport(const QString& dir, const ToonExportOpts& opt, Ma
   if (targets.contains("unreal") || targets.contains("web")) ok = put(":/toon/toon_core.glsl", "toon_core.glsl") && ok;
   if (targets.contains("unreal")) ok = put(":/toon/hh_toon_import.py", "unreal/hh_toon_import.py") && ok;
   if (targets.contains("web")) ok = put(":/toon/hh_toon.js", "web/hh_toon.js") && ok;
-  if (targets.contains("unity")) ok = put(":/toon/toon_core.glsl", "unity/hh_toon_core.hlsl") && put(":/toon/HHToon.shader", "unity/HHToon.shader") && put(":/toon/HHToonImporter.cs", "unity/Editor/HHToonImporter.cs") && ok;
+  if (targets.contains("unity")) ok = put(":/toon/toon_core.glsl", "unity/hh_toon_core.hlsl") && put(":/toon/HHToon.shader", "unity/HHToon.shader") && put(":/toon/HHToonImporter.cs", "unity/Editor/HHToonImporter.cs")
+                                     && put(":/toon/HHToonScreenOutline.shader", "unity/HHToonScreenOutline.shader") && put(":/toon/HHToonScreenOutline.cs", "unity/HHToonScreenOutline.cs") && ok;
   if (!ok) return "!" + tr("The templates could not all be written into %1").arg(dir);
   if (failed) return "!" + tr("%1 of %2 map(s) could not be written into %3").arg(int(failed)).arg(nJobs).arg(D.filePath("maps"));
   QStringList forW; if (targets.contains("unreal")) forW << "Unreal Engine 5"; if (targets.contains("unity")) forW << "Unity"; if (targets.contains("web")) forW << tr("the website");
@@ -5373,8 +5446,9 @@ void MainWindow::paintPop(QFrame*& pop, QPushButton* anchor, const std::function
   if (stay && pop && pop->isVisible()) { pop->raise(); pop->activateWindow(); return; }
   if (!pop) { pop = new QFrame(this, stay ? Qt::WindowFlags(Qt::Tool) : Qt::WindowFlags(Qt::Popup)); if (stay) pop->setWindowTitle(stayTitle); pop->setObjectName("pdPop"); pop->setStyleSheet(paintLeft_->sheet() + "#pdPop{background:#262626;border:1px solid #555;border-radius:6px}");
     auto* v = new QVBoxLayout(pop); v->setContentsMargins(8, 6, 8, 8); QWidget* body = make(); body->setMinimumWidth(320); v->addWidget(body);
-    if (const QString h = helpOf(body); !h.isEmpty()) { auto* hq = new QToolButton; hq->setText("?"); hq->setToolTip(tr("About this panel")); hq->setCursor(Qt::PointingHandCursor); v->addWidget(hq, 0, Qt::AlignRight);   // (its notes under the "?")
+    if (const QString h = helpOf(body); !h.isEmpty()) { auto* hq = new QToolButton; hq->setText("?"); hq->setToolTip(tr("About this panel")); hq->setCursor(Qt::PointingHandCursor); v->addWidget(hq, 0, Qt::AlignRight);
       const QString title = anchor->text().remove(QString::fromUtf8(" ▾")).remove(QString::fromUtf8("🔗 "));
+      hq->setProperty("helpBody", QVariant::fromValue<QObject*>(body)); hq->setProperty("helpTitle", title);   // (its notes under the "?" — F1's translation reads them too)
       connect(hq, &QToolButton::clicked, pop, [this, hq, title, body] { showPanelHelp(this, hq, title, helpOf(body)); }); } }
   if (pop->isVisible()) { pop->hide(); return; }
   pop->adjustSize(); QPoint p = anchor->mapToGlobal(QPoint(0, anchor->height() + 4));

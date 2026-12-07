@@ -73,6 +73,21 @@ Your build is a program you made yourself from code you can read. You don't have
   the notes of the latest release. It sends nothing about you or your work: GitHub sees only what any request carries —
   your IP address and `HairHarpy/<version>` as the program's name. Nothing is downloaded or installed: a newer version
   is shown with a link to its page, which opens in your browser only when you click it.
+- **Translate under the pointer** (in **⚙ Interface ▾**) is the other exception, also yours to turn on: it is off by
+  default, and turning it on first tells you it needs the internet. Then, when you press its key (F1) over a button, a
+  menu item or a label, the text there is shown in the language you picked. Text the program has a ready translation of
+  (a volunteer's file in `Documents/HairHarpy Translations`, a built-in one, or the program's built-in machine
+  translation of its own text — Japanese, Korean, Chinese, Vietnamese, Thai, Indonesian, Russian, Ukrainian, French,
+  German) is shown from it, with no
+  connection. Any other text — **only the text under the pointer, only at that key press** — goes to the service picked
+  next to the language: **Built-in only** sends nothing at all; **Google Translate** (the default) sends it over HTTPS to
+  Google Translate's web service (`translate.googleapis.com`); **DeepL** and **Claude** are used only with your own key,
+  and send it to `api.deepl.com` / `api-free.deepl.com` or to Anthropic's `api.anthropic.com` (model `claude-opus-5-5`,
+  with a short note that the text is HairHarpy's interface). The service sees the text and your IP address (and your
+  key, which is how it bills you); nothing about you or your project goes with it. Your key is kept in the settings
+  encrypted for your Windows user (Windows' own DPAPI — another user or computer cannot read it; on Linux it is stored
+  as is in the settings file), and **Forget the key** removes it. The translations received are kept in
+  `%APPDATA%\Catarackta\HairHarpy\HoverTranslate` and never asked for again. While it is off, nothing is sent.
 - Its only other network use is **Bridge → Send**: when you press it, the meshes go over HTTP to `127.0.0.1` — your own
   computer — where the Blender or Maya bridge add-on receives them. Nothing leaves your computer.
 - The chimera button in the viewport's corner (the author's site), "Join them" under the list of supporters (the support
@@ -102,6 +117,9 @@ Your build is a program you made yourself from code you can read. You don't have
     save or discard them;
   - its settings into `HKEY_CURRENT_USER\Software\Catarackta\HairHarpy`;
   - your own brushes (the ones you keep or import from an ABR file) into `%APPDATA%\Catarackta\HairHarpy\Brushes`;
+  - with Translate under the pointer turned on, the translations the service sent: `%APPDATA%\Catarackta\HairHarpy\HoverTranslate\<language>.json`
+    (Google's; DeepL's and Claude's are `deepl-<language>.json` and `claude-<language>.json`), and your DeepL / Claude key, if you
+    entered one, encrypted, in the settings below;
   - the alphas you add in the Paint room's brush panel: copies of the pictures you pick, in
     `Documents\HairHarpy Brushes\Alphas` (the program also reads a brush preset pack from `Documents\HairHarpy Brushes`,
     if you put one there, and never changes it);
@@ -185,9 +203,11 @@ If you want to see it with your own eyes:
 - [Process Monitor](https://learn.microsoft.com/sysinternals/downloads/procmon) shows every file and registry key the
   installer and the program touch;
 - [TCPView](https://learn.microsoft.com/sysinternals/downloads/tcpview) or Resource Monitor → Network shows that the
-  program makes no internet connections — apart from the update check, when you press it or have ticked it;
+  program makes no internet connections — apart from the update check, when you press it or have ticked it, and
+  Translate under the pointer, when you have turned it on and press its key;
 - Windows Firewall can block `HairHarpy.exe` from the network entirely. The program works the same, only Bridge →
-  Send stops (it needs the local connection to Blender or Maya) and the update check says it could not reach GitHub.
+  Send stops (it needs the local connection to Blender or Maya), the update check says it could not reach GitHub, and
+  Translate under the pointer shows only the ready and built-in translations.
 
 ## 7. Linux
 
@@ -205,11 +225,13 @@ with `sha256sum -c SHA256SUMS-linux.txt`.
   its icon `~/.local/share/icons/hicolor/256x256/apps/hairharpy.png` and, for opening `.hairmesh` files,
   `~/.local/share/mime/packages/hairharpy.xml`. `uninstall.sh` removes exactly these.
 - The program behaves as described in section 5, with Linux places: settings in `~/.config/Catarackta/HairHarpy.conf`;
-  projects, presets, autosaves, the recovery copy and your brushes in `~/.local/share/Catarackta/HairHarpy`; exchange
+  projects, presets, autosaves, the recovery copy, your brushes and the received translations in `~/.local/share/Catarackta/HairHarpy`; exchange
   files in `/tmp/HairHarpy`, `/tmp/HairHarpyBridge` and `/tmp/HairHarpyAlphas`; the ZBrush bridge's folder, if you
   switch it on, is `~/HairHarpy/ZBrush`, and no environment variable is set; session recordings in `~/Documents/HairHarpy Sessions` (in `~/HairHarpy Sessions` where there is no Documents folder). The Linux build writes no crash dumps.
 - To see it yourself: `strace -f -e trace=network` or `ss -tp` show that its only connections are the bridge's
-  `127.0.0.1` and the update check to `api.github.com` (only when you press it or have ticked it).
+  `127.0.0.1`, the update check to `api.github.com` (only when you press it or have ticked it) and Translate under the
+  pointer to the service you picked — `translate.googleapis.com`, DeepL or `api.anthropic.com` (only when you have turned
+  it on and press its key; none with Built-in only).
 
 ## Questions
 

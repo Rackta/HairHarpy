@@ -45,24 +45,24 @@ inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
 const std::vector<MapInfo>& maps() {
   static const std::vector<MapInfo> M = {
-    {Channel::Color, "color", QT_TRANSLATE_NOOP("QObject", "Base colour"), "BaseColor", Storage::Colour, false, qRgba(128, 128, 128, 0), QT_TRANSLATE_NOOP("QObject", "The lit colour of the surface â€” what every toon shader starts from. Its alpha can carry the cut-out (hair tips, lashes)."), QT_TRANSLATE_NOOP("QObject", "Base colour")},
-    {Channel::Opacity, "opacity", QT_TRANSLATE_NOOP("QObject", "Opacity"), QT_TRANSLATE_NOOP("QObject", "Opacity"), Storage::Colour, true, qRgb(255, 255, 255), QT_TRANSLATE_NOOP("QObject", "A cut-out of its own, when it is not kept in the colour's alpha: white â€” solid, black â€” gone."), QT_TRANSLATE_NOOP("QObject", "Base colour")},
-    {Channel::Height, "height", QT_TRANSLATE_NOOP("QObject", "Normal (painted as a bump)"), QT_TRANSLATE_NOOP("QObject", "Normal"), Storage::Relief, true, qRgb(128, 128, 128), QT_TRANSLATE_NOOP("QObject", "The relief painted as a bump â€” raise and lower, 50% gray is flat â€” and turned into the normal map (with the baked normals where the Bake mask lets them through). Folds, seams, stitches."), QT_TRANSLATE_NOOP("QObject", "Relief")},
-    {Channel::BakeMask, "bakemask", QT_TRANSLATE_NOOP("QObject", "Bake mask"), "BakeMask", Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "Where the normals come from the high-poly: paint white over the folds of the cloth and only they are baked and used â€” the rest of the model keeps its own smooth normals."), QT_TRANSLATE_NOOP("QObject", "Relief")},
-    {Channel::Shade, "shade", QT_TRANSLATE_NOOP("QObject", "Shade colour"), "ShadeColor", Storage::Colour, false, qRgba(128, 128, 128, 0), QT_TRANSLATE_NOOP("QObject", "The shadows' tint (as Guilty Gear's SSS map): the shadow is the base colour darkened, then tinted by this map so it is not gray â€” skin warm, cloth cool. Its bottom layer is the Tint of the material the UV set wears; colours painted here tint the shadow locally."), QT_TRANSLATE_NOOP("QObject", "Shadows")},
-    {Channel::ShadowMask, "shadow", QT_TRANSLATE_NOOP("QObject", "Shadow mask"), "ShadowMask", Storage::Colour, true, qRgb(128, 128, 128), QT_TRANSLATE_NOOP("QObject", "Where the light turns to shadow sooner or later (ILM green, the light map's AO, MToon's shading shift): darker â€” always in shadow (under the chin, creases), lighter â€” hard to shade. 50% gray â€” the light decides."), QT_TRANSLATE_NOOP("QObject", "Shadows")},
+    {Channel::Color, "color", QT_TRANSLATE_NOOP("QObject", "Base colour"), "BaseColor", Storage::Colour, false, qRgba(128, 128, 128, 0), QT_TRANSLATE_NOOP("QObject", "The lit colour of the surface — what every toon shader starts from. Its alpha can carry the cut-out (hair tips, lashes)."), QT_TRANSLATE_NOOP("QObject", "Base colour")},
+    {Channel::Opacity, "opacity", QT_TRANSLATE_NOOP("QObject", "Opacity"), QT_TRANSLATE_NOOP("QObject", "Opacity"), Storage::Colour, true, qRgb(255, 255, 255), QT_TRANSLATE_NOOP("QObject", "A cut-out of its own, when it is not kept in the colour's alpha: white — solid, black — gone."), QT_TRANSLATE_NOOP("QObject", "Base colour")},
+    {Channel::Height, "height", QT_TRANSLATE_NOOP("QObject", "Normal (painted as a bump)"), QT_TRANSLATE_NOOP("QObject", "Normal"), Storage::Relief, true, qRgb(128, 128, 128), QT_TRANSLATE_NOOP("QObject", "The relief painted as a bump — raise and lower, 50% gray is flat — and turned into the normal map (with the baked normals where the Bake mask lets them through). Folds, seams, stitches."), QT_TRANSLATE_NOOP("QObject", "Relief")},
+    {Channel::BakeMask, "bakemask", QT_TRANSLATE_NOOP("QObject", "Bake mask"), "BakeMask", Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "Where the normals come from the high-poly: paint white over the folds of the cloth and only they are baked and used — the rest of the model keeps its own smooth normals."), QT_TRANSLATE_NOOP("QObject", "Relief")},
+    {Channel::Shade, "shade", QT_TRANSLATE_NOOP("QObject", "Shade colour"), "ShadeColor", Storage::Colour, false, qRgba(128, 128, 128, 0), QT_TRANSLATE_NOOP("QObject", "The shadows' tint (as Guilty Gear's SSS map): the shadow is the base colour darkened, then tinted by this map so it is not gray — skin warm, cloth cool. Its bottom layer is the Tint of the material the UV set wears; colours painted here tint the shadow locally."), QT_TRANSLATE_NOOP("QObject", "Shadows")},
+    {Channel::ShadowMask, "shadow", QT_TRANSLATE_NOOP("QObject", "Shadow mask"), "ShadowMask", Storage::Colour, true, qRgb(128, 128, 128), QT_TRANSLATE_NOOP("QObject", "Where the light turns to shadow sooner or later (ILM green, the light map's AO, MToon's shading shift): darker — always in shadow (under the chin, creases), lighter — hard to shade. 50% gray — the light decides."), QT_TRANSLATE_NOOP("QObject", "Shadows")},
     {Channel::MatId, "matid", QT_TRANSLATE_NOOP("QObject", "Material ID"), QT_TRANSLATE_NOOP("QObject", "ID"), Storage::Colour, false, qRgba(0, 0, 0, 0), QT_TRANSLATE_NOOP("QObject", "Flat colours that tell the surfaces apart (skin / cloth / metal / hair): the shader picks a shadow ramp or a material by them (the light map's alpha in Genshin), other programs select by them."), QT_TRANSLATE_NOOP("QObject", "Shadows")},
-    {Channel::Specular, "spec", QT_TRANSLATE_NOOP("QObject", "Highlight mask"), QT_TRANSLATE_NOOP("QObject", "Specular"), Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "Where a highlight may show and how strong (ILM red / blue, the light map's specular): black â€” none. Metal, eyes, lips, the hair's band."), QT_TRANSLATE_NOOP("QObject", "Highlights")},
-    {Channel::Flow, "flow", QT_TRANSLATE_NOOP("QObject", "Flow (hair highlight)"), QT_TRANSLATE_NOOP("QObject", "Flow"), Storage::Direction, false, qRgba(128, 128, 128, 0), QT_TRANSLATE_NOOP("QObject", "The direction the anisotropic highlight runs across â€” the stroke's own direction is written. The hair's band of light, satin."), QT_TRANSLATE_NOOP("QObject", "Highlights")},
-    {Channel::Glitter, "glitter", QT_TRANSLATE_NOOP("QObject", "Glitter mask"), QT_TRANSLATE_NOOP("QObject", "Glitter"), Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "Where the sequins and the glitter are (the material's Glitter block): white â€” flakes, black â€” none. Gray â€” fewer of them shine."), QT_TRANSLATE_NOOP("QObject", "Highlights")},
+    {Channel::Specular, "spec", QT_TRANSLATE_NOOP("QObject", "Highlight mask"), QT_TRANSLATE_NOOP("QObject", "Specular"), Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "Where a highlight may show and how strong (ILM red / blue, the light map's specular): black — none. Metal, eyes, lips, the hair's band."), QT_TRANSLATE_NOOP("QObject", "Highlights")},
+    {Channel::Flow, "flow", QT_TRANSLATE_NOOP("QObject", "Flow (hair highlight)"), QT_TRANSLATE_NOOP("QObject", "Flow"), Storage::Direction, false, qRgba(128, 128, 128, 0), QT_TRANSLATE_NOOP("QObject", "The direction the anisotropic highlight runs across — the stroke's own direction is written. The hair's band of light, satin."), QT_TRANSLATE_NOOP("QObject", "Highlights")},
+    {Channel::Glitter, "glitter", QT_TRANSLATE_NOOP("QObject", "Glitter mask"), QT_TRANSLATE_NOOP("QObject", "Glitter"), Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "Where the sequins and the glitter are (the material's Glitter block): white — flakes, black — none. Gray — fewer of them shine."), QT_TRANSLATE_NOOP("QObject", "Highlights")},
     {Channel::HeadBall, "headball", QT_TRANSLATE_NOOP("QObject", "Head ball mask"), "HeadBall", Storage::Colour, true, qRgb(255, 255, 255), QT_TRANSLATE_NOOP("QObject", "Where the shader's Round the head holds (white) — and where a part keeps the normals Topology gave it (black): a bun (Sphere), a ponytail or a braid (Tube) shaded round on its own, its own band of light, not the head's ball over it."), QT_TRANSLATE_NOOP("QObject", "Shadows")},
-    {Channel::Rim, "rim", QT_TRANSLATE_NOOP("QObject", "Rim mask"), "RimMask", Storage::Colour, true, qRgb(255, 255, 255), QT_TRANSLATE_NOOP("QObject", "Where the rim light shows (MToon's rim multiply, UTS / lilToon rim mask): black â€” no rim (inside the mouth, under the hair)."), QT_TRANSLATE_NOOP("QObject", "Rim")},
-    {Channel::Emission, "emission", QT_TRANSLATE_NOOP("QObject", "Emission"), QT_TRANSLATE_NOOP("QObject", "Emission"), Storage::Colour, false, qRgba(0, 0, 0, 0), QT_TRANSLATE_NOOP("QObject", "What glows by itself: eyes' sparks, lamps, magic. Black â€” nothing."), QT_TRANSLATE_NOOP("QObject", "Emission")},
-    {Channel::Outline, "outline", QT_TRANSLATE_NOOP("QObject", "Outline width"), "OutlineWidth", Storage::Colour, true, qRgb(255, 255, 255), QT_TRANSLATE_NOOP("QObject", "The outline's thickness over the mesh (UTS outline width map, MToon outline width multiply, Guilty Gear's vertex alpha): black â€” no line (the lips' inside, eyelashes), white â€” the full width."), QT_TRANSLATE_NOOP("QObject", "Outline")},
-    {Channel::OverHair, "overhair", QT_TRANSLATE_NOOP("QObject", "Over hair"), "OverHair", Storage::Colour, true, qRgb(255, 255, 255), QT_TRANSLATE_NOOP("QObject", "Where a part whose role is Over the hair (brows, lashes, the eyes) shows through the hair in the shader mode, and how much: white â€” fully, black â€” the hair hides it as always. Not painted â€” the whole part shows through."), QT_TRANSLATE_NOOP("QObject", "Over the hair")},
-    {Channel::Roughness, "roughness", QT_TRANSLATE_NOOP("QObject", "Roughness"), QT_TRANSLATE_NOOP("QObject", "Roughness"), Storage::Colour, true, qRgb(153, 153, 153), QT_TRANSLATE_NOOP("QObject", "How rough the surface is for the Standard shader: white â€” matte, no highlight; black â€” a mirror. The ground (60 % gray) is the material's own Roughness."), QT_TRANSLATE_NOOP("QObject", "Surface")},
-    {Channel::Metallic, "metallic", QT_TRANSLATE_NOOP("QObject", "Metallic"), QT_TRANSLATE_NOOP("QObject", "Metallic"), Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "Where the surface is metal for the Standard shader: white â€” metal (the highlight takes the colour), black â€” not."), QT_TRANSLATE_NOOP("QObject", "Surface")},
-    {Channel::FaceSdf, "sdf", QT_TRANSLATE_NOOP("QObject", "Face SDF"), "FaceSDF", Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "The face's shadow as Genshin's: the base â€” the face lit, and the shadow painted at a few light angles (the slider of its list); the SDF made of them turns the shadow smoothly with the light. Painted alone."), QT_TRANSLATE_NOOP("QObject", "Face shadow")},
+    {Channel::Rim, "rim", QT_TRANSLATE_NOOP("QObject", "Rim mask"), "RimMask", Storage::Colour, true, qRgb(255, 255, 255), QT_TRANSLATE_NOOP("QObject", "Where the rim light shows (MToon's rim multiply, UTS / lilToon rim mask): black — no rim (inside the mouth, under the hair)."), QT_TRANSLATE_NOOP("QObject", "Rim")},
+    {Channel::Emission, "emission", QT_TRANSLATE_NOOP("QObject", "Emission"), QT_TRANSLATE_NOOP("QObject", "Emission"), Storage::Colour, false, qRgba(0, 0, 0, 0), QT_TRANSLATE_NOOP("QObject", "What glows by itself: eyes' sparks, lamps, magic. Black — nothing."), QT_TRANSLATE_NOOP("QObject", "Emission")},
+    {Channel::Outline, "outline", QT_TRANSLATE_NOOP("QObject", "Outline width"), "OutlineWidth", Storage::Colour, true, qRgb(255, 255, 255), QT_TRANSLATE_NOOP("QObject", "The outline's thickness over the mesh (UTS outline width map, MToon outline width multiply, Guilty Gear's vertex alpha): black — no line (the lips' inside, eyelashes), white — the full width."), QT_TRANSLATE_NOOP("QObject", "Outline")},
+    {Channel::OverHair, "overhair", QT_TRANSLATE_NOOP("QObject", "Over hair"), "OverHair", Storage::Colour, true, qRgb(255, 255, 255), QT_TRANSLATE_NOOP("QObject", "Where a part whose role is Over the hair (brows, lashes, the eyes) shows through the hair in the shader mode, and how much: white — fully, black — the hair hides it as always. Not painted — the whole part shows through."), QT_TRANSLATE_NOOP("QObject", "Over the hair")},
+    {Channel::Roughness, "roughness", QT_TRANSLATE_NOOP("QObject", "Roughness"), QT_TRANSLATE_NOOP("QObject", "Roughness"), Storage::Colour, true, qRgb(153, 153, 153), QT_TRANSLATE_NOOP("QObject", "How rough the surface is for the Standard shader: white — matte, no highlight; black — a mirror. The ground (60 % gray) is the material's own Roughness."), QT_TRANSLATE_NOOP("QObject", "Surface")},
+    {Channel::Metallic, "metallic", QT_TRANSLATE_NOOP("QObject", "Metallic"), QT_TRANSLATE_NOOP("QObject", "Metallic"), Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "Where the surface is metal for the Standard shader: white — metal (the highlight takes the colour), black — not."), QT_TRANSLATE_NOOP("QObject", "Surface")},
+    {Channel::FaceSdf, "sdf", QT_TRANSLATE_NOOP("QObject", "Face SDF"), "FaceSDF", Storage::Colour, true, qRgb(0, 0, 0), QT_TRANSLATE_NOOP("QObject", "The face's shadow as Genshin's: the base — the face lit, and the shadow painted at a few light angles (the slider of its list); the SDF made of them turns the shadow smoothly with the light. Painted alone."), QT_TRANSLATE_NOOP("QObject", "Face shadow")},
   };
   return M;
 }
@@ -139,7 +139,7 @@ const std::vector<Blend>& blendOrder() {
 float Layer::toneAt(const std::vector<QPointF>& P, float x) {
   x = clamp01(x); const size_t n = P.size(); if (n < 2) return x;
   if (x <= P.front().x()) return clamp01(float(P.front().y())); if (x >= P.back().x()) return clamp01(float(P.back().y()));
-  // (monotone cubic, Fritschâ€“Carlson: through every point, no overshoot between them)
+  // (monotone cubic, Fritsch–Carlson: through every point, no overshoot between them)
   std::vector<double> d(n - 1), m(n);
   for (size_t i = 0; i + 1 < n; i++) d[i] = (P[i + 1].y() - P[i].y()) / std::max(1e-6, P[i + 1].x() - P[i].x());
   m[0] = d[0]; m[n - 1] = d[n - 2]; for (size_t i = 1; i + 1 < n; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
@@ -191,7 +191,7 @@ static QImage blankOf(Channel ch, int w, int h) {
   else { im = QImage(w, h, QImage::Format_RGBA8888); im.fill(QColor(128, 128, 128, 0)); }
   return im;
 }
-// (a picture with nothing in it: colour â€” every texel clear; the relief â€” every texel at 32768; a direction â€” no coverage)
+// (a picture with nothing in it: colour — every texel clear; the relief — every texel at 32768; a direction — no coverage)
 static bool emptyImg(const QImage& im) {
   if (im.isNull()) return true;
   if (im.format() == QImage::Format_ARGB32) { for (int y = 0; y < im.height(); y++) { const QRgb* p = reinterpret_cast<const QRgb*>(im.constScanLine(y)); for (int x = 0; x < im.width(); x++) if (qAlpha(p[x])) return false; } return true; }
@@ -214,12 +214,12 @@ Layer& Document::push(Layer l, int above) {
   return *layers_.insert(layers_.begin() + at, std::move(l));
 }
 
-// a name not taken yet: "<base><sep><n>" with the smallest n free â€” a layer deleted gives its number back (Layer 3 deleted: the next
+// a name not taken yet: "<base><sep><n>" with the smallest n free — a layer deleted gives its number back (Layer 3 deleted: the next
 // new one is Layer 3 again, not Layer 4)
 QString Document::freeName(const QString& base, const QString& sep) const {
   for (int n = 1;; n++) { const QString name = base + sep + QString::number(n); bool taken = false; for (const Layer& l : layers_) if (l.name == name) { taken = true; break; } if (!taken) return name; }
 }
-// a name from where the layer lies and what it is: the layers under it in its group give the stem â€” what their names begin with alike
+// a name from where the layer lies and what it is: the layers under it in its group give the stem — what their names begin with alike
 // (Sleeves + SleevesColor â†’ Sleeves), or the nearest named one's name; its blend or kind gives the tag (Overlay â†’ Over, a Gradient Map â†’
 // GM); then _n, the first free: SleevesOver_1
 QString Document::smartName(int id) const {
@@ -245,7 +245,7 @@ QString Document::smartName(int id) const {
     default: tag = blendName(me.blend).remove(' '); break; }
   for (int n = 1;; n++) { const QString name = stem + tag + "_" + QString::number(n); bool taken = false; for (const Layer& l : layers_) if (l.id != id && l.name == name) { taken = true; break; } if (!taken) return name; }
 }
-// the topmost shown paint layer of the map that has paint at a texel (its mask counted) â€” what a click on the model means; âˆ’1: none
+// the topmost shown paint layer of the map that has paint at a texel (its mask counted) — what a click on the model means; −1: none
 int Document::layerAt(Channel ch, int x, int y) const {
   if (x < 0 || y < 0 || x >= w_ || y >= h_) return -1;
   for (int i = int(layers_.size()) - 1; i >= 0; i--) { const Layer& l = layers_[size_t(i)];
@@ -256,7 +256,7 @@ int Document::layerAt(Channel ch, int x, int y) const {
     if (a * l.opacity >= 8) return l.id; }
   return -1;
 }
-// a paint layer with nothing painted in the UV set shown (no pixels at all, or every one of them clear) â€” asked often: kept by the picture's key
+// a paint layer with nothing painted in the UV set shown (no pixels at all, or every one of them clear) — asked often: kept by the picture's key
 bool Document::isBlank(const Layer& l) const {
   if (l.kind != LayerKind::Paint) return false; if (l.image.isNull()) return true;
   if (l.image.format() != QImage::Format_ARGB32) return false;
@@ -309,7 +309,7 @@ void Document::remove(int id) {
 }
 
 void Document::restoreLayers(std::vector<Layer> ls) {
-  // (a UV set read from the folder since the list was kept: a layer in both keeps those pixels â€” the kept list has none there)
+  // (a UV set read from the folder since the list was kept: a layer in both keeps those pixels — the kept list has none there)
   for (Layer& l : ls) if (const Layer* now = layer(l.id)) { for (const auto& [k, p] : now->other) if (k != set_ && !l.other.count(k)) l.other.emplace(k, p);
     for (const auto& [c, sh] : now->sheets) { const auto mine = l.sheets.find(c); if (mine == l.sheets.end()) continue; for (const auto& [k, im] : sh.other) if (k != set_ && !mine->second.other.count(k)) mine->second.other.emplace(k, im); } }
   layers_ = std::move(ls);
@@ -333,7 +333,7 @@ bool Document::mergeDown(int id, int* into) {
   if (j < 0) return false;
   Layer& low = layers_[j];
   if (top.kind != LayerKind::Paint || low.kind != LayerKind::Paint || top.channel != low.channel || mapInfo(top.channel).storage != Storage::Colour || top.image.isNull() || low.image.isNull()) return false;
-  // (the upper picture b â€” by its mask m, when it has one â€” onto the lower one a, in place: a is the layer's own image, so
+  // (the upper picture b — by its mask m, when it has one — onto the lower one a, in place: a is the layer's own image, so
   // what is merged stays in it. It was a copy before, and the merged picture was dropped with it)
   auto onto = [&top](QImage& a, const QImage& b, const QImage& m) {
     const int W = std::min(a.width(), b.width()), H = std::min(a.height(), b.height());
@@ -354,7 +354,7 @@ bool Document::mergeDown(int id, int* into) {
     if (lp.image.isNull()) { lp.image = QImage(px.image.size(), px.image.format()); lp.image.fill(Qt::transparent); }
     if (lp.image.format() == px.image.format()) onto(lp.image, px.image, px.mask);
   }
-  // (the upper layer's other maps: onto the lower one's â€” its own map or a sheet, made where it has none; Normal, the relief added)
+  // (the upper layer's other maps: onto the lower one's — its own map or a sheet, made where it has none; Normal, the relief added)
   auto sheetOnto = [&top](QImage& a, const QImage& b, const QImage& m) {
     const int W = std::min(a.width(), b.width()), H = std::min(a.height(), b.height()); const bool masked = top.maskOn && !m.isNull() && m.width() >= W && m.height() >= H;
     if (a.format() == QImage::Format_Grayscale16 && b.format() == QImage::Format_Grayscale16) { for (int y = 0; y < H; y++) { quint16* d = reinterpret_cast<quint16*>(a.scanLine(y)); const quint16* s = reinterpret_cast<const quint16*>(b.constScanLine(y)); const uchar* mk = masked ? m.constScanLine(y) : nullptr;
@@ -415,9 +415,9 @@ bool Document::rasterize(int id) {
 
 void Document::composeScope(Channel ch, int parent, const QRect& r, std::vector<Px>& out, int startAt, int stopAt) const {
   const int W = r.width(), H = r.height();
-  // (clipped layers: the alpha of the last layer that is not clipped â€” what the clipped ones above it are shown through)
+  // (clipped layers: the alpha of the last layer that is not clipped — what the clipped ones above it are shown through)
   std::vector<float> baseA; for (const Layer& l : layers_) if (l.parent == parent && l.clip && l.visible && (l.kind == LayerKind::Group || l.channel == ch || l.sheets.count(ch))) { baseA.assign(size_t(W) * H, 0.f); break; }
-  // (30.11 rec 21:58: a gray map of 36 layers composed in 2.4 s â€” every layer's shape was laid into baseA texel by texel, though only the
+  // (30.11 rec 21:58: a gray map of 36 layers composed in 2.4 s — every layer's shape was laid into baseA texel by texel, though only the
   //  clipped layers right over a layer read it. A layer's shape is made only when such a clipped layer of this map lies over it)
   std::vector<char> clipOver(layers_.size(), 0);
   if (!baseA.empty()) for (size_t i = 0; i < layers_.size(); i++) { if (layers_[i].parent != parent || layers_[i].clip) continue;
@@ -425,9 +425,9 @@ void Document::composeScope(Channel ch, int parent, const QRect& r, std::vector<
       if (u.visible && (u.kind == LayerKind::Group || u.channel == ch || u.sheets.count(ch))) { clipOver[i] = 1; break; } } }
   auto under = [&](const Layer& L) { const size_t i = size_t(&L - layers_.data()); return i < clipOver.size() && clipOver[i]; };
   bool started = startAt < 0;
-  // (30.11, the author: "will clipping work for the shade map â€” a clipped fill over the metal layer, so only the metal is filled?" A
-  //  layer with nothing of this map under clipped layers that have: they are seen through its own shape â€” its picture's alpha (the
-  //  colour it is painted with), its mask â€” as Photoshop's clipping. Before: its pixels in this map only; none â€” the clipped fill was
+  // (30.11, the author: "will clipping work for the shade map — a clipped fill over the metal layer, so only the metal is filled?" A
+  //  layer with nothing of this map under clipped layers that have: they are seen through its own shape — its picture's alpha (the
+  //  colour it is painted with), its mask — as Photoshop's clipping. Before: its pixels in this map only; none — the clipped fill was
   //  hidden, or took the shape of the layer before it)
   auto baseFromOwn = [&](const Layer& L) {
     if (L.clip || baseA.empty() || !under(L)) return;
@@ -447,21 +447,21 @@ void Document::composeScope(Channel ch, int parent, const QRect& r, std::vector<
     if (sheet) { const auto f = l.sheets.find(ch); if (f == l.sheets.end() || f->second.image.isNull()) { baseFromOwn(l); continue; } srcImg = &f->second.image; }
     else if (!grp && l.channel != ch && !baseFill) { if (l.kind == LayerKind::Fill) baseFromOwn(l); continue; }   // (an adjustment too: it changes the map it was made in)
     const QImage& img = *srcImg; const Blend blend = sheet || baseFill ? Blend::Normal : l.blend;
-    // (30.11, the author: "every map clips by the same mask as the colour" â€” a paint layer's picture of another map (its sheet) is not its
-    //  shape: what is clipped over it in the shade, roughness, metalâ€¦ is seen through the layer's own picture and mask, as in the colour)
+    // (30.11, the author: "every map clips by the same mask as the colour" — a paint layer's picture of another map (its sheet) is not its
+    //  shape: what is clipped over it in the shade, roughness, metal… is seen through the layer's own picture and mask, as in the colour)
     const bool ownBase = sheet && !l.clip && !baseA.empty() && under(l); if (ownBase) baseFromOwn(l);
-    // (a paint layer with no pixels in this set: nothing of it to mix â€” passed over at once, not texel by texel (26.11: 70 layers of
+    // (a paint layer with no pixels in this set: nothing of it to mix — passed over at once, not texel by texel (26.11: 70 layers of
     //  five sets' PSDs, a 4K set composed in 6 s on every undo); unclipped, it still hides what is clipped over it)
     if (l.kind == LayerKind::Paint && img.isNull()) { if (!l.clip && !baseA.empty() && under(l)) std::fill(baseA.begin(), baseA.end(), 0.f); continue; }
     const bool masked = l.maskOn && !l.mask.isNull();
     const float fillNeutral = blend == Blend::ColorBurn || blend == Blend::LinearBurn ? 1.f : blend == Blend::ColorDodge || blend == Blend::Add || blend == Blend::Difference ? 0.f
-                            : blend == Blend::VividLight || blend == Blend::LinearLight ? 0.5f : -1.f;   // (the modes whose opacity is a Fill: their neutral colour; âˆ’1 â€” an ordinary mix)
+                            : blend == Blend::VividLight || blend == Blend::LinearLight ? 0.5f : -1.f;   // (the modes whose opacity is a Fill: their neutral colour; −1 — an ordinary mix)
     const QColor fillC = baseFill ? (l.fills.count(ch) ? l.fills.at(ch) : baseFillOf(ch)) : l.fill;
     const float fr = fillC.redF(), fg = fillC.greenF(), fb = fillC.blueF();   // (a fill layer's colour: once, not every pixel)
     const std::vector<float> lut = adj && l.adjust == AdjustKind::GradientMap ? gradientLut(l.grad) : std::vector<float>();
-    std::vector<float> clut;                                    // (Curves: 3 Ã— 1024 â€” a channel's curve, then the common one)
+    std::vector<float> clut;                                    // (Curves: 3 × 1024 — a channel's curve, then the common one)
     if (adj && l.adjust == AdjustKind::Curves) { clut.resize(3 * 1024); for (int c = 0; c < 3; c++) for (int i = 0; i < 1024; i++) clut[size_t(c) * 1024 + i] = Layer::toneAt(l.tones[0], Layer::toneAt(l.tones[size_t(c) + 1], i / 1023.f)); }
-    // (a live gradient: its colours by 256 steps, read through the texels' places between its points â€” none known: nothing shown)
+    // (a live gradient: its colours by 256 steps, read through the texels' places between its points — none known: nothing shown)
     const bool gl = !baseFill && l.kind == LayerKind::Fill && l.gradLive && ch != Channel::Height && ch != Channel::Flow;
     const bool gsph = gl && (l.liveKind == QLatin1String("spheres") || l.liveKind == QLatin1String("strands") || l.liveKind == QLatin1String("ring"));   // (both made as colours over the texels)
     const QImage* gt = nullptr;
@@ -526,9 +526,9 @@ void Document::composeScope(Channel ch, int parent, const QRect& r, std::vector<
         if (sa <= 0) continue;
         const float oa = sa + d.a * (1 - sa), da = d.a;
         if (fillNeutral >= 0 && m > 1e-6f) {
-          // (the burns, dodges, lights and Difference: their opacity as Photoshop's Fill and as 3D-Coat â€” the colour moved toward the
+          // (the burns, dodges, lights and Difference: their opacity as Photoshop's Fill and as 3D-Coat — the colour moved toward the
           //  mode's neutral by it, then the mode at the pixel's own strength. 26.11: Hair_Blend, Color Burn 24 %, came out darker and
-          //  greyer than in 3D-Coat â€” the plain mix gave 18 levels off its merged picture, this way 1.6)
+          //  greyer than in 3D-Coat — the plain mix gave 18 levels off its merged picture, this way 1.6)
           const float aP = sa / m, n = fillNeutral;
           const float dc[3] = {d.r, d.g, d.b}, sc[3] = {n + (sr - n) * m, n + (sg - n) * m, n + (sb - n) * m}; float bl[3]; blendPx(blend, dc, sc, bl);
           d.r = ((1 - aP) * da * d.r + aP * da * bl[0] + sa * (1 - da) * sr) / oa;
@@ -784,7 +784,7 @@ void Document::readyGradients(Channel ch) const {
       const float *P = nullptr, *N = nullptr; QImage o(w_, h_, QImage::Format_ARGB32); o.fill(0);
       if (hf && positionsOf && positionsOf(set_, w_, h_, P, N) && P && N) o = ringPicture(w_, h_, P, N, C, U, R, F, l.ringP.isEmpty() ? Layer::ringDefaults() : l.ringP, l.fill);
       G.rgba = o; G.skey = key; continue; }
-    if (l.liveKind == QLatin1String("curve")) {                 // (along a drawn curve: the nearest place on it, by its length â€” only where the mask lets it show)
+    if (l.liveKind == QLatin1String("curve")) {                 // (along a drawn curve: the nearest place on it, by its length — only where the mask lets it show)
       quint64 key = 1469598103934665603ULL ^ quint64(rev); auto mix = [&](const void* p, size_t n) { const uchar* b = static_cast<const uchar*>(p); for (size_t i = 0; i < n; i++) { key ^= b[i]; key *= 1099511628211ULL; } };
       for (const auto& c : l.curve) mix(c.data(), sizeof(float) * 3); mix(&w_, sizeof w_); mix(&h_, sizeof h_); const qint64 mk = l.mask.isNull() ? 0 : l.mask.cacheKey(); mix(&mk, sizeof mk);
       if (G.t.size() == QSize(w_, h_) && G.skey == key) continue;
@@ -837,12 +837,12 @@ QByteArray Document::composeSig(Channel ch, bool pixels, const QByteArray& docJs
   s += '|' + set_.toUtf8() + '|' + QByteArray::number(int(ch)) + '|' + QByteArray::number(solo);
   if (ch == Channel::FaceSdf) { s += '|' + QByteArray::number(double(sdfView)) + '|' + QByteArray::number(sdfOf() ? sdfOf()->cacheKey() : 0); }
   if (!pixels) return s;
-  // (02.12: a paint layer's own picture counts for another map only as the shape of what is clipped over it there â€” the base of a clipped
+  // (02.12: a paint layer's own picture counts for another map only as the shape of what is clipped over it there — the base of a clipped
   //  layer of this map; a colour stroke recomposed the shade, the masks, the rim, the flow too)
   std::set<int> baseOf; { std::map<int, int> lastBase; for (const Layer& l : layers_) { if (!l.clip) { lastBase[l.parent] = l.id; continue; }
       if (l.channel == ch || l.sheets.count(ch)) if (const auto b = lastBase.find(l.parent); b != lastBase.end()) baseOf.insert(b->second); } }
   for (const Layer& l : layers_) {
-    // (02.12 rec, "drawing with a long delay": a colour stroke on a paint layer changed the flow's signature too â€” the flow composed, its
+    // (02.12 rec, "drawing with a long delay": a colour stroke on a paint layer changed the flow's signature too — the flow composed, its
     //  islands found and smoothed again at every pause, 0.9 s. A paint layer's own picture counts for its own map only)
     const bool own = l.kind != LayerKind::Paint || l.channel == ch || baseOf.count(l.id);   // (a layer of this map clipped over it: its picture is the clip's shape)
     s += ' '; s += own ? QByteArray::number(l.image.cacheKey()) : QByteArray("-"); s += ','; s += QByteArray::number(l.mask.cacheKey());
@@ -855,9 +855,9 @@ QByteArray Document::composeSig(Channel ch, bool pixels, const QByteArray& docJs
 QImage Document::compose(Channel ch, const QRect& rect) const {
   const QRect r = rect.isNull() ? QRect(0, 0, w_, h_) : rect.intersected(QRect(0, 0, w_, h_));
   if (r.isEmpty()) return {};
-  if (ch == Channel::FaceSdf) return sdfPreview(r);            // (the shadow at the angle shown â€” not the layers mixed)
+  if (ch == Channel::FaceSdf) return sdfPreview(r);            // (the shadow at the angle shown — not the layers mixed)
   readyGradients(ch);                                         // (here, once, before the bands go to the threads)
-  // (a stroke going: the mix under the layer painted, by tiles â€” made the first time a tile is asked for, before the threads below)
+  // (a stroke going: the mix under the layer painted, by tiles — made the first time a tile is asked for, before the threads below)
   const bool cached = cacheLayer_ >= 0 && ch == cacheCh_ && set_ == cacheSet_ && !rect.isNull() && layer(cacheLayer_);
   constexpr int T = 64; auto keyOf = [&](int tx, int ty) { return (qint64(tx) << 32) | qint64(ty); };
   if (cached) for (int ty = r.top() / T; ty <= r.bottom() / T; ty++) for (int tx = r.left() / T; tx <= r.right() / T; tx++) {
@@ -867,8 +867,8 @@ QImage Document::compose(Channel ch, const QRect& rect) const {
   const Storage stg = mapInfo(ch).storage;
   QImage out(r.size(), formatOf(ch));
   uchar* const base = out.bits(); const qsizetype bpl = out.bytesPerLine();   // (the rows by hand: the bands below write them from several threads)
-  // a band of rows composed into its own buffer and written out â€” the bands are independent: a big picture is split over the cores
-  // (a band goes strip by strip â€” about a million pixels of working floats at a time, 16 MB a thread: a whole 8K map composed in one
+  // a band of rows composed into its own buffer and written out — the bands are independent: a big picture is split over the cores
+  // (a band goes strip by strip — about a million pixels of working floats at a time, 16 MB a thread: a whole 8K map composed in one
   // piece took a gigabyte of them, and as much again for every group)
   const int strip = std::clamp(int((1 << 20) / std::max(1, r.width())), 8, 1024);
   auto band = [&](int b0, int b1) { for (int y0 = b0; y0 < b1; y0 += strip) { const int y1 = std::min(b1, y0 + strip);
@@ -913,7 +913,7 @@ QJsonObject Document::toJson() const {
     if (!l.onlySets.isEmpty()) j["onlySets"] = QJsonArray::fromStringList(l.onlySets);
     if (l.sdfAngle >= 0) j["sdfA"] = double(l.sdfAngle);
     if (l.base) { j["base"] = true; QJsonObject fo; for (const auto& [c, col] : l.fills) fo[QString::fromLatin1(mapInfo(c).key)] = col.name(); if (!fo.isEmpty()) j["fills"] = fo; }
-    { QJsonArray sh; for (const auto& [c, s] : l.sheets) if (l.hasSheet(c)) sh.append(int(c)); if (!sh.isEmpty()) j["sheets"] = sh; }   // (its other maps â€” their pixels in sheet<key>_<id>@<set>.png)
+    { QJsonArray sh; for (const auto& [c, s] : l.sheets) if (l.hasSheet(c)) sh.append(int(c)); if (!sh.isEmpty()) j["sheets"] = sh; }   // (its other maps — their pixels in sheet<key>_<id>@<set>.png)
     a.push_back(j);
   }
   o["layers"] = a;
@@ -926,8 +926,8 @@ bool Document::fromJson(const QJsonObject& o) {
   reset(o.value("w").toInt(2048), o.value("h").toInt(2048)); nextId_ = o.value("next").toInt(1);
   for (const QJsonValue& v : o.value("layers").toArray()) {
     const QJsonObject j = v.toObject(); Layer l; l.id = j.value("id").toInt(); l.name = j.value("name").toString(); l.kind = LayerKind(std::clamp(j.value("kind").toInt(), 0, 3)); l.channel = Channel(std::clamp(j.value("ch").toInt(), 0, int(Channel::Count) - 1));
-    l.blend = blendFromKey(j.value("blend").toString()); l.opacity = float(j.value("op").toDouble(1)); l.visible = j.value("vis").toBool(true); l.locked = false;   // (no Locked any more â€” the author, 17.11: kept flags of older files no longer stop the brush)
-    l.parent = j.value("parent").toInt(-1); l.maskOn = j.value("maskOn").toBool(true); l.clip = j.value("clip").toBool(); l.lockAlpha = false; l.fill = QColor(j.value("fill").toString("#808080")); l.fillHeight = float(j.value("fillH").toDouble());   // (lockAlpha: no lock of the transparency any more â€” the author, 17.11)
+    l.blend = blendFromKey(j.value("blend").toString()); l.opacity = float(j.value("op").toDouble(1)); l.visible = j.value("vis").toBool(true); l.locked = false;   // (no Locked any more — the author, 17.11: kept flags of older files no longer stop the brush)
+    l.parent = j.value("parent").toInt(-1); l.maskOn = j.value("maskOn").toBool(true); l.clip = j.value("clip").toBool(); l.lockAlpha = false; l.fill = QColor(j.value("fill").toString("#808080")); l.fillHeight = float(j.value("fillH").toDouble());   // (lockAlpha: no lock of the transparency any more — the author, 17.11)
     l.adjust = adjustFromKey(j.value("adj").toString()); l.p1 = float(j.value("p1").toDouble()); l.p2 = float(j.value("p2").toDouble()); l.p3 = float(j.value("p3").toDouble());
     for (const QJsonValue& g : j.value("grad").toArray()) { const QJsonArray a = g.toArray(); if (a.size() == 2) l.grad.push_back({float(a[0].toDouble()), QColor(a[1].toString())}); }
     l.fx = j.value("fx").toObject();
@@ -972,7 +972,7 @@ void Document::setActiveSet(const QString& key, int w, int h) {
     set_ = key;
   }
   // (the set's texture was given another size since: its layers follow)
-  // (every picture not of that size â€” not only "when the size differs from the set shown before": a set resized to that very size kept its old pictures, read past their end)
+  // (every picture not of that size — not only "when the size differs from the set shown before": a set resized to that very size kept its old pictures, read past their end)
   for (Layer& l : layers_) {
     if (!l.image.isNull() && l.image.size() != QSize(w, h)) l.image = l.image.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(formatOf(l.channel));
     if (!l.mask.isNull() && l.mask.size() != QSize(w, h)) l.mask = l.mask.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8);
@@ -985,7 +985,7 @@ QSize Document::setSize(const QString& key) const { if (key == set_) return QSiz
 void Document::declareSet(const QString& key, int w, int h) { if (key == set_ || w <= 0 || h <= 0) return; for (const SetInfo& x : sets_) if (x.key == key) return; sets_.push_back({key, w, h}); }
 QImage* Document::pixelsIn(int id, const QString& set, bool make, int chi) {
   Layer* l = layer(id); if (!l || l->kind != LayerKind::Paint) return nullptr;
-  if (chi >= 0 && Channel(chi) != l->channel) {                  // (a sheet: its picture in that set â€” a blank one made when asked)
+  if (chi >= 0 && Channel(chi) != l->channel) {                  // (a sheet: its picture in that set — a blank one made when asked)
     const Channel c = Channel(chi); if (mapInfo(c).storage == Storage::Direction) return nullptr;
     if (set == set_) return ensureMapOr(id, c, make);
     const QSize sz = setSize(set); if (sz.isEmpty()) return nullptr;
@@ -1023,7 +1023,7 @@ bool Document::hasPixelsIn(const QString& set) const {
     if (set == set_) { if (!l.image.isNull()) return true; continue; } const auto f = l.other.find(set); if (f != l.other.end() && !f->second.image.isNull()) return true; }
   return false;
 }
-// (the set shown for the time of the composing only: its pictures change places with the shown one's and back â€” no pixel is copied)
+// (the set shown for the time of the composing only: its pictures change places with the shown one's and back — no pixel is copied)
 QImage Document::composeSet(const QString& set, Channel ch, const QRect& r) {
   if (set == set_) return compose(ch, r); const QSize sz = setSize(set); if (sz.isEmpty()) return {};
   const QString cur = set_; const int cw = w_, chh = h_;
@@ -1057,7 +1057,7 @@ bool Document::holdsPaint(const QString& set, Channel ch) const {
   auto filled = [this](const QImage& im) { if (im.isNull()) return false; const qint64 k = im.cacheKey(); auto f = empty_.find(k); if (f == empty_.end()) { if (empty_.size() > 4000) empty_.clear(); f = empty_.emplace(k, emptyImg(im)).first; } return !f->second; };
   for (const Layer& l : layers_) {
     if (!l.onlySets.isEmpty() && !l.onlySets.contains(set)) continue;
-    if (l.kind == LayerKind::Fill && l.channel == ch && !l.base) return true;   // (a fill of that map covers the set â€” the base fill is the ground, not paint)
+    if (l.kind == LayerKind::Fill && l.channel == ch && !l.base) return true;   // (a fill of that map covers the set — the base fill is the ground, not paint)
     if (l.kind != LayerKind::Paint) continue;
     if (l.channel == ch) { if (set == set_) { if (filled(l.image)) return true; continue; }
       const auto f = l.other.find(set); if (f != l.other.end()) { if (filled(f->second.image)) return true; continue; }
@@ -1069,8 +1069,8 @@ bool Document::holdsPaint(const QString& set, Channel ch) const {
   return false;
 }
 bool Document::baseFills(Channel ch) {
-  // (30.11: only a map with a solid ground â€” the gray masks, roughness, metal, opacity. A map whose empty texel means "made by the shader"
-  //  or "none" â€” the Shade colour (the shade is made from the base colour, the material's tint), emission, the Material ID â€” is left clear:
+  // (30.11: only a map with a solid ground — the gray masks, roughness, metal, opacity. A map whose empty texel means "made by the shader"
+  //  or "none" — the Shade colour (the shade is made from the base colour, the material's tint), emission, the Material ID — is left clear:
   //  an opaque Shade fill had put one flat colour over every shadow of the set)
   const MapInfo& mi = mapInfo(ch); return mi.storage == Storage::Colour && qAlpha(mi.ground) == 255;
 }
@@ -1112,7 +1112,7 @@ QImage Document::flatten(Channel ch, bool keepAlpha) const {
 
 namespace {
 // jobs spread over the cores (each a picture of its own: nothing shared between them)
-// (bytesEach â€” what one job holds while it works: as many at once as fit in about 1.5 GB, so a set of 8K layers is not all in
+// (bytesEach — what one job holds while it works: as many at once as fit in about 1.5 GB, so a set of 8K layers is not all in
 // memory a second time while it is written or read)
 template <class F> void inParallel(size_t n, qint64 bytesEach, F fn) {
   if (n <= 1) { if (n) fn(size_t(0)); return; }
@@ -1122,7 +1122,7 @@ template <class F> void inParallel(size_t n, qint64 bytesEach, F fn) {
   std::vector<std::thread> ts; for (size_t i = 1; i < nt; i++) ts.emplace_back(work); work(); for (auto& t : ts) t.join();
 }
 // (written beside the file and put in its place when whole: a save cut short leaves the layer as it was saved before. PNG at a light
-// compression â€” a big layer is written several times faster, a little larger)
+// compression — a big layer is written several times faster, a little larger)
 bool savePng(const QImage& im, const QString& path) {
   QSaveFile f(path); if (!f.open(QIODevice::WriteOnly)) return false;
   if (!im.save(&f, "PNG", 80)) { f.cancelWriting(); return false; }
@@ -1137,11 +1137,11 @@ QString Document::fileOf(const QString& kind, int id, const QString& set) {
 }
 
 // only what changed since it was last written to (or read from) this folder: a layer is known by its picture's key, which Qt
-// changes at every edit â€” a set of twenty 8K layers with one of them painted on writes that one. Every UV set's pixels are written;
+// changes at every edit — a set of twenty 8K layers with one of them painted on writes that one. Every UV set's pixels are written;
 // the files of layers that are no longer in the list are removed (a deleted layer's megabytes don't stay in the project for good)
-// In three steps, so the slow one can run off the UI thread while painting goes on: savePlan â€” what has to be written (the pictures
-// held as they are now: a layer painted on meanwhile parts from its copy by itself); saveWrite â€” the PNGs made and written (any
-// thread); saveFinish â€” what was written noted, the files no layer owns removed (the thread of the document again)
+// In three steps, so the slow one can run off the UI thread while painting goes on: savePlan — what has to be written (the pictures
+// held as they are now: a layer painted on meanwhile parts from its copy by itself); saveWrite — the PNGs made and written (any
+// thread); saveFinish — what was written noted, the files no layer owns removed (the thread of the document again)
 Document::SavePlan Document::savePlan(const QString& dir) const {
   SavePlan p; p.dir = dir; p.set = set_; QDir d(dir); if (!d.mkpath(".")) return p; p.ok = true;
   Document* self = const_cast<Document*>(this);
@@ -1154,7 +1154,7 @@ Document::SavePlan Document::savePlan(const QString& dir) const {
       const auto m = fre.match(f); if (!m.hasMatch()) continue; const QString set = QUrl::fromPercentEncoding(m.captured(4).toLatin1());
       if (set == set_) continue; const auto lf = loaded_.find(set); if (lf != loaded_.end() && lf->second) continue;
       p.copies.push_back({src.filePath(f), d.filePath(f)}); p.keep.insert(f); } }
-  p.bytesEach = qint64(w_) * h_ * 4; p.loaded = loaded_;   // (the sets read by now: one first read while the files are being written keeps its files â€” they are not in keep)
+  p.bytesEach = qint64(w_) * h_ * 4; p.loaded = loaded_;   // (the sets read by now: one first read while the files are being written keeps its files — they are not in keep)
   auto want = [&](const QImage& im, const QString& name) { p.keep.insert(name); const QString path = d.filePath(name); auto f = saved_.find(path);
     if (f != saved_.end() && f->second == im.cacheKey() && QFileInfo::exists(path)) return; p.jobs.push_back({im, path, im.cacheKey()}); };
   for (const Layer& l : layers_) {
@@ -1175,12 +1175,12 @@ bool Document::saveFinish(const SavePlan& p, const std::vector<char>& ok) const 
   if (!p.ok) return false; Document* self = const_cast<Document*>(this); QDir d(p.dir);
   bool all = true; for (size_t i = 0; i < p.jobs.size(); i++) { if (i < ok.size() && ok[i]) saved_[p.jobs[i].path] = p.jobs[i].key; else all = false; }
   for (size_t i = 0; i < p.copies.size(); i++) if (p.jobs.size() + i >= ok.size() || !ok[p.jobs.size() + i]) all = false;
-  // (a set not read from this folder yet keeps its files; of the others â€” what no layer owns goes)
+  // (a set not read from this folder yet keeps its files; of the others — what no layer owns goes)
   static const QRegularExpression re("^(layer|mask|sheet[a-z]+)_(\\d+)(@(.*))?\\.png$");
   if (all) for (const QString& f : d.entryList({"layer_*.png", "mask_*.png", "sheet*_*.png"}, QDir::Files)) { const auto m = re.match(f); if (!m.hasMatch() || p.keep.contains(f)) continue;
     const QString set = QUrl::fromPercentEncoding(m.captured(4).toLatin1()); const auto lf = p.loaded.find(set);
     if (set == p.set || !p.sameDir || (lf != p.loaded.end() && lf->second)) QFile::remove(d.filePath(f)); }
-  if (p.mine) { self->dir_ = p.dir; self->loaded_[p.set] = true; }   // (the project's own folder: where the other sets are read from. A copy written elsewhere â€” an autosave â€” changes nothing of that)
+  if (p.mine) { self->dir_ = p.dir; self->loaded_[p.set] = true; }   // (the project's own folder: where the other sets are read from. A copy written elsewhere — an autosave — changes nothing of that)
   return all;
 }
 bool Document::saveTo(const QString& dir) const { const SavePlan p = savePlan(dir); return saveFinish(p, saveWrite(p)); }
@@ -1195,7 +1195,7 @@ void Document::loadSet(const QString& key, bool parked) {
     if (QFileInfo::exists(d.filePath(fileOf("mask", l.id, key)))) jobs.push_back({&l, true, d.filePath(fileOf("mask", l.id, key))});
     if (l.kind == LayerKind::Paint) for (auto& [c, sh] : l.sheets) if (QFileInfo::exists(d.filePath(fileOf(sheetKind(c), l.id, key)))) { Job j{&l, false, d.filePath(fileOf(sheetKind(c), l.id, key))}; j.sheet = int(c); jobs.push_back(j); }
   }
-  // (each put into its layer as it is read â€” the blank picture it replaces let go at once, not when all are in)
+  // (each put into its layer as it is read — the blank picture it replaces let go at once, not when all are in)
   inParallel(jobs.size(), qint64(std::max(1, sz.width())) * std::max(1, sz.height()) * 4, [&](size_t i) { Job& j = jobs[i]; QImage im(j.path); if (im.isNull() || (sz.isValid() && im.size() != sz)) return;
     im = im.convertToFormat(j.mask ? QImage::Format_Grayscale8 : formatOf(j.sheet >= 0 ? Channel(j.sheet) : j.l->channel)); j.key = im.cacheKey();
     if (parked || j.sheet >= 0) j.out = std::move(im); else (j.mask ? j.l->mask : j.l->image) = std::move(im); });
@@ -1279,8 +1279,8 @@ QImage Document::sdfMake(const std::vector<SdfStep>& steps) {
   for (size_t k = 1; k < at.size(); k++) if (at[k] <= at[k - 1]) at[k] = std::min(1.0, at[k - 1] + 1e-4);   // (two steps of one angle: kept apart)
   const FaceSdfResult R = faceSdf(lit, {}, at); return R.err.isEmpty() ? R.sdf : QImage();
 }
-// what is shown: on the face (the base) â€” lit white / the shadow dark at the angle shown: a step of that angle as painted, else the SDF's
-// threshold there, else (not made yet) the nearest step below; off the face â€” nothing
+// what is shown: on the face (the base) — lit white / the shadow dark at the angle shown: a step of that angle as painted, else the SDF's
+// threshold there, else (not made yet) the nearest step below; off the face — nothing
 QImage Document::sdfPreview(const QRect& r) const {
   QImage out(r.size(), QImage::Format_ARGB32); out.fill(0);
   const std::vector<SdfStep> st = sdfSteps(); if (st.empty() || st.front().angle > 0.5) return out;

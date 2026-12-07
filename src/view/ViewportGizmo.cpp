@@ -316,11 +316,19 @@ bool Viewport::gizmoPressCustom(const QPointF& m) {
   return true;
 }
 
-// a drag in free space (off the mesh): the gizmo's free handle — Move: in the view's plane, Rotate: the view ring,
+QString Viewport::gzInfo() {
+  updateGizmo(); const int m = topoMesh(); Vec3 c; int n = 0;
+  if (m >= 0) { const auto W = ttWorld(m); for (int v : tSelVerts(m)) { c += W[size_t(v)]; n++; } if (n) c = c * (1.0 / n); }
+  auto sp = gizmoScreen(); return QString("gz mode %1 pivot %2 %3 %4 · screen %5,%6 · sel %7 v centre %8 %9 %10").arg(int(gz_.mode)).arg(gz_.pivot.x, 0, 'f', 3).arg(gz_.pivot.y, 0, 'f', 3).arg(gz_.pivot.z, 0, 'f', 3)
+    .arg(sp ? sp->x() : -1, 0, 'f', 0).arg(sp ? sp->y() : -1, 0, 'f', 0).arg(n).arg(c.x, 0, 'f', 3).arg(c.y, 0, 'f', 3).arg(c.z, 0, 'f', 3); }
+
+// a drag in free space (off the mesh): the gizmo's free handle — Move: in the view's plane, Rotate: inside the view ring a ball, outside it the ring,
 // Scale: uniform
 bool Viewport::gizmoPressFree(const QPointF& m) {
   if (!gz_.visible()) return false;
-  return gizmoPress(m, false, gz_.mode == Gizmo::Mode::Rotate ? "E" : "XYZ");
+  // (06.12 rec, note 5: "rotation moves the geometry" — a drag next to the fingers, inside the ring, turned the hand in the view's plane
+  //  round the wrist; as in Cinema 4D: inside the view ring — a free turn, as a ball; outside it — in the view's plane)
+  return gizmoPress(m, false, gz_.mode == Gizmo::Mode::Rotate ? (gz_.inBall(cam_, paneW(), paneH(), m.x(), m.y()) ? "T" : "E") : "XYZ");
 }
 
 bool Viewport::gizmoPress(const QPointF& m, bool ctrl, const QString& forced) {

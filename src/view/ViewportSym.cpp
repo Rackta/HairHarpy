@@ -82,6 +82,10 @@ Viewport::SymSet Viewport::symSet(int m, const std::vector<Vec3>& base) const {
   double sum = 0; for (size_t i = 0; i < base.size(); i += std::max<size_t>(1, base.size() / 512)) sum += base[i].x * 1.3 + base[i].y * 0.7 + base[i].z;
   const QByteArray key = QByteArray::number(m) + "|" + QByteArray::number(qulonglong(base.size())) + "|" + QByteArray::number(sum, 'g', 17) + "|" + QJsonDocument(symo.toJson()).toJson(QJsonDocument::Compact);
   if (symCache_.key == key) return symCache_.S;
+  // (07.12 rec: a brush stroke with Symmetry — the points it gets change every step, the twins were found again each
+  //  step; through a drag the twins found at its start are kept)
+  const QByteArray keyDrag = QByteArray::number(m) + "|" + QByteArray::number(qulonglong(base.size())) + "|" + QJsonDocument(symo.toJson()).toJson(QJsonDocument::Compact);
+  if (drag_ != Drag::None && symCache_.keyDrag == keyDrag) return symCache_.S;
   // the space's origin and axes — in the mesh's own space
   const Affine M = meshmods::meshMatrix(*scene_, *it), Mi = M.inverse();
   Vec3 o, e[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
@@ -102,7 +106,7 @@ Viewport::SymSet Viewport::symSet(int m, const std::vector<Vec3>& base) const {
     const auto pr = twins(base, reflect(o, n), S.tol); size_t k = 0; for (int w : pr) if (w >= 0) k++;
     return k * 2 >= base.size() ? o : cb; };
   std::vector<int> axes; for (int i = 0; i < 3; i++) if (symo.ax[i]) axes.push_back(i);
-  if (axes.empty()) { symCache_ = {key, S}; return S; }
+  if (axes.empty()) { symCache_ = {key, keyDrag, S}; return S; }
   if (symo.type == "radial") {
     const Vec3 n = e[axes[0]], cc = symo.context == "box" ? o + (mid - o) - n * (mid - o).dot(n) : o;   // (round the axis through the space's origin — Box: through the points' middle)
     S.radial = true; S.axC = cc; S.axN = n;
@@ -114,7 +118,7 @@ Viewport::SymSet Viewport::symSet(int m, const std::vector<Vec3>& base) const {
       if (symo.type == "topology" && T.det() < 0) { PolyMesh Bp = *baseOf(*it); Bp.pos = base; byTopology(Bp, pr); }
       S.pr.push_back(std::move(pr)); }
   }
-  symCache_ = {key, S}; return S;
+  symCache_ = {key, keyDrag, S}; return S;
 }
 
 // the first mirror's twins (the one partner the selection / PolyPen's weld / Mirror selection want); Planar X — as ever

@@ -28,5 +28,6 @@ void openFaqAt(QWidget* parent, const QString& room, const QString& what);
 void attachFaqButton(QPushButton* faq);                // hover pictures, petting
 void attachMara(QLabel* mara);                         // petting (her pat pictures over the one shown)
 void startChimera(QWidget* toolbox, QWidget* activeTool);   // (one launch in five)
+QStringList faqLines();                                // (checks) the FAQ's titles and paragraphs as its view shows them
 
 }  // namespace hm::extras

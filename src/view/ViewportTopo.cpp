@@ -481,11 +481,16 @@ bool Viewport::topoPress(QMouseEvent* e) {
   if (isModelTool() && e->button() == Qt::LeftButton && topoToolPress(e)) return true;   // (the modelling tools)
   if (e->button() != Qt::LeftButton) return e->button() == Qt::RightButton && !shift;   // (RMB: nothing of the hair tools here)
   if (tool_ != "cursor" && tool_ != "move" && tool_ != "rotate" && tool_ != "gizmo" && tool_ != "tchain" && tool_ != "tweld" && tool_ != "tshaper" && tool_ != "tslide" && tool_ != "tnormals" && tool_ != "tbridge" && tool_ != "tmirror" && tool_ != "tfixmesh" && tool_ != "toptimize" && tool_ != "tmodgroups" && tool_ != "tsubdiv" && tool_ != "tscissors") return true;
-  if ((tool_ == "move" || tool_ == "rotate" || tool_ == "gizmo") && gizmoPress(mp, ctrl && !shift)) return true;   // (the gizmo's handle takes it; Ctrl — extruded first)
+  // (06.12 rec, the author: "selection by a double click doesn't work" with Move: the first click picked the polygon, the gizmo came
+  //  up on it and took the second click — a second click on the element the last click picked, in time, is the double click)
+  bool dblPending = false;
+  if ((tool_ == "move" || tool_ == "rotate" || tool_ == "gizmo") && topoMode != "object" && !ctrl && !shift && tclick_.id >= 0 && QDateTime::currentMSecsSinceEpoch() - tclick_.t < 400)
+    if (auto r0 = tPick(mp, tPickable())) { const char k0 = tKey(); const int e0 = k0 == 'f' ? r0->f : k0 == 'e' ? r0->e : r0->v; dblPending = r0->m == tclick_.id && k0 == tclick_.key && e0 == tclick_.el; }
+  if (!dblPending && (tool_ == "move" || tool_ == "rotate" || tool_ == "gizmo") && gizmoPress(mp, ctrl && !shift)) return true;   // (the gizmo's handle takes it; Ctrl — extruded first)
   // (Scale + Ctrl, a drag anywhere off its handles: polygons inserted — the selection inset in place, then scaled evenly
   // about its middle: Ctrl+drag in — a ring of new polygons round it)
   if (tool_ == "gizmo" && ctrl && !shift && gz_.visible() && topoMode != "object" && tsel_.id == topoMesh() && (!tsel_.f.empty() || !tsel_.e.empty()) && gizmoPress(mp, true, "XYZ")) return true;
-  if ((tool_ == "move" || tool_ == "rotate" || tool_ == "gizmo") && !ctrl && !shift && gz_.visible()) {   // (a drag in free space — off the mesh: the gizmo's centre / view ring)
+  if (!dblPending && (tool_ == "move" || tool_ == "rotate" || tool_ == "gizmo") && !ctrl && !shift && gz_.visible()) {   // (a drag in free space — off the mesh: the gizmo's centre / view ring)
     const int am = topoMesh(); const bool off = topoMode == "object" ? !tPick(mp, tPickable()) : (am >= 0 && !tPick(mp, {am}));
     if (off && gizmoPressFree(mp)) return true; }
   auto r = tPick(mp, tPickable()); if (r) cam_.pivot = r->point;
@@ -924,6 +929,16 @@ void Viewport::topoGizmoApply(const Affine& M) {
     for (size_t i = 0; i < tgz_.verts.size(); i++) P[size_t(tgz_.verts[i])] = Mi.apply(cnt[i] ? sum[i] * (1.0 / cnt[i]) : M.apply(tgz_.w0[i]));
   } else
   for (size_t i = 0; i < tgz_.verts.size(); i++) P[size_t(tgz_.verts[i])] = Mi.apply(M.apply(tgz_.w0[i]));
+  // (06.12 rec: a symmetric pick — the belly band, both halves — moved / pulled out by the gizmo went the same way on both sides (+X
+  //  on the left and on the right), the band came out lopsided; with Symmetry on the half on the camera's side follows the gizmo,
+  //  the other its mirror, a vertex on the plane stays on it)
+  if (tset.sym && !tgz_.pairs.empty()) { const SymSet S = symSet(tgz_.m, tgz_.base);
+    if (!S.radial && S.planes.size() == 1 && !S.T.empty()) { const auto& [c, n] = S.planes.front(); const Vec3 camL = Mi.apply(cam_.pos);
+      const double cs = (camL - c).dot(n); const double side = std::abs(cs) > S.tol ? (cs > 0 ? 1 : -1) : 1;
+      std::vector<char> mv(P.size(), 0); for (int v : tgz_.verts) mv[size_t(v)] = 1;
+      for (int v : tgz_.verts) { const double d = (tgz_.base[size_t(v)] - c).dot(n); const int w = size_t(v) < tgz_.pairs.size() ? tgz_.pairs[size_t(v)] : -1;
+        if (std::abs(d) < S.tol && (w < 0 || w == v)) { P[size_t(v)] = P[size_t(v)] - n * (P[size_t(v)] - c).dot(n); continue; }   // (on the plane: kept on it)
+        if (w >= 0 && w != v && mv[size_t(w)] && d * side < 0) P[size_t(v)] = S.T.front().apply(P[size_t(w)]); } } }   // (the far half: the near one's mirror)
   topoAfterMove(tgz_.m, P, tgz_.verts, tgz_.base, tset.sym ? &tgz_.pairs : nullptr);
   if (tset.keepUv && !tgz_.uv0.empty()) { auto U = uvKeep(tgz_.m, tgz_.base, tgz_.uv0, P); topoLive(tgz_.m, P, &U); } else topoLive(tgz_.m, P);
   for (const TgzX& x : tgzX_) {                                  // (the other picked meshes: the same turn / scale about the same pivot)
@@ -940,19 +955,17 @@ bool Viewport::topoTwoTone(int id) const { return scene_->item(id) /* (no mesh �
 double Viewport::topoOpacity(int id) const {   // (the selected meshes' opacity — and each mesh's own, its Display: Transparency)
   // (the Hair room: the mesh's own Transparency too — 26.11, rec: "в комнате волос не получается сделать меш полупрозрачным";
   //  the Topology room's opacity of the selected meshes stays that room's)
-  if (room() == "hair") { const Item* it = scene_->item(id); return it && it->type == ItemType::IMesh ? std::clamp(it->raw.value("meshOp").toDouble(1.0), 0.1, 1.0) : 1.0; }
-  if (room() != "topo") return 1; const Item* it = scene_->item(id);
-  const double own = it ? std::clamp(it->raw.value("meshOp").toDouble(1.0), topoWire(*it) ? 0.0 : 0.1, 1.0) : 1.0;   // (with the wire on, all the way: only the wire left)
-  return std::min(own, sel_.hasItem(id) ? tdisp.op : 1.0); }
+  // (07.12, the author: "the meshes' display in the Hair and the Topology rooms must be the same" — the mesh's own Transparency alike in
+  //  both; the Topology room's opacity of the selected meshes (its view setting) on top)
+  if (room() != "topo" && room() != "hair") return 1; const Item* it = scene_->item(id);
+  const double own = it && it->type == ItemType::IMesh ? std::clamp(it->raw.value("meshOp").toDouble(1.0), topoWire(*it) ? 0.0 : 0.1, 1.0) : 1.0;   // (with the wire on, all the way: only the wire left)
+  return room() == "topo" ? std::min(own, sel_.hasItem(id) ? tdisp.op : 1.0) : own; }
 double Viewport::topoPdo(int id) const { return room() == "topo" && tdisp.pdoOn && sel_.hasItem(id) ? tdisp.pdo * 0.05 : 0; }
-bool Viewport::topoWire(const Item& it) const {   // (the mesh's wire: its own switch; not set — on for a mesh that isn't a reference once it has over 300 triangles)
-  bool on;
-  if (it.raw.contains("twire")) on = it.raw.value("twire").toBool(false);
-  else {
-    const PolyMesh* B = it.type == ItemType::IMesh ? (it.base ? it.base.get() : it.poly.get()) : nullptr;
-    on = B && !it.raw.value("tref").toBool() && B->faceCount() < 300000;   // (on for every mesh but a reference and a high-poly one — from 300 000 polygons: off until the user switches it on)
-  }
-  return (on || (showWire && room() == "topo" && !it.raw.value("tref").toBool())) && !topoTwoTone(it.id); }
+// (07.12, the author: "a mesh's display mode switched on wins over the viewport's; off — the viewport decides", the same in the Hair and
+//  the Topology rooms) the mesh's own wire: only when its Wireframe is switched on — off (or never set), the views' and the Display's
+//  Wire decide. (It was "on" by default for a mesh under 300 000 polygons, but drawn only when set: the button lit, no wire)
+bool Viewport::topoWire(const Item& it) const {
+  return it.type == ItemType::IMesh && it.raw.value("twire").toBool(false) && !topoTwoTone(it.id); }
 bool Viewport::backCull(int itemId, int pane) const {   // (imported and modelled meshes only: the hair's own walls, crowns and braids stay two-sided)
   const Item* it = scene_->item(itemId); if (!it || it->type != ItemType::IMesh) return false;
   return paneCulls[size_t(pane & 3)] || it->raw.value("cull").toBool(false); }
@@ -1072,6 +1085,7 @@ const Viewport::TopoDraw& Viewport::topoDraw() {
     }
     if (!C.second.p.empty()) D.tris.push_back(C.second);
   }
+  if (tool_ == "tbrush" && tset.brushKind == "anchors" && tbAnchor_) { TopoDraw::Pts pt; pt.size = 10; pt.xray = true; pt.p.push_back(*tbAnchor_); pt.c.push_back(QColor(0xff, 0x5a, 0x3d)); D.pts.push_back(std::move(pt)); }   // (Anchors: the point)
   topoToolDraw(D);                                             // (the modelling tools' previews)
   // Fill / Outline: what a click would pick (orange) — on any mesh under the pointer
   // (Loop / Ring: yellow — the click confirms; Fill with Ctrl: red — the piece taken off)
@@ -1146,7 +1160,9 @@ const Viewport::TopoDraw& Viewport::topoDraw() {
   if (tsel_.id != am) { tselActivate(am); tsel_.B = B.get(); }
   const std::vector<char> hidF = meshmods::hiddenFaces(*it, *B); auto shown = [&](int f) { return hidF.empty() || !hidF[size_t(f)]; };
   for (int id : sel_.items) if (id != am && topoTwoTone(id)) D.edgesMore.push_back(id);   // (the other selected meshes: edited together, shown alike)
-  { D.edgesOf = am; D.edgesC = topoMode == "edge" ? TEDGE_E : TEDGE; D.edgesW = topoMode == "edge" ? 2.f : 1.f; }   // (its own wire: the renderer's)
+  // (06.12 rec, the author: "in the polygon mode make the edges read better" — the 1 px mid purple was lost on the shaded side;
+  //  now the dark one, a little wider, over a light line in every component mode)
+  { D.edgesOf = am; D.edgesC = TEDGE_E; D.edgesW = topoMode == "edge" ? 2.f : 1.5f; }   // (its own wire: the renderer's)
   auto capped = [](const std::set<int>& s) { return std::vector<int>(s.begin(), s.end()); };
   TSel shownS_; if (uvMode() && tset.sym && tsel_.id == am) shownS_ = uvOpSel(); const TSel& shownS = shownS_.id >= 0 ? shownS_ : tsel_;   // (Symmetry in the UV mode: the mirror of the pick shown picked too)
   if (topoMode == "edge") edgeLines(Qt::white, 2.5f, P, Tg(), capped(shownS.e));

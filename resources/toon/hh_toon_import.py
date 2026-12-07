@@ -40,6 +40,8 @@ REBUILD_MATERIALS = False
 # the materials' version: an M_HHToon made by another version of this script is made anew all the same (its fixes would be missing) —
 # the Output Log says so
 MATERIALS_VERSION = "2026-12-03.11"
+# (M_HHToon_Outline's own: made anew when older — it holds no hand edits; 06.12: the screen outline's switch)
+OUTLINE_VERSION = "2026-12-06.1"
 OVER_SUFFIX = "_HHOverHair"
 # (03.12: the export window's choices — hh_toon.json "options": "unreal": hierarchy, model, folder, outline, naniteOff, rebuild, overPull)
 OPTS = {}
@@ -1031,10 +1033,42 @@ def make_functions(fn_dir, core, spec):
     return fns
 
 
-OUTLINE_KEYS = ["outlineOn", "outlineColor", "outlineWidth", "outlineFixed"]
+OUTLINE_KEYS = ["outlineOn", "outlineColor", "outlineWidth", "outlineFixed", "outlineScreen"]
+SCREEN_PARAM = "ScreenOutline"   # (MPC_HHToon's one value: 1 — the parts with Outline → Lines at the joins get the screen outline, 0 — the hull)
 
 
-def make_outline(path, spec, white_lin):
+def make_mpc(path):
+    """MPC_HHToon: the screen outline's switch for the whole project — ScreenOutline 1: M_HHToon_ScreenOutline draws the line of the parts
+    with Lines at the joins and their hull steps aside; 0: the hull for all (as without the post process)."""
+    if EAL.does_asset_exist(path):
+        return unreal.load_asset(path)
+    folder, name = path.rsplit("/", 1)
+    try:
+        mpc = ATL.create_asset(name, folder, unreal.MaterialParameterCollection, unreal.MaterialParameterCollectionFactoryNew())
+        sp = unreal.CollectionScalarParameter()
+        sp.set_editor_property("parameter_name", SCREEN_PARAM); sp.set_editor_property("default_value", 1.0)
+        mpc.set_editor_property("scalar_parameters", [sp])
+        EAL.save_loaded_asset(mpc)
+        return mpc
+    except Exception as e:
+        unreal.log_warning("HairHarpy Toon: MPC_HHToon not made (%s) — the screen outline can't be switched off by one value" % e)
+        return None
+
+
+def mpc_node(mat, mpc, x, y):
+    """MPC_HHToon's ScreenOutline in a material (no collection: a constant 1)."""
+    if mpc is not None:
+        try:
+            e = expr(mat, unreal.MaterialExpressionCollectionParameter, x, y)
+            e.set_editor_property("collection", mpc); e.set_editor_property("parameter_name", SCREEN_PARAM)
+            return e
+        except Exception as ex:
+            unreal.log_warning("HairHarpy Toon: the MPC_HHToon node not made (%s)" % ex)
+    e = expr(mat, unreal.MaterialExpressionConstant, x, y); e.set_editor_property("r", 1.0)
+    return e
+
+
+def make_outline(path, spec, white_lin, mpc=None):
     """M_HHToon_Outline — the inverted hull for the slots' Overlay Material: the mesh pushed out along the outline's normal (UV2 + UV3
     of HairHarpy's FBX, else its own), back faces only, in the line's colour. Its parameters named as in M_HHToon's Outline group."""
     if EAL.does_asset_exist(path):
@@ -1056,6 +1090,7 @@ def make_outline(path, spec, white_lin):
     use = g.switch(spec.use_name(t), False, "The map is there: the width times it")
     wch = g.scalar(spec.tex_name(t) + " channel", 0.0, "Which channel of the picture holds it: 0 R, 1 G, 2 B, 3 A", 0, 3)
     pa = g.scalar("Outline: Pixel angle", 0.0012, "Fixed on the model off: the width in pixels — centimetres a pixel at 1 cm from the camera", 0.0001, 0.01)
+    scr = g.switch(spec.uname("outlineScreen"), d["outlineScreen"]["def"] > 0.5, d["outlineScreen"]["tip"]) if "outlineScreen" in d else None
     g.end()
     c = expr(mat, unreal.MaterialExpressionCustom, -700, 0)
     c.set_editor_property("description", "Outline: push")
@@ -1101,12 +1136,183 @@ def make_outline(path, spec, white_lin):
         unreal.log_warning("HairHarpy Toon: open " + path + " and connect the Custom node \"Outline: push\" to World Position Offset")
     MEL.connect_material_property(colp, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     back = expr(mat, unreal.MaterialExpressionCustom, -700, 300)
-    back.set_editor_property("description", "Back faces only")
-    back.set_editor_property("code", "return S < 0.0 ? 1.0 : 0.0;"); back.set_editor_property("inputs", inputs(["S"]))
+    back.set_editor_property("description", "Back faces only; none where the screen outline draws the line")
+    # (06.12: a part with Lines at the joins gets its line from M_HHToon_ScreenOutline while MPC_HHToon's ScreenOutline is 1)
+    back.set_editor_property("code", "return S < 0.0 && !(Screen > 0.5 && On > 0.5) ? 1.0 : 0.0;"); back.set_editor_property("inputs", inputs(["S", "Screen", "On"]))
     MEL.connect_material_expressions(expr(mat, unreal.MaterialExpressionTwoSidedSign, -1000, 300), "", back, "S")
+    MEL.connect_material_expressions(scr or g.zero, "", back, "Screen")
+    MEL.connect_material_expressions(mpc_node(mat, mpc, -1000, 380), "", back, "On")
     MEL.connect_material_property(back, "", unreal.MaterialProperty.MP_OPACITY_MASK)
     MEL.recompile_material(mat); EAL.save_loaded_asset(mat)
     return mat
+
+
+SCREEN_CODE = r"""
+// HairHarpy Toon's screen outline (Outline -> Lines at the joins), as HairHarpy draws it: a pixel gets the line when a pixel near it (up
+// to the line's width away, 8 directions) belongs to a part nearer the camera - a jump in depth, the background, or another component
+// (Custom Depth Stencil) at about the same depth - drawn only where that part is not hidden at the pixel itself (the scene's depth).
+float3 scene = Scene;
+if (On * (1.0 + 0.0 * (CDn + CSn + SDn)) < 0.5) return scene;
+struct HHS {
+  float D(float2 u) { return SceneTextureLookup(ClampSceneTextureUV(u, 13), 13, false).r; }
+  float S(float2 u) { return SceneTextureLookup(ClampSceneTextureUV(u, 25), 25, false).r; }
+  float Z(float2 u) { return SceneTextureLookup(ClampSceneTextureUV(u, 1), 1, false).r; }
+};
+HHS t;
+const float2 DIRS[8] = { float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1), float2(1, 1), float2(-1, 1), float2(1, -1), float2(-1, -1) };
+float2 uv = GetDefaultSceneTextureUV(Parameters, 13);
+float2 px = View.BufferSizeAndInvSize.zw;
+float kpx = abs(View.ViewToClip[1][1]) * View.ViewSizeAndInvSize.y * 0.5;     // (pixels a centimetre makes at 1 cm; ortho: at any depth)
+bool ortho = View.ViewToClip[3][3] >= 0.999;
+float sP = t.S(uv), dP = t.D(uv), zP = t.Z(uv);
+bool bgP = sP < 0.5;
+// (the width in pixels: Fixed on the model - 1.24 mm a "pixel" as HairHarpy; else as the hull: Pixel angle a pixel)
+float wNear = Width * (Fixed > 0.5 ? 0.124 * kpx / (ortho ? 1.0 : max(min(zP, dP), 1.0)) : PixelAngle * kpx);
+int R = (int)clamp(ceil(wNear * 1.25), 1.0, 24.0);
+float best = 0.0;
+[loop] for (int k = 0; k < 8; k++)
+{
+  float2 dir = DIRS[k];
+  float2 uB = uv - dir * px;
+  float sPdir = abs(t.S(uB) - sP) < 0.5 ? abs(dP - t.D(uB)) : 0.0;   // (P's own slope, on its far side from the edge)
+  float dQ = t.D(uv + dir * px), sQ = t.S(uv + dir * px);
+  [loop] for (int r = 1; r <= R; r++)
+  {
+    float2 uN = uv + dir * px * (r + 1);
+    float dN = t.D(uN), sN = t.S(uN);
+    if (sQ > 0.5)
+    {
+      float wQ = Width * (Fixed > 0.5 ? 0.124 * kpx / (ortho ? 1.0 : max(dQ, 1.0)) : PixelAngle * kpx);
+      float cov = saturate(wQ - length(dir) * r + 0.5);
+      if (cov > best)
+      {
+        bool hit = bgP;   // ("line" is a word of HLSL's own)
+        if (!hit)
+        {
+          float m = ortho ? 0.01 / abs(View.ViewToClip[1][1]) : 0.01 * dQ;
+          if (abs(sQ - sP) > 0.5) { float mo = m * 0.06; hit = dP - dQ > mo || (abs(dP - dQ) <= mo && sP < sQ); }
+          else { float slQ = abs(sN - sQ) < 0.5 ? abs(dN - dQ) : 0.0; hit = dP - dQ > m + 1.5 * max(slQ, sPdir) * r; }
+        }
+        // (seen: not behind anything at the pixel, and the part itself not hidden where it is - Custom Depth draws it through walls)
+        if (hit && dQ <= zP + 0.002 * dQ + 0.1 && t.Z(uv + dir * px * r) >= dQ * 0.998 - 0.1) best = cov;
+      }
+    }
+    dQ = dN; sQ = sN;
+  }
+}
+return lerp(scene, Color, best);
+"""
+
+
+def make_screen_outline(path, spec, mpc):
+    """M_HHToon_ScreenOutline — the post process that draws the screen outline (Outline → Lines at the joins) round the components the
+    script gave Render CustomDepth and a stencil number: the line's colour, width and Fixed on the model from the model's main material
+    (MIS_<model>); on while MPC_HHToon's ScreenOutline is 1."""
+    if EAL.does_asset_exist(path):
+        EAL.delete_asset(path)
+    folder, name = path.rsplit("/", 1)
+    mat = ATL.create_asset(name, folder, unreal.Material, unreal.MaterialFactoryNew())
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    for loc in ("BL_SCENE_COLOR_AFTER_DOF", "BL_BEFORE_TONEMAPPING"):   # (before the tonemapper: the line's colour as the hull's emissive)
+        if hasattr(unreal.BlendableLocation, loc):
+            mat.set_editor_property("blendable_location", getattr(unreal.BlendableLocation, loc)); break
+    g = Graph(mat, -2000, -300)
+    g.begin(spec.group.get("outline", "Outline"))
+    d = spec.defs
+    colp = g.color(spec.uname("outlineColor"), spec.value({}, "outlineColor"), d["outlineColor"]["tip"])
+    wid = g.scalar(spec.uname("outlineWidth"), d["outlineWidth"]["def"], d["outlineWidth"]["tip"], d["outlineWidth"]["lo"], d["outlineWidth"]["hi"])
+    fix = g.switch(spec.uname("outlineFixed"), d["outlineFixed"]["def"] > 0.5, d["outlineFixed"]["tip"])
+    pa = g.scalar("Outline: Pixel angle", 0.0012, "Fixed on the model off: the width in pixels — centimetres a pixel at 1 cm from the camera", 0.0001, 0.01)
+    g.end()
+    c = expr(mat, unreal.MaterialExpressionCustom, -700, 0)
+    c.set_editor_property("description", "HairHarpy Toon: screen outline")
+    c.set_editor_property("code", SCREEN_CODE)
+    c.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT3)
+    c.set_editor_property("inputs", inputs(["Scene", "CDn", "CSn", "SDn", "Color", "Width", "Fixed", "PixelAngle", "On"]))
+    y = -500
+    for nm, sid, pin in (("Scene", "PPI_POST_PROCESS_INPUT0", "Color"), ("CDn", "PPI_CUSTOM_DEPTH", "Color"), ("CSn", "PPI_CUSTOM_STENCIL", "Color"),
+                         ("SDn", "PPI_SCENE_DEPTH", "Color")):
+        st = expr(mat, unreal.MaterialExpressionSceneTexture, -1100, y); y += 120
+        st.set_editor_property("scene_texture_id", getattr(unreal.SceneTextureId, sid))
+        if nm == "Scene":
+            m3 = expr(mat, unreal.MaterialExpressionComponentMask, -900, y - 120)
+            for ch, on in (("r", True), ("g", True), ("b", True), ("a", False)):
+                m3.set_editor_property(ch, on)
+            MEL.connect_material_expressions(st, pin, m3, ""); MEL.connect_material_expressions(m3, "", c, nm)
+        else:
+            m1 = expr(mat, unreal.MaterialExpressionComponentMask, -900, y - 120)
+            for ch, on in (("r", True), ("g", False), ("b", False), ("a", False)):
+                m1.set_editor_property(ch, on)
+            MEL.connect_material_expressions(st, pin, m1, ""); MEL.connect_material_expressions(m1, "", c, nm)
+    MEL.connect_material_expressions(colp, "", c, "Color"); MEL.connect_material_expressions(wid, "", c, "Width")
+    MEL.connect_material_expressions(fix, "", c, "Fixed"); MEL.connect_material_expressions(pa, "", c, "PixelAngle")
+    MEL.connect_material_expressions(mpc_node(mat, mpc, -1100, 200), "", c, "On")
+    MEL.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(mat); EAL.save_loaded_asset(mat)
+    return mat
+
+
+def screen_parts(lib):
+    """The parts the screen outline draws: outline on, Lines at the joins on, solid."""
+    return [p for p in lib["parts"] if p["P"][18 * 4] > 0.5 and p["P"][13 * 4 + 3] > 0.5 and not p.get("transparent")]
+
+
+def stencil_on():
+    """The stencil numbers need Project Settings → Rendering → Custom Depth-Stencil Pass = Enabled with Stencil (r.CustomDepth=3): set
+    now and written to the project's DefaultEngine.ini, as the settings window would."""
+    try:
+        unreal.SystemLibrary.execute_console_command(None, "r.CustomDepth 3")
+    except Exception:
+        pass
+    try:
+        ini = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_config_dir()), "DefaultEngine.ini")
+        text = open(ini, encoding="utf-8-sig").read() if os.path.exists(ini) else ""
+        if re.search(r"(?m)^r\.CustomDepth=3\s*$", text):
+            return
+        sec = "[/Script/Engine.RendererSettings]"
+        if re.search(r"(?m)^r\.CustomDepth=", text):
+            text = re.sub(r"(?m)^r\.CustomDepth=.*$", "r.CustomDepth=3", text)
+        elif sec in text:
+            text = text.replace(sec, sec + "\nr.CustomDepth=3", 1)
+        else:
+            text = text.rstrip("\n") + "\n\n" + sec + "\nr.CustomDepth=3\n"
+        open(ini, "w", encoding="utf-8").write(text)
+        unreal.log("HairHarpy Toon: Custom Depth-Stencil Pass = Enabled with Stencil (r.CustomDepth=3 in " + ini + ")")
+    except Exception as e:
+        unreal.log_warning("HairHarpy Toon: set Project Settings → Rendering → Custom Depth-Stencil Pass to Enabled with Stencil (%s)" % e)
+
+
+def setup_screen(lib, spec, recs, comps, mat_dir, inst_dir, screen_mat, model_vals):
+    """The screen outline in the level: the components of its parts draw into Custom Depth with a number each (stencil), the post
+    process volume "HHToon_ScreenOutline" (unbound) wears MIS_<model> — the model's line colour and width."""
+    parts = screen_parts(lib)
+    if not parts or screen_mat is None:
+        return 0
+    stencil_on()
+    want = [recs[(norm(p["object"]), p["set"])] for p in parts if (norm(p["object"]), p["set"]) in recs]
+    n, num = 0, 0
+    for a, comp, m in comps:
+        who = [norm(a.get_actor_label()), norm(m.get_name())]
+        if not any(any(r is w for w in want) for r in (find(recs, who, s) for s in slot_names(m)) if r):
+            continue
+        num = num % 255 + 1
+        comp.set_editor_property("render_custom_depth", True)
+        comp.set_editor_property("custom_depth_stencil_value", num)
+        n += 1
+    model = safe(OPTS.get("model") or lib.get("project") or "Model")
+    mi = new_instance(inst_dir + "/MIS_" + model, screen_mat)
+    set_diff(mi, spec, [k for k in ("outlineColor", "outlineWidth", "outlineFixed") if k in spec.defs], model_vals, {k: spec.value({}, k) for k in spec.keys})
+    MEL.update_material_instance(mi); EAL.save_loaded_asset(mi)
+    eas = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    vol = next((x for x in eas.get_all_level_actors() if x and x.get_actor_label() == "HHToon_ScreenOutline"), None)
+    if vol is None:
+        vol = eas.spawn_actor_from_class(unreal.PostProcessVolume, unreal.Vector(0, 0, 0)); vol.set_actor_label("HHToon_ScreenOutline")
+    vol.set_editor_property("unbound", True)
+    s = vol.get_editor_property("settings"); wb = s.get_editor_property("weighted_blendables")
+    arr = [b for b in list(wb.get_editor_property("array")) if not (b.get_editor_property("object") and b.get_editor_property("object").get_name().startswith("MIS_"))]
+    b = unreal.WeightedBlendable(); b.set_editor_property("weight", 1.0); b.set_editor_property("object", mi); arr.append(b)
+    wb.set_editor_property("array", arr); s.set_editor_property("weighted_blendables", wb); vol.set_editor_property("settings", s)
+    return n
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -1501,17 +1707,38 @@ def main():
         unreal.log_warning("HairHarpy Toon: M_HHToon and its functions are from another version of this script — made anew (your nodes in them are gone)")
     if keep:   # (the materials as they are — edited by hand maybe: the instances made under them)
         master = unreal.load_asset(mat_dir + "/M_HHToon"); outline = unreal.load_asset(mat_dir + "/M_HHToon_Outline")
+        if EAL.get_metadata_tag(outline, "HHToonVersion") != OUTLINE_VERSION:
+            outline = make_outline(mat_dir + "/M_HHToon_Outline", spec, white_lin, make_mpc(mat_dir + "/MPC_HHToon"))
+            EAL.set_metadata_tag(outline, "HHToonVersion", OUTLINE_VERSION); EAL.save_loaded_asset(outline)
+            unreal.log("HairHarpy Toon: M_HHToon_Outline made anew (the screen outline's switch)")
+        screen_mat = unreal.load_asset(mat_dir + "/M_HHToon_ScreenOutline") if EAL.does_asset_exist(mat_dir + "/M_HHToon_ScreenOutline") else None
+        if screen_mat is None and screen_parts(lib):
+            screen_mat = make_screen_outline(mat_dir + "/M_HHToon_ScreenOutline", spec, make_mpc(mat_dir + "/MPC_HHToon"))
         unreal.log("HairHarpy Toon: M_HHToon and its functions kept as they are (REBUILD_MATERIALS = False)")
     else:
         fns = make_functions(mat_dir + "/Functions", core_text(lib), spec)
         master = make_master(mat_dir + "/M_HHToon", spec, white_lin, fns)
-        outline = make_outline(mat_dir + "/M_HHToon_Outline", spec, white_lin)
+        mpc = make_mpc(mat_dir + "/MPC_HHToon")
+        outline = make_outline(mat_dir + "/M_HHToon_Outline", spec, white_lin, mpc)
+        screen_mat = make_screen_outline(mat_dir + "/M_HHToon_ScreenOutline", spec, mpc)
         EAL.set_metadata_tag(master, "HHToonVersion", MATERIALS_VERSION); EAL.save_loaded_asset(master)
+        EAL.set_metadata_tag(outline, "HHToonVersion", OUTLINE_VERSION); EAL.save_loaded_asset(outline)
     for old in ("/M_HHToon_Translucent", "/M_HHToon_OverHair", "/M_HHToon_Hidden"):   # (the masters of the scripts before 02.12)
         if EAL.does_asset_exist(mat_dir + old):
             EAL.delete_asset(mat_dir + old)
     made, recs = build_instances(lib, spec, inst_dir, master, outline, textures)
     n = apply(lib, recs, meshes, comps)
+    ns = 0
+    if OPTS.get("outline", True):
+        insts = {i["name"]: i for i in lib["instances"]}; mats = {m["id"]: m for m in lib["materials"]}
+        use = {}
+        for p in lib["parts"]:
+            mid = insts.get(p.get("instance"), {}).get("material"); use[mid] = use.get(mid, 0) + 1
+        top = max(use, key=lambda k: use[k]) if use and max(use, key=lambda k: use[k]) in mats else lib["materials"][0]["id"]
+        ns = setup_screen(lib, spec, recs, comps, mat_dir, inst_dir, screen_mat, {k: spec.value(mats[top]["params"], k) for k in spec.keys})
+        if ns:
+            unreal.log("HairHarpy Toon: screen outline (Lines at the joins) on %d component(s) — post process volume HHToon_ScreenOutline, "
+                       "MPC_HHToon → ScreenOutline 0 gives them the hull instead" % ns)
     unreal.log("HairHarpy Toon: %d part instance(s), hierarchy %s (model MI_%s) in %s, %d slot(s) of %d mesh(es) assigned"
                % (len(made), OPTS.get("hierarchy", "full"), safe(OPTS.get("model") or lib.get("project") or "Model"), inst_dir, n, len(meshes)))
     if not meshes:

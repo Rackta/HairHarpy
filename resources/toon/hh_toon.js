@@ -9,6 +9,8 @@
 //   hh.setLight(new THREE.Vector3(0.4, 0.8, 0.5));       // to the light, world space (or hh.followLight(directionalLight) every frame)
 //   hh.setHead(headBone);                      // optional: the head's Object3D — its forward (+Z) / up (+Y) drive the face SDF and the
 //                                              // brows over the hair; without it the export's head locator (the rest pose) is used
+//   hh.render(renderer, scene, camera);        // every frame, in place of renderer.render: the scene, then the outline of the parts with
+//                                              // Outline → Lines at the joins (hh.screenOutline = false: those parts get the hull instead)
 // Roles (hh_toon.json parts[].role): "over" — drawn again over the hair where it was seen (the stencil); "hair" — the hair.
 
 const PRELUDE = `
@@ -64,7 +66,63 @@ void main() {
   else { d = dot(d, d) > 1e-14 ? normalize(d) : vec2(0.0); c.xy += d * w * 2.0 / max(uView, vec2(1.0)) * c.w; }
   gl_Position = c;
 }`;
-const OUTLINE_FRAG = `uniform vec4 P[36]; void main() { gl_FragColor = vec4(P[17].rgb, 1.0); }`;
+const OUTLINE_FRAG = `uniform vec4 P[36]; void main() { gl_FragColor = vec4(P[17].rgb, 1.0);
+  #include <colorspace_fragment>
+}`;   // (linear, as the surfaces: the same dark as HairHarpy's)
+
+// The screen outline (Outline → Lines at the joins, P[13].w), as HairHarpy draws it: the parts drawn first into a float target —
+// x the depth from the camera, y the object * 256 + the line's width * 8, z the depth's slope, w the line's colour (sRGB, 8 bits a
+// channel) — then one pass over the screen puts the line on a pixel when a pixel near it (up to the widest line away, 8 directions)
+// belongs to a part nearer the camera: a jump in depth, the background, or another object at about the same depth.
+const ID_FRAG = `
+uniform vec4 P[36]; uniform sampler2D tOutline; uniform float uObj; uniform vec2 uPx;
+varying vec3 vN; varying vec2 vUV; varying vec3 vPos;
+void main() {
+  float d = -(viewMatrix * vec4(vPos, 1.0)).z;
+  float w = 0.0;
+  if (P[18].x > 0.5 && P[13].w > 0.5) {
+    w = P[17].w; if (P[16].y > 0.5) w *= texture(tOutline, vUV).r;
+    // (uPx: x — device pixels a HairHarpy pixel, y — pixels a unit makes at depth 1; Fixed on the model: 0.124 units a pixel)
+    w *= P[35].z > 0.5 ? 0.124 * uPx.y / (isOrthographic ? 1.0 : max(d, 1e-4)) : uPx.x;
+  }
+  vec3 c = floor(pow(clamp(P[17].rgb, 0.0, 1.0), vec3(1.0 / 2.2)) * 255.0 + 0.5);
+  gl_FragColor = vec4(d, uObj * 256.0 + clamp(floor(w * 8.0 + 0.5), 0.0, 255.0), max(abs(dFdx(d)), abs(dFdy(d))), c.r * 65536.0 + c.g * 256.0 + c.b);
+}`;
+const COMP_VERT = `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const COMP_FRAG = `
+uniform sampler2D tIds; uniform vec4 uProj; uniform vec3 uMisc;   // uProj: the projection's z and w rows; uMisc: the step (part of the depth, units), the widest line
+const ivec2 DIRS[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
+void main() {
+  ivec2 Pp = ivec2(gl_FragCoord.xy), sz = textureSize(tIds, 0);
+  vec4 p = texelFetch(tIds, Pp, 0);
+  bool bgP = p.y < 0.5; float dP = p.x, idP = floor(p.y / 256.0);
+  int R = int(uMisc.z + 0.999);
+  float best = 0.0, bestD = 0.0, bestC = 0.0;
+  for (int r = 1; r <= R; r++) for (int k = 0; k < 8; k++) {
+    ivec2 o = DIRS[k] * r, Q = Pp + o;
+    if (Q.x < 0 || Q.y < 0 || Q.x >= sz.x || Q.y >= sz.y) continue;
+    vec4 q = texelFetch(tIds, Q, 0);
+    float wQ = mod(q.y, 256.0) / 8.0; if (q.y < 0.5 || wQ <= 0.0) continue;   // (nothing there, or a part with no screen line)
+    float dist = length(vec2(o)), cov = clamp(wQ - dist + 0.5, 0.0, 1.0);
+    if (cov <= best) continue;
+    float dQ = q.x; bool line = bgP;
+    if (!line) {
+      float m = uMisc.x * dQ + uMisc.y, idQ = floor(q.y / 256.0);
+      // (another object: behind it by a hair already, at the same depth on one side only; the same object: only a step bigger than
+      //  the surface's own slope — a crease turns fast but without a jump)
+      if (idQ != idP) { float mo = m * 0.06; line = dP - dQ > mo || (abs(dP - dQ) <= mo && idP < idQ); }
+      else line = dP - dQ > m + 1.5 * max(q.z, p.z) * (abs(float(o.x)) + abs(float(o.y)));
+    }
+    if (line) { best = cov; bestD = dQ; bestC = q.w; }
+  }
+  if (best <= 0.0) discard;
+  float ze = -bestD;
+  gl_FragDepth = clamp((uProj.x * ze + uProj.y) / (uProj.z * ze + uProj.w) * 0.5 + 0.5, 0.0, 1.0);   // (at the nearer part's depth: what is in front hides it)
+  vec3 c = vec3(floor(bestC / 65536.0), mod(floor(bestC / 256.0), 256.0), mod(bestC, 256.0)) / 255.0;
+  gl_FragColor = vec4(pow(c, vec3(2.2)), best);
+  #include <colorspace_fragment>
+}`;
+const ID_LAYER = 31;
 
 function fragment(core) {
   return PRELUDE + `
@@ -129,6 +187,9 @@ export class HHToon {
     this.loader = new THREE.TextureLoader(); this.tex = new Map(); this.mats = [];
     this.light = new THREE.Vector3(0.4, 0.8, 0.5).normalize(); this.view = new THREE.Vector2(1280, 720);
     const white = new Uint8Array([255, 255, 255, 255]); this.white = new THREE.DataTexture(white, 1, 1); this.white.needsUpdate = true;
+    // (the screen outline: on by default where a part asks for it; false — those parts get the hull)
+    this.screenOutline = true; this.idMeshes = []; this.screenHulls = []; this.anyScreen = false; this.center = new THREE.Vector3();
+    this.px = new THREE.Vector2(1, 1); this.noId = new THREE.MeshBasicMaterial({ visible: false });
   }
   texture(file, srgb) {
     if (!file) return this.white;
@@ -148,7 +209,7 @@ export class HHToon {
   }
   material(part, overPass = false) {
     const T = this.THREE;
-    const m = new T.ShaderMaterial({ glslVersion: T.GLSL3, uniforms: this.uniforms(part), vertexShader: VERT, fragmentShader: fragment(this.core), side: T.DoubleSide, transparent: overPass || !!part.transparent });
+    const m = new T.ShaderMaterial({ uniforms: this.uniforms(part), vertexShader: VERT, fragmentShader: fragment(this.core), side: T.DoubleSide, transparent: overPass || !!part.transparent });
     m.uniforms.uOverPass.value = overPass ? 1 : 0;
     if (part.role === 'over' && !overPass) { m.stencilWrite = true; m.stencilRef = 1; m.stencilFunc = T.AlwaysStencilFunc; m.stencilZPass = T.ReplaceStencilOp; }
     else if (part.role === 'hair' && !overPass) { m.stencilWrite = true; m.stencilRef = 2; m.stencilWriteMask = 2; m.stencilFunc = T.AlwaysStencilFunc; m.stencilZPass = T.ReplaceStencilOp; }
@@ -159,12 +220,21 @@ export class HHToon {
   }
   outline(part) {
     const T = this.THREE, u = this.uniforms(part);
-    const m = new T.ShaderMaterial({ glslVersion: T.GLSL3, uniforms: u, vertexShader: OUTLINE_VERT, fragmentShader: OUTLINE_FRAG, side: T.BackSide });
+    const m = new T.ShaderMaterial({ uniforms: u, vertexShader: OUTLINE_VERT, fragmentShader: OUTLINE_FRAG, side: T.BackSide });
+    this.mats.push(m); return m;
+  }
+  // (the screen outline's buffer: the part's depth, object, line width and colour; a see-through part leaves nothing there)
+  idMaterial(part, obj) {
+    const T = this.THREE;
+    if (part.transparent) return this.noId;
+    const u = this.uniforms(part); u.uObj = { value: obj }; u.uPx = { value: this.px };
+    const m = new T.ShaderMaterial({ uniforms: u, vertexShader: VERT, fragmentShader: ID_FRAG, side: T.DoubleSide });
     this.mats.push(m); return m;
   }
   // every mesh of the model: its material (by the UV set's name) made a HairHarpy Toon material; the outline and the over-the-hair copy added
   applyTo(root) {
     const extra = [];
+    new this.THREE.Box3().setFromObject(root).getCenter(this.center);
     root.traverse(o => {
       if (!o.isMesh) return;
       const list = Array.isArray(o.material) ? o.material : [o.material];
@@ -173,16 +243,61 @@ export class HHToon {
       const order = { over: 0, '': 1, hair: 2 };
       const first = made.find(x => x.part); if (!first) return;
       o.renderOrder = order[first.part.role || ''] ?? 1;
-      if (first.part.P[18 * 4] > 0.5) extra.push([o, this.outline(first.part), 3]);
-      if (first.part.role === 'over') extra.push([o, this.material(first.part, true), 10]);
+      const screen = first.part.P[13 * 4 + 3] > 0.5;
+      if (first.part.P[18 * 4] > 0.5) extra.push([o, this.outline(first.part), 3, screen]);
+      if (first.part.role === 'over') extra.push([o, this.material(first.part, true), 10, false]);
+      const obj = this.idMeshes.length + 1, ids = made.map(x => x.part ? this.idMaterial(x.part, obj) : this.noId);
+      o.userData.hhIds = Array.isArray(o.material) ? ids : ids[0]; o.layers.enable(ID_LAYER); this.idMeshes.push(o);
+      if (made.some(x => x.part && x.part.P[18 * 4] > 0.5 && x.part.P[13 * 4 + 3] > 0.5)) this.anyScreen = true;
     });
     const T = this.THREE;
-    for (const [o, mat, order] of extra) {
+    for (const [o, mat, order, screen] of extra) {
       let c;
       if (o.isSkinnedMesh) { c = new T.SkinnedMesh(o.geometry, mat); c.bind(o.skeleton, o.bindMatrix); c.position.copy(o.position); c.quaternion.copy(o.quaternion); c.scale.copy(o.scale); o.parent.add(c); }
       else { c = new T.Mesh(o.geometry, mat); o.add(c); }
       c.renderOrder = order; c.frustumCulled = o.frustumCulled;
+      if (screen) this.screenHulls.push(c);   // (shown only while the screen outline is off)
     }
+  }
+  // the scene and its screen outline — in place of renderer.render(scene, camera)
+  render(renderer, scene, camera) {
+    const use = this.screenOutline && this.anyScreen;
+    for (const h of this.screenHulls) h.visible = !use;
+    renderer.render(scene, camera);
+    if (use) this.renderOutline(renderer, scene, camera);
+  }
+  renderOutline(renderer, scene, camera) {
+    const T = this.THREE, size = renderer.getDrawingBufferSize(new T.Vector2()), W = size.x, H = size.y;
+    if (!this.ids) {
+      this.ids = new T.WebGLRenderTarget(W, H, { type: T.FloatType, format: T.RGBAFormat, minFilter: T.NearestFilter, magFilter: T.NearestFilter, depthBuffer: true, generateMipmaps: false });
+      this.compMat = new T.ShaderMaterial({ vertexShader: COMP_VERT, fragmentShader: COMP_FRAG, transparent: true, depthTest: true, depthWrite: false,
+        uniforms: { tIds: { value: this.ids.texture }, uProj: { value: new T.Vector4() }, uMisc: { value: new T.Vector3() } } });
+      const q = new T.Mesh(new T.PlaneGeometry(2, 2), this.compMat); q.frustumCulled = false;
+      this.compScene = new T.Scene(); this.compScene.add(q); this.compCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    }
+    if (this.ids.width !== W || this.ids.height !== H) this.ids.setSize(W, H);
+    const e = camera.projectionMatrix.elements, ortho = !!camera.isOrthographicCamera, kpx = Math.abs(e[5]) * H * 0.5;
+    this.px.set(H / Math.max(1, this.view.y), kpx);
+    // (the widest line: how far the screen pass looks round a pixel)
+    const dist = Math.max(1e-3, camera.getWorldPosition(new T.Vector3()).distanceTo(this.center));
+    let wMax = 1;
+    for (const o of this.idMeshes) for (const m of [].concat(o.userData.hhIds)) { const P = m.uniforms && m.uniforms.P.value; if (!P || P[13].w < 0.5 || P[18].x < 0.5) continue;
+      wMax = Math.max(wMax, P[35].z > 0.5 ? P[17].w * 0.124 * kpx / (ortho ? 1 : 0.5 * dist) : P[17].w * this.px.x); }
+    this.compMat.uniforms.uProj.value.set(e[10], e[14], e[11], e[15]);
+    this.compMat.uniforms.uMisc.value.set(ortho ? 0 : 0.01, ortho ? 0.01 * dist : 0, Math.min(wMax, 24));   // (a step: 1 % of the depth in one object, 0.06 % between two)
+    // the buffer: only the model's meshes (their layer), each in its outline-buffer material
+    const prev = { target: renderer.getRenderTarget(), color: renderer.getClearColor(new T.Color()), alpha: renderer.getClearAlpha(), auto: renderer.autoClear,
+                   bg: scene.background, over: scene.overrideMaterial, mask: camera.layers.mask };
+    const keep = this.idMeshes.map(o => o.material);
+    this.idMeshes.forEach(o => { o.material = o.userData.hhIds; });
+    scene.background = null; scene.overrideMaterial = null; camera.layers.set(ID_LAYER);
+    renderer.setRenderTarget(this.ids); renderer.setClearColor(0x000000, 0); renderer.clear(true, true, false);
+    renderer.render(scene, camera);
+    this.idMeshes.forEach((o, i) => { o.material = keep[i]; });
+    scene.background = prev.bg; scene.overrideMaterial = prev.over; camera.layers.mask = prev.mask;
+    renderer.setRenderTarget(prev.target); renderer.setClearColor(prev.color, prev.alpha);
+    // the line over the picture, depth tested against the scene drawn just before
+    renderer.autoClear = false; renderer.render(this.compScene, this.compCam); renderer.autoClear = prev.auto;
   }
   setLight(dir) { this.light.copy(dir).normalize(); }
   followLight(directional) { this.light.copy(directional.position).sub(directional.target.position).normalize(); }

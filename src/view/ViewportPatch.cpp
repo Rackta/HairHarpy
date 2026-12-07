@@ -14,6 +14,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QTimer>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -94,32 +95,96 @@ int Viewport::patchTarget() const {
   const PolyMesh* B = baseOf(*it); if (!B || B->faceCount() > 150000 || it->raw.value("tghost").toBool() || it->raw.value("tref").toBool()) return -1;   // (a reference is not built on)
   return m;
 }
-Vec3 Viewport::patchOnRefs(const Vec3& p) const {
-  const int tm = patchTarget(); double bd = 1e300; Vec3 best = p;
+// the references a patch lies on (every shown mesh but the one being built): each one's hierarchy — a high-poly one's own,
+// in its file's space; a double one's outer wall for the nearest point
+std::vector<Viewport::PatchRef> Viewport::patchRefList() const {
+  std::vector<PatchRef> out; const int tm = patchTarget();
   for (auto& [id, x] : scene_->items) {
     if (id == tm || x.type != ItemType::IMesh || !x.poly || !scene_->isVisible(x)) continue;
-    if (shellWanted(x)) if (auto sh = bvhSurf(id, true)) { double d = 0; if (auto q = sh->closest(p, nullptr, &d)) if (d < bd) { bd = d; best = *q; } continue; }   // (the outer wall of a double one)
-    auto h = heavy_.find(id);
-    if (h != heavy_.end() && h->second.bvh && h->second.src.lock() == baseSp(x)) {   // (a high-poly one: its own hierarchy, in its file's space)
-      const Affine M = meshmods::meshMatrix(*scene_, x), Mi = M.inverse(); double d = 0;
-      if (auto q = h->second.bvh->closest(Mi.apply(p), nullptr, &d)) { const Vec3 w = M.apply(*q); const double dw = w.distanceTo(p); if (dw < bd) { bd = dw; best = w; } }
-      continue; }
-    if ((long long)x.poly->faceVerts.size() - 2LL * x.poly->faceCount() > 400000) continue;
-    if (auto b = bvhOf(id, false)) { double d = 0; if (auto q = b->closest(p, nullptr, &d)) if (d < bd) { bd = d; best = *q; } }
-  }
+    PatchRef r; auto h = heavy_.find(id);
+    if (h != heavy_.end() && h->second.bvh && h->second.src.lock() == baseSp(x)) { r.b = h->second.bvh; r.M = meshmods::meshMatrix(*scene_, x); r.Mi = r.M.inverse(); r.space = true; }
+    else { if ((long long)x.poly->faceVerts.size() - 2LL * x.poly->faceCount() > 400000) continue; r.b = bvhOf(id, false); if (!r.b) continue; }
+    if (shellWanted(x)) r.near = bvhSurf(id, true);   // (the outer wall of a double one)
+    out.push_back(std::move(r)); }
+  return out;
+}
+Vec3 Viewport::patchOnRefs(const Vec3& p) const { Vec3 n; return patchNearRefs(p, n); }
+// the nearest point of the references and their surface's normal there (the list made once a build — else here)
+Vec3 Viewport::patchNearRefs(const Vec3& p, Vec3& nrm) const {
+  std::vector<PatchRef> own; const std::vector<PatchRef>* R = ptRefs_; if (!R) { own = patchRefList(); R = &own; }
+  double bd = 1e300; Vec3 best = p;
+  auto triN = [](const topo::Bvh& b, int t) { const size_t i = size_t(t) * 3; return (b.P[b.idx[i + 1]] - b.P[b.idx[i]]).cross(b.P[b.idx[i + 2]] - b.P[b.idx[i]]); };
+  for (auto& r : *R) { double d = 0; int tri = -1;
+    if (r.near) { if (auto q = r.near->closest(p, nullptr, &d, &tri)) if (d < bd) { bd = d; best = *q; if (tri >= 0) nrm = triN(*r.near, tri); } continue; }
+    if (r.space) { if (auto q = r.b->closest(r.Mi.apply(p), nullptr, &d, &tri)) { const Vec3 w = r.M.apply(*q); const double dw = w.distanceTo(p); if (dw < bd) { bd = dw; best = w; if (tri >= 0) nrm = r.M.lin(triN(*r.b, tri)); } } continue; }
+    if (auto q = r.b->closest(p, nullptr, &d, &tri)) if (d < bd) { bd = d; best = *q; if (tri >= 0) nrm = triN(*r.b, tri); } }
+  if (nrm.lengthSq() > 0) nrm = nrm.normalized();
   return best;
+}
+// a ray against the references only (d of unit length): the first hit within tmax — its point and normal. Their hierarchies,
+// not every triangle as the viewport's pick tries them: a patch's preview asks thousands of these
+std::optional<std::pair<Vec3, Vec3>> Viewport::patchRayRefs(const Vec3& o, const Vec3& d, double tmax) const {
+  std::vector<PatchRef> own; const std::vector<PatchRef>* R = ptRefs_; if (!R) { own = patchRefList(); R = &own; }
+  double bt = tmax; std::optional<std::pair<Vec3, Vec3>> best;
+  for (auto& r : *R) { Vec3 ol = o, dl = d; double s = 1;
+    if (r.space) { ol = r.Mi.apply(o); dl = r.Mi.apply(o + d) - ol; s = dl.length(); if (!(s > 0)) continue; dl = dl * (1.0 / s); }
+    const auto h = r.b->ray(ol, dl, bt * s); if (!h) continue; const double tw = h->first / s; if (tw >= bt) continue;
+    const size_t t = size_t(h->second) * 3; Vec3 n = (r.b->P[r.b->idx[t + 1]] - r.b->P[r.b->idx[t]]).cross(r.b->P[r.b->idx[t + 2]] - r.b->P[r.b->idx[t]]);
+    Vec3 hp = ol + dl * h->first; if (r.space) { hp = r.M.apply(hp); n = r.M.lin(n); }
+    bt = tw; best = std::make_pair(hp, n.lengthSq() > 0 ? n.normalized() : n); }
+  return best;
+}
+// what the view sees of the references where p is on the screen (none: off the screen, nothing there)
+std::optional<std::pair<Vec3, Vec3>> Viewport::patchSeen(const Vec3& p) const {
+  const ScreenPt s = projector().toScreen(p); if (s.z >= 1 || s.x < 0 || s.y < 0 || s.x >= width() || s.y >= height()) return std::nullopt;
+  const Ray R = ray(QPointF(s.x, s.y)); const double l = R.d.length(); if (!(l > 0)) return std::nullopt;
+  return patchRayRefs(R.o, R.d * (1.0 / l), 1e300);
+}
+// p hidden from the view by a reference — more than tol in front of it on the view's ray (the far side of a body)
+bool Viewport::patchHidden(const Vec3& p, double tol) const {
+  const ScreenPt s = projector().toScreen(p); if (s.z >= 1) return true;
+  const Ray R = ray(QPointF(s.x, s.y)); const double l = R.d.length(); if (!(l > 0)) return false; const Vec3 d = R.d * (1.0 / l);
+  const double tp = (p - R.o).dot(d); if (tp - tol <= 0) return false;
+  return patchRayRefs(R.o, d, tp - tol).has_value();
+}
+// the built mesh's open rim as chains of its vertices, walked edge by edge: where the rim touches itself (four rim edges at
+// a vertex) the walk goes on along either; a walk that cannot come back to its start is kept as an open chain — never
+// dropped (a rim the walk lost was no rim at all: a curve's end on it met nothing and no contour closed)
+std::vector<Viewport::RimChain> Viewport::patchRimChains(int tm) const {
+  std::vector<RimChain> out; const Item* ti = tm >= 0 ? scene_->item(tm) : nullptr; if (!ti) return out;
+  auto T = topo::ttopo(baseSp(*ti)); const auto rim = shownRim(*T, *ti);
+  std::vector<std::vector<int>> inc(size_t(T->n)); for (int e = 0; e < T->ne; e++) if (rim[size_t(e)]) { inc[size_t(T->ea[size_t(e)])].push_back(e); inc[size_t(T->eb[size_t(e)])].push_back(e); }
+  std::vector<char> used(size_t(T->ne), 0);
+  auto other = [&](int e, int v) { return T->ea[size_t(e)] == v ? T->eb[size_t(e)] : T->ea[size_t(e)]; };
+  auto walk = [&](int v0, int e, std::vector<int>& L) { int cur = v0;   // (→ back at v0)
+    while (e >= 0) { used[size_t(e)] = 1; cur = other(e, cur); if (cur == v0) return true; L.push_back(cur); int nx = -1; for (int x : inc[size_t(cur)]) if (!used[size_t(x)]) { nx = x; break; } e = nx; }
+    return false; };
+  auto start = [&](int v0, int e0) { RimChain C; C.v = {v0}; C.closed = walk(v0, e0, C.v);
+    if (!C.closed) { int e1 = -1; for (int x : inc[size_t(v0)]) if (!used[size_t(x)]) { e1 = x; break; }   // (open: on the other way from its start too)
+      if (e1 >= 0) { std::vector<int> B; walk(v0, e1, B); std::reverse(B.begin(), B.end()); B.insert(B.end(), C.v.begin(), C.v.end()); C.v = B; } }
+    if (C.v.size() >= (C.closed ? 3u : 2u)) out.push_back(std::move(C)); };
+  for (int v = 0; v < T->n; v++) if (inc[size_t(v)].size() % 2 == 1) for (int e : inc[size_t(v)]) if (!used[size_t(e)]) start(v, e);   // (a rim's loose ends first: walked from there)
+  for (int e = 0; e < T->ne; e++) if (rim[size_t(e)] && !used[size_t(e)]) start(T->ea[size_t(e)], e);
+  return out;
 }
 std::optional<Vec3> Viewport::patchSnap(const QPointF& mp, int skip) const {
   Projector P = projector(); double bd = 12; std::optional<Vec3> best;
+  // (one on the far side of the body — a ring's anchors behind the arm, the rim round the back — not taken: the click is on this side)
+  auto behind = [&](const Vec3& a) { return patchHidden(a, std::max(1e-6, worldPerPixelAt(a) * 15)); };   // (fifteen pixels: a vertex a little under a looser reference still taken)
   for (size_t c = 0; c < pt_.c.size(); c++) { if (int(c) == skip) continue;   // (another curve's anchor)
-    for (const Vec3& a : pt_.c[c].a) { const ScreenPt s = P.toScreen(a); const double d = std::hypot(s.x - mp.x(), s.y - mp.y()); if (s.z < 1 && d < bd) { bd = d; best = a; } } }
+    for (const Vec3& a : pt_.c[c].a) { const ScreenPt s = P.toScreen(a); const double d = std::hypot(s.x - mp.x(), s.y - mp.y()); if (s.z < 1 && d < bd && !behind(a)) { bd = d; best = a; } } }
   if (skip >= 0 && size_t(skip) < pt_.c.size() && pt_.c[size_t(skip)].a.size() >= 3) {   // (its own first anchor: a loop of it)
     const Vec3& a = pt_.c[size_t(skip)].a.front(); const ScreenPt s = P.toScreen(a); const double d = std::hypot(s.x - mp.x(), s.y - mp.y()); if (s.z < 1 && d < bd) { bd = d; best = a; } }
   if (best) return best;
   if (const int tm = patchTarget(); tm >= 0) {                  // (the built mesh's rim vertex)
     const Item* it = scene_->item(tm); auto T = topo::ttopo(baseSp(*it)); const auto W = ttWorld(tm); bd = 12;
     const auto rim = shownRim(*T, *it); for (int e = 0; e < T->ne; e++) if (rim[size_t(e)]) for (int v : {T->ea[size_t(e)], T->eb[size_t(e)]}) {
-      const ScreenPt s = P.toScreen(W[size_t(v)]); const double d = std::hypot(s.x - mp.x(), s.y - mp.y()); if (s.z < 1 && d < bd) { bd = d; best = W[size_t(v)]; } }
+      const ScreenPt s = P.toScreen(W[size_t(v)]); const double d = std::hypot(s.x - mp.x(), s.y - mp.y()); if (s.z < 1 && d < bd && !behind(W[size_t(v)])) { bd = d; best = W[size_t(v)]; } }
+    if (best) return best;
+    // (on a long rim edge, its vertices farther off than that: the nearer of them — a click on the rim's line is on the rim)
+    double be = 7; for (int e = 0; e < T->ne; e++) if (rim[size_t(e)]) { const Vec3 &A = W[size_t(T->ea[size_t(e)])], &B = W[size_t(T->eb[size_t(e)])]; const ScreenPt a = P.toScreen(A), b = P.toScreen(B); if (a.z >= 1 || b.z >= 1) continue;
+      const double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy, t = l2 > 0 ? std::clamp(((mp.x() - a.x) * dx + (mp.y() - a.y) * dy) / l2, 0.0, 1.0) : 0.0;
+      const double d = std::hypot(a.x + dx * t - mp.x(), a.y + dy * t - mp.y()); if (d < be) { be = d; best = t < 0.5 ? A : B; } }
     if (best) return best; }
   bd = 8;                                                       // (on another curve — a crossing there)
   for (size_t c = 0; c < pt_.sampled.size(); c++) { if (int(c) == skip) continue; const auto& L = pt_.sampled[c];
@@ -158,13 +223,13 @@ std::vector<Vec3> Viewport::patchSample(const std::vector<Vec3>& a, const std::v
   }
   Projector P = projector(); double chord = 0; for (size_t i = 1; i < a.size(); i++) chord += a[i].distanceTo(a[i - 1]);
   const double far = std::max(1e-6, chord * 0.6);   // (a span across a rounded surface sags inside it — the view's hit is still the one)
-  for (size_t i = 1; i + 1 < L.size(); i++) { if (kept[i]) continue; const ScreenPt s = P.toScreen(L[i]); std::optional<RayHit> h;
-    if (s.z < 1 && s.x >= 0 && s.y >= 0 && s.x < width() && s.y < height()) h = pickSurface(QPointF(s.x, s.y));
+  (void)P;
+  for (size_t i = 1; i + 1 < L.size(); i++) { if (kept[i]) continue; const auto h = patchSeen(L[i]);   // (the references' own hierarchies: not the mesh being built, nor every triangle tried)
     const Vec3 q = patchOnRefs(L[i]);
     // (the view's hit only when it is about as near as the nearest surface: one well past it is something in front — a
     // brim, a fold over the line — that the curve would jump onto)
     const size_t k = std::min(i / 16, a.size() - 2); const double step = a[k].distanceTo(a[k + 1]) / 16;
-    L[i] = h && h->point.distanceTo(L[i]) < far && h->point.distanceTo(L[i]) <= std::max(3 * q.distanceTo(L[i]), step * 2) ? h->point : q; }
+    L[i] = h && h->first.distanceTo(L[i]) < far && h->first.distanceTo(L[i]) <= std::max(3 * q.distanceTo(L[i]), step * 2) ? h->first : q; }
   return L;
 }
 
@@ -173,23 +238,60 @@ void Viewport::patchBuild() {
   PatchSt& S = pt_;
   const int tm = patchTarget(); const Item* ti = tm >= 0 ? scene_->item(tm) : nullptr;
   QByteArray key = QByteArray::number(tm) + "|" + QByteArray::number(quintptr(ti ? baseOf(*ti) : nullptr)) + "|" + QByteArray::number(geomStamp_.count(tm) ? geomStamp_.at(tm) : 0) + (S.zoneAlt ? "z" : "-") + (S.toDense ? "d" : "-") + (S.triFan ? "f" : "-") + (S.rimShort ? "r" : "-");
-  key += QByteArray(1, S.kind) + QByteArray::number(S.stripW, 'g', 8) + "x" + QByteArray::number(S.stripAcross); for (auto& [k, r] : S.loftRows) key += "," + QByteArray::number(k.first) + "-" + QByteArray::number(k.second) + ":" + QByteArray::number(r);
+  key += QByteArray(1, S.kind) + (S.tubeFollow ? "F" : "E") + (tset.sym && room() == "topo" ? "S" : "-") + QByteArray::number(S.stripW, 'g', 8) + "x" + QByteArray::number(S.stripAcross); for (auto& [k, r] : S.loftRows) key += "," + QByteArray::number(k.first) + "-" + QByteArray::number(k.second) + ":" + QByteArray::number(r);
   for (auto& C : S.c) { if (C.nearLay) key += QByteArray::number(qHash(QByteArray::number(cam_.pos.x) + QByteArray::number(cam_.pos.y) + QByteArray::number(cam_.pos.z) + QByteArray::number(cam_.dir().x)));   // (not laid yet: built again as the view moves)
     key += C.vids.empty() ? "" : "v";
     key += "|" + QByteArray::number(C.div) + C.mode; for (auto& p : C.a) key += QByteArray::number(p.x, 'g', 10) + "," + QByteArray::number(p.y, 'g', 10) + "," + QByteArray::number(p.z, 'g', 10) + ";"; }
   if (key == S.key) return;
   S.key = key;
+  const auto refs = patchRefList(); ptRefs_ = &refs; struct RefsOff { const std::vector<PatchRef>*& r; ~RefsOff() { r = nullptr; } } refsOff{ptRefs_};   // (the references' list: made once a build)
+  // (the built mesh in the world and its open rim: once a build — not again in each of its tries below)
+  const std::vector<Vec3> W = ti ? ttWorld(tm) : std::vector<Vec3>{}; const auto chains = patchRimChains(tm);
   // (an edge curve's vertices: still the target mesh's, each where its anchor is — else, the mesh changed / gone / another one picked, a plain curve)
-  if (std::any_of(S.c.begin(), S.c.end(), [](const PatchCurve& C) { return !C.vids.empty(); })) { const std::vector<Vec3> W0 = ti ? ttWorld(tm) : std::vector<Vec3>{};
-    for (auto& C : S.c) { if (C.vids.empty()) continue; bool ok = C.vids.size() == C.a.size();
-      for (size_t q = 0; ok && q < C.vids.size(); q++) ok = C.vids[q] >= 0 && size_t(C.vids[q]) < W0.size() && W0[size_t(C.vids[q])].distanceTo(C.a[q]) <= 1e-6 * (1 + C.a[q].length());
-      if (!ok) C.vids.clear(); } }
+  for (auto& C : S.c) { if (C.vids.empty()) continue; bool ok = C.vids.size() == C.a.size();
+    for (size_t q = 0; ok && q < C.vids.size(); q++) ok = C.vids[q] >= 0 && size_t(C.vids[q]) < W.size() && W[size_t(C.vids[q])].distanceTo(C.a[q]) <= 1e-6 * (1 + C.a[q].length());
+    if (!ok) C.vids.clear(); }
+  // (a plain curve clicked along the open rim — three anchors or more, each on a rim vertex, each next one a few rim edges
+  // on, about as far as the anchors are apart: an edge curve of those rim edges. It stands for that piece of the rim, not
+  // a second line over it that cuts the zone into slivers)
+  if (!chains.empty()) { std::map<int, std::vector<int>> rnb; for (const auto& ch : chains) for (size_t k = 0; k < ch.v.size(); k++) { if (!ch.closed && k + 1 == ch.v.size()) break; const int a = ch.v[k], b = ch.v[(k + 1) % ch.v.size()]; rnb[a].push_back(b); rnb[b].push_back(a); }
+    auto rimAt = [&](const Vec3& p) { for (auto& [v, nb] : rnb) if (W[size_t(v)].distanceTo(p) <= 1e-6 * (1 + p.length())) return v; return -1; };
+    for (auto& C : S.c) { if (!C.vids.empty() || C.a.size() < 3 || C.a.front().distanceTo(C.a.back()) < 1e-9) continue;
+      std::vector<int> av; for (const Vec3& p : C.a) { const int v = rimAt(p); if (v < 0) break; av.push_back(v); } if (av.size() != C.a.size()) continue;
+      std::vector<int> path{av[0]}; bool ok = true;
+      for (size_t q = 0; ok && q + 1 < av.size(); q++) { std::map<int, int> pr{{av[q], -1}}; std::deque<int> dq{av[q]};   // (the fewest rim edges from one anchor to the next — twelve at most)
+        while (!dq.empty() && !pr.count(av[q + 1])) { const int x = dq.front(); dq.pop_front(); int depth = 0; for (int y = x; pr[y] >= 0; y = pr[y]) depth++; if (depth >= 12) continue; for (int y : rnb[x]) if (!pr.count(y)) { pr[y] = x; dq.push_back(y); } }
+        if (!pr.count(av[q + 1])) { ok = false; break; }
+        std::vector<int> seg; for (int y = av[q + 1]; y != av[q]; y = pr[y]) seg.push_back(y); std::reverse(seg.begin(), seg.end());
+        double pl = 0; Vec3 prv = W[size_t(av[q])]; for (int y : seg) { pl += W[size_t(y)].distanceTo(prv); prv = W[size_t(y)]; }
+        if (pl > 1.4 * W[size_t(av[q])].distanceTo(W[size_t(av[q + 1])]) + 1e-9) ok = false; else path.insert(path.end(), seg.begin(), seg.end()); }
+      if (!ok || path.size() < 2) continue;
+      C.vids = path; C.a.clear(); for (int v : path) C.a.push_back(W[size_t(v)]); C.L = C.a; C.la = C.a; C.lk.clear(); C.nearLay = false; C.div = int(path.size()) - 1; C.mode = 'e'; C.modeAuto = false; } }
+  // the built mesh's open rim: its chains — loops, and open runs a walk could not close (kept: a curve's end on one meets it)
+  std::vector<std::vector<int>> loops; std::vector<char> loopClosed; for (const auto& ch : chains) { loops.push_back(ch.v); loopClosed.push_back(ch.closed); }
+  std::vector<Vec3> meshMid; std::vector<signed char> midHid;      // (its polygons turned to the camera — a zone over them is built already; midHid: hidden by a reference, -1 not looked at yet)
+  std::vector<std::vector<int>> adj;                               // (every edge of the mesh: the shortest way between two rim points)
+  double meshEdge = 0; int meshEdgeN = 0;                          // (its edges' mean length)
+  double rimEdge = 0; { int k = 0; for (size_t li = 0; li < loops.size(); li++) { const auto& L = loops[li]; for (size_t i = 0; i + (loopClosed[li] ? 0 : 1) < L.size(); i++) { rimEdge += W[size_t(L[i])].distanceTo(W[size_t(L[(i + 1) % L.size()])]); k++; } } if (k) rimEdge /= k; }
+  if (ti) {
+    auto T = topo::ttopo(baseSp(*ti));
+    if (S.rimShort) { adj.assign(size_t(T->n), {}); for (int e = 0; e < T->ne; e++) { adj[size_t(T->ea[size_t(e)])].push_back(T->eb[size_t(e)]); adj[size_t(T->eb[size_t(e)])].push_back(T->ea[size_t(e)]); } }
+    const PolyMesh& B = *baseOf(*ti); const auto hid = meshmods::hiddenFaces(*ti, B); for (int f = 0; f < B.faceCount(); f++) { if (size_t(f) < hid.size() && hid[size_t(f)]) continue; Vec3 c, n; const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1];
+      for (int k = s; k < e; k++) { const Vec3& a = W[size_t(B.faceVerts[size_t(k)])]; const Vec3& b = W[size_t(B.faceVerts[size_t(k + 1 < e ? k + 1 : s)])]; c += a; n.x += (a.y - b.y) * (a.z + b.z); n.y += (a.z - b.z) * (a.x + b.x); n.z += (a.x - b.x) * (a.y + b.y); meshEdge += a.distanceTo(b); meshEdgeN++; }
+      c = c * (1.0 / (e - s)); if (n.dot(cam_.ortho() ? cam_.dir() : c - cam_.pos) < 0) meshMid.push_back(c); }
+    midHid.assign(meshMid.size(), -1); if (meshEdgeN) meshEdge /= meshEdgeN;
+  }
+  std::set<int> rimV; for (auto& L : loops) for (int v : L) rimV.insert(v);
+  std::map<int, int> loopOf; for (size_t li = 0; li < loops.size(); li++) for (int v : loops[li]) loopOf.emplace(v, int(li));
+  // (a rim vertex the view sees only through a reference — the far side of the body: its rim projected on the screen would
+  // cut across the zones drawn on this side and take them the long way round)
+  std::map<int, bool> rimHid; auto rimHidden = [&](int v) { auto f = rimHid.find(v); if (f != rimHid.end()) return f->second; return rimHid[v] = patchHidden(W[size_t(v)], std::max({rimEdge * 4, meshEdge * 4, 1e-6})); };   // (four edges: the far side is a body's thickness behind — a second reference laid over the first, a looser body, only a little)
   // (built a few ways till every curve closes a zone: the ends onto the rim within a third of its edge — any screen size —
   // or only within the curves' spacing; a curve's end a few pixels off a bare corner of the rim kept apart, or put on it —
   // else it cuts across the rim there; none closing all: the one losing fewest)
-  int lost = 0;
+  int lost = 0; std::map<std::array<double, 3>, Vec3> stuck;   // (stuck: a point put onto the surface — the tries ask most of them again)
   auto once = [&](bool jog, bool wide) {
-  lost = 0; S.P.clear(); S.vOf.clear(); S.F.clear(); S.sampled.assign(S.c.size(), {}); S.zone.clear(); S.target = tm; S.patches = 0; S.note.clear(); S.zoneChoice = false;
+  lost = 0; S.P.clear(); S.vOf.clear(); S.F.clear(); S.sampled.assign(S.c.size(), {}); S.zone.clear(); S.target = tm; S.patches = 0; S.note.clear(); S.zoneChoice = false; S.loose.clear(); S.looseNear = false;
   // the curves on the surface
   double spacing = 0; int ns = 0;
   for (size_t i = 0; i < S.c.size(); i++) if (S.c[i].a.size() >= 2) {
@@ -203,15 +305,16 @@ void Viewport::patchBuild() {
     for (size_t k = 1; k < L.size(); k++) { spacing += L[k].distanceTo(L[k - 1]); ns++; } S.sampled[i] = L; }
   patchStore();                                                 // (the curves changed: kept with the project — their laid points too)
   if (!ns) return;
-  if (S.kind != 'p') return;                                    // (Loft / Strip: built from the curves alone — no zones looked for)
+  if (S.kind != 'p') return;                                    // (Loft / Strip / Tube: built from the curves alone — no zones looked for)
   spacing /= ns; const double tol = std::max(1e-9, spacing * 1.5), tolE = tol * 1.2;   // (the anchors snap onto curves and the rim exactly: the ends found there within little more than the crossings' tolerance)
   Box3 span; for (auto& L : S.sampled) for (auto& p : L) span.expand(p); const double far = std::max(spacing * 12, (span.max - span.min).length() * 0.5);
   Projector Pj = projector();   // (a point inside a patch: onto what the view sees there, near it — else the nearest surface)
   bool tubeOn = false;          // (a tube's: round the body, half of it out of sight — the nearest surface always)
-  auto stick = [&](const Vec3& p) { const Vec3 q = patchOnRefs(p); if (tubeOn) return q; const ScreenPt s = Pj.toScreen(p);
+  auto stick = [&](const Vec3& p) { const std::array<double, 3> k{p.x, p.y, p.z}; if (auto f = stuck.find(k); f != stuck.end() && !tubeOn) return f->second;
+    const Vec3 q = patchOnRefs(p); if (tubeOn) return q;
     // (the view's hit only when about as near as the nearest surface — not a brim or a fold in front of the patch)
-    if (s.z < 1 && s.x >= 0 && s.y >= 0 && s.x < width() && s.y < height()) if (auto h = pickSurface(QPointF(s.x, s.y)); h && h->point.distanceTo(p) < far && h->point.distanceTo(p) <= std::max(3 * q.distanceTo(p), spacing * 2)) return h->point;
-    return q; };
+    Vec3 r = q; if (auto h = patchSeen(p); h && h->first.distanceTo(p) < far && h->first.distanceTo(p) <= std::max(3 * q.distanceTo(p), spacing * 2)) r = h->first;
+    return stuck[k] = r; };
   // tubes: two rings (closed curves) — the nearest pairs of them, as a chain (shoulder–elbow, elbow–wrist) — a cylinder
   // between them; a curve from one to the other its seam (where the rings' rows start) and its height (its edges). They
   // and their seams are no part of the contours on the screen (a ring round a body overlaps itself in any view)
@@ -240,28 +343,6 @@ void Viewport::patchBuild() {
   auto nodeAt = [&](const Vec3& p, int vid) {
     for (size_t k = 0; k < nodes.size(); k++) { if (vid >= 0 && nodes[k].vid == vid) return root(int(k)); if (vid < 0 && nodes[k].p.distanceTo(p) < tol) return root(int(k)); }
     nodes.push_back({p, vid}); up.push_back(int(nodes.size()) - 1); return int(nodes.size()) - 1; };
-  // the built mesh's open rim: its loops
-  std::vector<Vec3> W; std::vector<std::vector<int>> loops; std::vector<Vec3> meshMid;
-  std::vector<std::vector<int>> adj;                               // (every edge of the mesh: the shortest way between two rim points)
-  if (ti) {
-    auto T = topo::ttopo(baseSp(*ti)); W = ttWorld(tm);
-    if (S.rimShort) { adj.assign(size_t(T->n), {}); for (int e = 0; e < T->ne; e++) { adj[size_t(T->ea[size_t(e)])].push_back(T->eb[size_t(e)]); adj[size_t(T->eb[size_t(e)])].push_back(T->ea[size_t(e)]); } }
-    std::vector<std::vector<int>> nb(size_t(T->n)); const auto rim = shownRim(*T, *ti); for (int e = 0; e < T->ne; e++) if (rim[size_t(e)]) { nb[size_t(T->ea[size_t(e)])].push_back(T->eb[size_t(e)]); nb[size_t(T->eb[size_t(e)])].push_back(T->ea[size_t(e)]); }
-    std::set<std::pair<int, int>> used;
-    for (int v0 = 0; v0 < T->n; v0++) for (int first : nb[size_t(v0)]) { if (used.count({std::min(v0, first), std::max(v0, first)})) continue;
-      std::vector<int> L{v0}; int prev = v0, cur = first; used.insert({std::min(v0, first), std::max(v0, first)});
-      for (int guard = 0; cur != v0 && guard < T->n + 2; guard++) { L.push_back(cur); int nx = -1;
-        for (int w : nb[size_t(cur)]) if (w != prev && !used.count({std::min(cur, w), std::max(cur, w)})) { nx = w; break; }
-        if (nx < 0) break; used.insert({std::min(cur, nx), std::max(cur, nx)}); prev = cur; cur = nx; }
-      if (cur == v0 && L.size() >= 3) loops.push_back(L); }
-    // (its polygons turned to the camera — the far side of it, seen through, builds nothing on this side)
-    const PolyMesh& B = *baseOf(*ti); const auto hid = meshmods::hiddenFaces(*ti, B); for (int f = 0; f < B.faceCount(); f++) { if (size_t(f) < hid.size() && hid[size_t(f)]) continue; Vec3 c, n; const int s = B.faceStart[size_t(f)], e = B.faceStart[size_t(f) + 1];
-      for (int k = s; k < e; k++) { const Vec3& a = W[size_t(B.faceVerts[size_t(k)])]; const Vec3& b = W[size_t(B.faceVerts[size_t(k + 1 < e ? k + 1 : s)])]; c += a; n.x += (a.y - b.y) * (a.z + b.z); n.y += (a.z - b.z) * (a.x + b.x); n.z += (a.x - b.x) * (a.y + b.y); }
-      c = c * (1.0 / (e - s)); if (n.dot(cam_.ortho() ? cam_.dir() : c - cam_.pos) < 0) meshMid.push_back(c); }
-  }
-  std::set<int> rimV; for (auto& L : loops) for (int v : L) rimV.insert(v);
-  std::map<int, int> loopOf; for (size_t li = 0; li < loops.size(); li++) for (int v : loops[li]) loopOf.emplace(v, int(li));
-  double rimEdge = 0; { int k = 0; for (auto& L : loops) for (size_t i = 0; i < L.size(); i++) { rimEdge += W[size_t(L[i])].distanceTo(W[size_t(L[(i + 1) % L.size()])]); k++; } if (k) rimEdge /= k; }
   // the curves cut where they meet: their ends, their crossings, an end on another curve, an end on the rim
   const size_t nc = S.c.size(); std::vector<std::vector<double>> cums(nc); std::vector<std::vector<std::pair<double, int>>> cuts(nc);
   for (size_t i = 0; i < nc; i++) { const auto& L = S.sampled[i]; if (L.size() < 2) continue; cums[i] = cumOf(L);
@@ -316,13 +397,13 @@ void Viewport::patchBuild() {
       if (!S.c[i].vids.empty()) for (const Vec3& p : e.L) { int vv = -1; for (size_t q = 0; q < S.c[i].a.size(); q++) if (S.c[i].a[q].distanceTo(p) < 1e-9) { vv = S.c[i].vids[q]; break; } e.vids.push_back(vv); }   // (an edge curve: the mesh's vertices it runs on)
       E.push_back(std::move(e)); } }
   std::set<int> endNode; for (auto& K : cuts) for (auto& k : K) endNode.insert(root(k.second));   // (the nodes curves reach — the rim's own corners are none of them)
-  for (auto& L : loops) {
+  for (size_t li = 0; li < loops.size(); li++) { const auto& L = loops[li]; const bool cl = loopClosed[li];   // (cl: a loop — else an open run, no piece across its two ends)
     const size_t n = L.size(); std::vector<int> at;
     for (size_t k = 0; k < n; k++) for (size_t q = 0; q < nodes.size(); q++) if (nodes[q].vid == L[k]) { at.push_back(int(k)); break; }
     if (at.size() < 2) continue;
     // (a sharp turn of the rim between them: a corner there too — not when the shortest edges are taken instead of it)
     std::set<int> atS(at.begin(), at.end());
-    if (!S.rimShort) for (size_t k = 0; k < n; k++) { const Vec3 a = (W[size_t(L[k])] - W[size_t(L[(k + n - 1) % n])]).normalized(), b = (W[size_t(L[(k + 1) % n])] - W[size_t(L[k])]).normalized();
+    if (!S.rimShort) for (size_t k = 0; k < n; k++) { if (!cl && (k == 0 || k + 1 == n)) continue; const Vec3 a = (W[size_t(L[k])] - W[size_t(L[(k + n - 1) % n])]).normalized(), b = (W[size_t(L[(k + 1) % n])] - W[size_t(L[k])]).normalized();
       if (std::acos(std::clamp(a.dot(b), -1.0, 1.0)) > 55 * M_PI / 180 && !atS.count(int(k))) { atS.insert(int(k)); nodeAt(W[size_t(L[k])], L[k]); } }
     at.assign(atS.begin(), atS.end());
     // (the shortest way along the mesh's edges between two rim points — across a tongue sticking out of the rim by the
@@ -332,10 +413,11 @@ void Viewport::patchBuild() {
       while (!pq.empty()) { auto [dd, v] = pq.top(); pq.pop(); if (dd > d[size_t(v)]) continue; if (v == t) break;
         for (int w : adj[size_t(v)]) { const double nd = dd + W[size_t(v)].distanceTo(W[size_t(w)]); if (nd < d[size_t(w)]) { d[size_t(w)] = nd; pr[size_t(w)] = v; pq.push({nd, w}); } } }
       std::vector<int> p; if (d[size_t(t)] >= 1e300) return p; for (int v = t; v >= 0; v = pr[size_t(v)]) p.push_back(v); std::reverse(p.begin(), p.end()); return p; };
-    for (size_t q = 0; q < at.size(); q++) { const int k0 = at[q], k1 = at[(q + 1) % at.size()]; Edge e;
+    for (size_t q = 0; q < (cl ? at.size() : at.size() - 1); q++) { const int k0 = at[q], k1 = at[(q + 1) % at.size()]; Edge e;
       for (int k = k0;; k = (k + 1) % int(n)) { e.L.push_back(W[size_t(L[size_t(k)])]); e.vids.push_back(L[size_t(k)]); if (k == k1 && e.vids.size() > 1) break; if (e.vids.size() > n + 1) break; }
       if (S.rimShort && !adj.empty() && L[size_t(k0)] != L[size_t(k1)]) { auto p = shortest(L[size_t(k0)], L[size_t(k1)]);
         if (p.size() >= 2 && p.size() < e.vids.size()) { e.vids = p; e.L.clear(); for (int v : p) e.L.push_back(W[size_t(v)]); } }
+      { int hidN = 0; for (int v : e.vids) hidN += rimHidden(v) ? 1 : 0; if (hidN * 2 > int(e.vids.size())) continue; }   // (most of it on the far side, seen through the body: no side of a zone drawn here)
       e.a = nodeAt(W[size_t(L[size_t(k0)])], L[size_t(k0)]); e.b = nodeAt(W[size_t(L[size_t(k1)])], L[size_t(k1)]);
       { double px = 0; ScreenPt s0 = Pj.toScreen(e.L.front()); bool seen = s0.z < 1;   // (a rim piece of a few pixels — a jog at a corner, a curve's end just off it: its ends one corner, else
         for (size_t k = 1; k < e.L.size(); k++) { const ScreenPt s1 = Pj.toScreen(e.L[k]); seen = seen && s1.z < 1; px += std::hypot(s1.x - s0.x, s1.y - s0.y); s0 = s1; }   //  the curve crosses the rim there and the zone it closes is lost)
@@ -347,13 +429,19 @@ void Viewport::patchBuild() {
   // (the rim's piece an edge curve runs along, the same vertices: the curve stands for it)
   for (auto& c : E) if (c.curve >= 0 && !c.vids.empty() && c.alive) { auto r = c.vids; std::reverse(r.begin(), r.end());
     for (auto& e : E) if (e.curve < 0 && e.alive && (e.vids == c.vids || e.vids == r)) e.alive = false; }
+  // (a curve's end meeting nothing — no rim, no other curve, its own piece the only one there: shown red, the reason no zone
+  // closes; looseNear — such an end near the rim, meant to be on it: no Loft made of the curves in place of the zone)
+  { std::map<int, int> deg; for (auto& e : E) if (e.alive) { deg[e.a]++; deg[e.b]++; }
+    for (size_t i = 0; i < nc; i++) { const auto& L = S.sampled[i]; if (L.size() < 2 || !S.c[i].vids.empty() || cuts[i].size() < 2 || L.front().distanceTo(L.back()) < 1e-9) continue;
+      for (int end = 0; end < 2; end++) { const auto& k = end ? cuts[i].back() : cuts[i].front(); if (deg[root(k.second)] >= 2) continue; const Vec3 q = end ? L.back() : L.front(); S.loose.push_back(q);
+        for (int v : rimV) if (W[size_t(v)].distanceTo(q) < std::max(rimEdge * 4, tolE * 2)) { S.looseNear = true; break; } } } }
   // (a piece hanging free — one of its ends reaching nothing more: no contour goes through it)
   for (bool again = true; again;) { again = false; std::map<int, int> deg; for (auto& e : E) if (e.alive) { deg[e.a]++; deg[e.b]++; }
     for (auto& e : E) if (e.alive && (deg[e.a] < 2 || deg[e.b] < 2)) { e.alive = false; again = true; } }
   // the contours as the view sees them: on the screen (x right, y up) — a long, nearly straight strip along a rim kept
   // its width, as no plane of the curves' own spread would
   int np = 0; for (auto& e : E) if (e.alive) np += int(e.L.size());
-  if (!np && tubes.empty()) { S.note = tr("Draw curves that close a contour (or meet the mesh's open rim)"); return; }
+  if (!np && tubes.empty()) { S.note = S.loose.empty() ? tr("Draw curves that close a contour (or meet the mesh's open rim)") : tr("Not closed: a curve's end (red) meets neither the mesh's open rim nor another curve"); return; }
   auto to2 = [&](const Vec3& p) { const ScreenPt s = Pj.toScreen(p); return std::array<double, 2>{s.x, -s.y}; };
   // the faces of the drawing: round each node its pieces by their direction; a face — each piece turned into the next
   // one clockwise of where it came back from
@@ -378,7 +466,10 @@ void Viewport::patchBuild() {
     if (!anyCurve) continue;                                    // (the mesh itself, a hole of it)
     if (!meshMid.empty()) {                                     // (over the built mesh's polygons: that side is built already)
       Box3 bb; for (int hh : f.hs) for (auto& p : E[size_t(hh >> 1)].L) bb.expand(p); const Vec3 pad = (bb.max - bb.min) * 0.05; bb.expand(bb.min - pad); bb.expand(bb.max + pad);
-      for (const Vec3& c : meshMid) { if (c.x < bb.min.x || c.y < bb.min.y || c.z < bb.min.z || c.x > bb.max.x || c.y > bb.max.y || c.z > bb.max.z) continue; const auto q = to2(c); if (inPoly2(f.poly, q[0], q[1])) { f.ok = false; break; } } }
+      for (size_t mi = 0; mi < meshMid.size(); mi++) { const Vec3& c = meshMid[mi]; if (c.x < bb.min.x || c.y < bb.min.y || c.z < bb.min.z || c.x > bb.max.x || c.y > bb.max.y || c.z > bb.max.z) continue; const auto q = to2(c); if (!inPoly2(f.poly, q[0], q[1])) continue;
+        // (one the view sees only through a reference — the far side of a shoulder, of the body — is not over this zone)
+        if (midHid[mi] < 0) midHid[mi] = patchHidden(c, std::max({rimEdge * 4, meshEdge * 4, 1e-6})) ? 1 : 0; if (midHid[mi]) continue;
+        f.ok = false; break; } }
     if (f.ok) faces.push_back(std::move(f)); }
   { std::set<int> inFace; for (auto& f : faces) for (int hh : f.hs) inFace.insert(hh >> 1);
     for (size_t e = 0; e < E.size(); e++) if (E[e].alive && E[e].curve >= 0 && E[e].vids.empty() && !inFace.count(int(e))) lost++; }
@@ -568,6 +659,7 @@ void Viewport::patchBuild() {
   // long arc of the rim taken (the short one is where it left from and came back, a seam); that arc parted at its sharp
   // turns near its ends (a strip's sides hanging down to the curve's ends) — a grid between it and the curve. Found in
   // space, not on the screen: a ring round a body overlaps itself in any view
+  std::vector<std::vector<int>> cLoops; for (size_t li = 0; li < loops.size(); li++) if (loopClosed[li]) cLoops.push_back(loops[li]);   // (only a loop has two arcs between two points)
   if (S.F.empty()) for (size_t e = 0; e < E.size(); e++) {
     const Edge& ce = E[e]; if (!ce.alive || ce.curve < 0 || !ce.vids.empty()) continue;   // (an edge curve: the rim itself — nothing to fill to it)
     const int va = nodes[size_t(root(ce.a))].vid, vb = nodes[size_t(root(ce.b))].vid; if (va < 0 || vb < 0 || va == vb) continue;
@@ -576,13 +668,17 @@ void Viewport::patchBuild() {
     for (auto& x : E) if (x.alive && x.curve >= 0 && x.vids.size() >= 2 && std::find(x.vids.begin(), x.vids.end(), -1) == x.vids.end()
                           && ((x.vids.front() == va && x.vids.back() == vb) || (x.vids.front() == vb && x.vids.back() == va))) {
       auto f = x.vids; for (int k = int(x.vids.size()) - 2; k >= 1; k--) f.push_back(x.vids[size_t(k)]); eLoops.push_back(f); break; }
-    for (const auto& L : eLoops.empty() ? loops : eLoops) {
+    for (const auto& L : eLoops.empty() ? cLoops : eLoops) {
       const auto ia = std::find(L.begin(), L.end(), va), ib = std::find(L.begin(), L.end(), vb); if (ia == L.end() || ib == L.end()) continue;
       const int n = int(L.size()), a = int(ia - L.begin()), b = int(ib - L.begin());
       std::vector<int> fw, bw; for (int k = a;; k = (k + 1) % n) { fw.push_back(L[size_t(k)]); if (k == b) break; } for (int k = a;; k = (k + n - 1) % n) { bw.push_back(L[size_t(k)]); if (k == b) break; }
       auto len = [&](const std::vector<int>& vs) { double s = 0; for (size_t i = 1; i < vs.size(); i++) s += W[size_t(vs[i])].distanceTo(W[size_t(vs[i - 1])]); return s; };
       const bool fwShort = len(fw) <= len(bw); const double shortLen = std::min(len(fw), len(bw)), curveLen = cumOf(ce.L).back();
-      const bool around = curveLen > 3 * shortLen;                   // (round the body: the long arc by default)
+      // (round the body: the long arc by default — only when the curve does go round it, the surface under it facing every
+      // way, some of it opposite; a long curve bulging away from a rim and back, its ends close (under a breast), is no ring)
+      bool wraps = false; { std::vector<Vec3> ns; for (int k = 0; k <= 16; k++) { Vec3 nr; patchNearRefs(atFrac(ce.L, k / 16.0), nr); if (nr.lengthSq() > 0) ns.push_back(nr); }
+        for (size_t a = 0; a < ns.size() && !wraps; a++) for (size_t b = a + 1; b < ns.size(); b++) if (ns[a].dot(ns[b]) < -0.3) { wraps = true; break; } }
+      const bool around = curveLen > 3 * shortLen && wraps;
       const bool takeShort = around ? S.zoneAlt : !S.zoneAlt;
       const std::vector<int>& arc = fwShort == takeShort ? fw : bw; S.zoneChoice = true;
       // (its sharp turns near its ends: the sides of a strip hanging from the rim down to the curve's ends)
@@ -647,15 +743,19 @@ void Viewport::patchBuild() {
       const Vec3 on = m1 + ax * (al > 0 ? std::clamp((c - m1).dot(ax) / al, 0.0, 1.0) : 0.0); if (nrm.dot(c - on) < 0) std::reverse(f.begin(), f.end()); }
     S.zone.push_back(seam); }
   if (!tubeKeep.empty()) S.sampled = tubeKeep;                    // (the rings and seams drawn as curves again)
-  if (S.F.empty() && S.note.isEmpty()) S.note = tr("No closed contour yet — curves crossing each other (or meeting the mesh's open rim) close one");
+  if (S.F.empty() && S.note.isEmpty()) S.note = S.loose.empty() ? tr("No closed contour yet — curves crossing each other (or meeting the mesh's open rim) close one") : tr("Not closed: a curve's end (red) meets neither the mesh's open rim nor another curve");
   };
   { PatchSt best; int bl = -1;
     for (int a = 0; a < 4; a++) { once(a >= 2, a % 2 == 0); if (lost == 0) { bl = -1; break; } if (bl < 0 || lost < bl) { best = S; bl = lost; } }
     if (bl >= 0) S = best; }
-  if (S.kind != 'p') patchLoftStrip();
-  else if (S.F.empty() && std::count_if(S.c.begin(), S.c.end(), [](const PatchCurve& c) { return c.a.size() >= 2 && c.vids.empty(); }) >= 2) {   // (no zone closes: the curves joined as in Loft — the rows run between them)
+  if (S.kind == 't') patchTube();
+  else if (S.kind != 'p') patchLoftStrip();
+  // (no zone closes: the curves joined as in Loft — the rows run between them; not when an end meant for the rim misses
+  // it — a Loft there passes for the patch, its side a straight chord across the rim, and hides why it did not close)
+  else if (S.F.empty() && !S.looseNear && std::count_if(S.c.begin(), S.c.end(), [](const PatchCurve& c) { return c.a.size() >= 2 && c.vids.empty(); }) >= 2) {
     const QString note = S.note; S.kind = 'l'; patchLoftStrip(); S.kind = 'p'; if (S.F.empty()) S.note = note; else S.note.clear(); }
   patchLift();
+  patchSym();                                                   // (after the lift: the mirror lifted alike)
 }
 
 // ---------- over the surface ----------
@@ -865,6 +965,7 @@ void Viewport::patchDraw(TopoDraw& D) {
   TopoDraw::Pts p; p.size = 8; p.xray = true;
   for (size_t c = 0; c < pt_.c.size(); c++) for (size_t a = 0; a < pt_.c[c].a.size(); a++) { p.p.push_back(pt_.c[c].a[a]); p.c.push_back(int(c) == pt_.selC && int(a) == pt_.selA ? QColor(0xff, 0xd8, 0x3a) : int(c) == pt_.selC ? QColor(0xff, 0xff, 0xff) : QColor(0xd8, 0xb8, 0xf0)); }
   if (!p.p.empty()) D.pts.push_back(std::move(p));
+  if (!pt_.loose.empty()) { TopoDraw::Pts q; q.size = 15; q.xray = true; for (const Vec3& x : pt_.loose) { q.p.push_back(x); q.c.push_back(QColor(0xff, 0x40, 0x40)); } D.pts.push_back(std::move(q)); }   // (a curve's end meeting nothing: why no zone closes)
 }
 void Viewport::patchOverlay(std::vector<Overlay>& out) const {
   if (pt_.ring) { out.push_back({{{pt_.ringA.x(), pt_.ringA.y()}, {mouse_.x(), mouse_.y()}}, QColor(0x3a, 0xf0, 0xe8), false}); return; }   // (the ring's stroke)
@@ -878,9 +979,14 @@ std::vector<Viewport::ViewLabel> Viewport::viewLabels() const {
   for (size_t c = 0; c < pt_.c.size() && c < pt_.sampled.size(); c++) { const auto& L = pt_.sampled[c]; if (L.size() < 2) continue;
     const size_t mi = L.size() / 2; const ScreenPt a = P.toScreen(L[mi]), b = P.toScreen(L[std::min(mi + 1, L.size() - 1)]); if (a.z >= 1) continue;
     double nx = -(b.y - a.y), ny = b.x - a.x; const double l = std::hypot(nx, ny); if (l > 0) { nx /= l; ny /= l; } else { nx = 0; ny = -1; }
-    const char md = pt_.c[c].mode; const QString tag = md == 'a' ? "AD" : md == 'm' ? "MT" : "EQ";
+    const char md = pt_.c[c].mode; QString tag = md == 'a' ? "AD" : md == 'm' ? "MT" : "EQ";
     const auto oi = std::find(pt_.order.begin(), pt_.order.end(), int(c)); const QString num = pt_.kind == 'l' && oi != pt_.order.end() ? QString("#%1 · ").arg(oi - pt_.order.begin() + 1) : QString();
-    out.push_back({QPointF(a.x + nx * 16, a.y + ny * 16), num + QString("%1 %2").arg(pt_.c[c].div).arg(tag), int(c) == pt_.selC ? QColor(0xf0, 0xb0, 0xff) : QColor(0xc8, 0x78, 0xe8)}); }
+    QString txt = num + QString("%1 %2").arg(pt_.c[c].div).arg(tag);
+    if (pt_.kind == 't') { const char r = c < pt_.role.size() ? pt_.role[c] : 0;   // (Tube: what the curve is to it — a ring its edges round, the seam the rows along)
+      txt = r == 'r' ? QString("%1 ring").arg(pt_.c[c].div) : r == 's' ? QString("%1 seam").arg(pt_.c[c].div) : r == 'g' ? QString("guide") : QString("—"); }
+    out.push_back({QPointF(a.x + nx * 16, a.y + ny * 16), txt, int(c) == pt_.selC ? QColor(0xf0, 0xb0, 0xff) : QColor(0xc8, 0x78, 0xe8)}); }
+  // (the wheel's count by the pointer, while it turns)
+  if (!pt_.wheelTxt.isEmpty() && QDateTime::currentMSecsSinceEpoch() - pt_.wheelT < 900) out.push_back({QPointF(mouse_.x() + 26, mouse_.y() - 20), pt_.wheelTxt, QColor(0xff, 0xe0, 0x70)});
   return out;
 }
 
@@ -941,10 +1047,20 @@ bool Viewport::patchWheel(int steps) {
     for (size_t i = 0; i + 1 < L.size(); i++) { const ScreenPt a = P.toScreen(L[i]), b = P.toScreen(L[i + 1]); if (a.z >= 1 || b.z >= 1) continue;
       const double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy, t = l2 > 0 ? std::clamp(((mouse_.x() - a.x) * dx + (mouse_.y() - a.y) * dy) / l2, 0.0, 1.0) : 0.0;
       const double d = std::hypot(a.x + dx * t - mouse_.x(), a.y + dy * t - mouse_.y()); if (d < bd) { bd = d; bc = int(c); } } }
-  if (bc < 0) return patchSpanWheel(steps);                     // (Loft: over a span — its rows)
-  const qint64 now = QDateTime::currentMSecsSinceEpoch(); if (now - pt_.wheelT > 700) patchPush(); pt_.wheelT = now;
-  auto& C = pt_.c[size_t(bc)]; C.div = std::clamp(C.div + (steps > 0 ? 1 : -1), 1, 200); pt_.selC = bc; pt_.selA = -1;
-  ui::hud(tr("Curve: %1 edges").arg(C.div), 800); patchChanged(); return true;
+  if (bc < 0) return patchSpanWheel(steps);                     // (Loft / Tube: over a span — its rows)
+  const int st = patchWheelStep(steps);
+  auto& C = pt_.c[size_t(bc)]; C.div = std::clamp(C.div + st, 1, 200); pt_.selC = bc; pt_.selA = -1;
+  pt_.wheelTxt = QString::number(C.div); ui::hud(tr("Curve: %1 edges").arg(C.div), 800); patchChanged(); return true;
+}
+// a notch of the wheel: its step — one, two in a quick run of them, five once the run goes on (thirty edges in a few turns,
+// not thirty notches); a step back to come to; the count shown by the pointer till a moment after it stops
+int Viewport::patchWheelStep(int steps) {
+  const qint64 now = QDateTime::currentMSecsSinceEpoch(), dt = now - pt_.wheelT;
+  if (dt > 700) patchPush();
+  pt_.wheelRun = dt < 110 ? std::min(pt_.wheelRun + 1, 20) : dt < 250 ? std::max(1, pt_.wheelRun / 2) : 0; pt_.wheelT = now;
+  const int mag = pt_.wheelRun >= 7 ? 5 : pt_.wheelRun >= 3 ? 2 : 1;
+  QTimer::singleShot(950, this, [this] { overlayRev_++; requestUpdate(); });   // (the count by the pointer gone)
+  return (steps > 0 ? 1 : -1) * mag;
 }
 }  // namespace hm
 
@@ -1126,9 +1242,7 @@ void Viewport::patchLoftStrip() {
   for (int i : cs) { edge += cumOf(S.c[size_t(i)].L).back() / edgesOf(i); ne++; }
   edge = ne ? edge / ne : 1; const double far = edge * 6;
   // (a point onto what the view sees there, near it — else the nearest surface; the surface's normal there too)
-  auto hitAt = [&](const Vec3& p) -> std::optional<RayHit> { const ScreenPt s = Pj.toScreen(p);
-    if (s.z < 1 && s.x >= 0 && s.y >= 0 && s.x < width() && s.y < height()) if (auto h = pickSurface(QPointF(s.x, s.y)); h && h->point.distanceTo(p) < far) return h;
-    return std::nullopt; };
+  (void)Pj; auto hitAt = [&](const Vec3& p) -> std::optional<std::pair<Vec3, Vec3>> { if (auto h = patchSeen(p); h && h->first.distanceTo(p) < far) return h; return std::nullopt; };   // (the references' own hierarchies)
   auto stick = [&](const Vec3& p) { return patchOnRefs(p); };     // (the nearest surface, not the view's: the same from any side — a turn of the view changes nothing of it)
   std::map<int, int> byVid;
   auto add = [&](const Vec3& p, int vid) { if (vid >= 0) { auto f = byVid.find(vid); if (f != byVid.end()) return f->second; }
@@ -1147,7 +1261,7 @@ void Viewport::patchLoftStrip() {
       std::vector<std::vector<int>> col(n); Vec3 prevSide;
       for (size_t k = 0; k < n; k++) { const Vec3 t = (pts[std::min(k + 1, n - 1)] - pts[k > 0 ? k - 1 : 0]).normalized();
         const Vec3 toCam = cam_.ortho() ? cam_.dir() * -1.0 : (cam_.pos - pts[k]).normalized();   // (the surface's normal turned to the view — a triangle wound either way)
-        Vec3 nr = toCam; if (auto h = hitAt(pts[k])) { nr = h->normal; if (nr.dot(toCam) < 0) nr = nr * -1.0; }
+        Vec3 nr = toCam; if (auto h = hitAt(pts[k])) { nr = h->second; if (nr.dot(toCam) < 0) nr = nr * -1.0; }
         Vec3 side = t.cross(nr); if (side.lengthSq() < 1e-18) side = t.cross(toCam); side = side.normalized();
         if (k > 0 && side.dot(prevSide) < 0) side = side * -1.0; prevSide = side;   // (the band never turned over along the curve)
         for (int j = 0; j <= A; j++) col[k].push_back(add(stick(pts[k] + side * (-half + 2 * half * j / A)), -1)); }
@@ -1221,7 +1335,7 @@ void Viewport::patchLoftStrip() {
     std::vector<std::vector<int>> G{A0};
     for (int r = 1; r < R; r++) { const bool sideA = 2 * r < R; const auto& us = sideA ? ua : ub; std::vector<int> row;   // (the first half as A's, the rest as B's)
       for (double u : us) { const Vec3 a = atU(pa, ua, u), b = atU(pb, ub, u), p = a + (b - a) * (double(r) / R); Vec3 q = stick(p);
-        if (q.distanceTo(p) < 1e-12) if (auto h = hitAt(p)) q = h->point;   // (no reference it can measure to — a high-poly one: what the view sees there, held to the same reach below)
+        if (q.distanceTo(p) < 1e-12) if (auto h = hitAt(p)) q = h->first;   // (no reference it can measure to — a high-poly one: what the view sees there, held to the same reach below)
         row.push_back(add(q.distanceTo(p) <= a.distanceTo(b) * 0.35 ? q : p, -1)); }   // (onto the surface — not onto a fold's other layer, farther than the curves are apart there)
       G.push_back(row); }
     G.push_back(B0);
@@ -1241,15 +1355,18 @@ void Viewport::patchLoftStrip() {
 }
 // Loft: the wheel over a span's polygons — its rows, one a notch
 bool Viewport::patchSpanWheel(int steps) {
-  if (pt_.kind != 'l' || pt_.spanOf.size() != pt_.F.size()) return false;
+  if ((pt_.kind != 'l' && pt_.kind != 't') || pt_.spanOf.size() != pt_.F.size()) return false;
   Projector P = projector();
   for (size_t i = 0; i < pt_.F.size(); i++) { std::vector<std::array<double, 2>> poly; bool ok = true;
     for (int x : pt_.F[i]) { const ScreenPt s = P.toScreen(pt_.P[size_t(x)]); if (s.z >= 1) ok = false; poly.push_back({s.x, s.y}); }
     if (!ok || !inPoly2(poly, mouse_.x(), mouse_.y())) continue;
-    const auto key = pt_.spanOf[i]; int& R = pt_.loftRows[key]; if (R < 1) R = 1;
-    const qint64 now = QDateTime::currentMSecsSinceEpoch(); if (now - pt_.wheelT > 700) patchPush(); pt_.wheelT = now;
-    R = std::clamp(R + (steps > 0 ? 1 : -1), 1, 64);
-    ui::hud(tr("Loft: %1 row%2 between these curves").arg(R).arg(R == 1 ? "" : hm::pl("s")), 800); patchChanged(); return true; }
+    const auto key = pt_.spanOf[i]; const int st = patchWheelStep(steps);
+    if (auto sm = pt_.tubeSeam.find(key); pt_.kind == 't' && sm != pt_.tubeSeam.end() && sm->second >= 0 && size_t(sm->second) < pt_.c.size()) {   // (a tube with a seam: its rows are the seam's edges)
+      auto& C = pt_.c[size_t(sm->second)]; C.div = std::clamp(C.div + st, 1, 200); pt_.wheelTxt = QString::number(C.div);
+      ui::hud(tr("Tube: %1 rows along").arg(C.div), 800); patchChanged(); return true; }
+    int& R = pt_.loftRows[key]; if (R < 1) R = 1;
+    R = std::clamp(R + st, 1, 200); pt_.wheelTxt = QString::number(R);
+    ui::hud(pt_.kind == 't' ? tr("Tube: %1 rows along").arg(R) : tr("Loft: %1 row%2 between these curves").arg(R).arg(R == 1 ? "" : hm::pl("s")), 800); patchChanged(); return true; }
   return false;
 }
 // Update: the zones found anew — Switch zone off, every curve's mode back to the automatic one (Match with both ends on the rim)
@@ -1257,5 +1374,229 @@ void Viewport::patchRedetect() {
   pt_.zoneAlt = false; for (auto& C : pt_.c) if (C.vids.empty()) C.modeAuto = true;
   pt_.key.clear(); patchChanged(); patchBuild();
   ui::hud(pt_.F.empty() ? (pt_.note.isEmpty() ? tr("Update: nothing closes a zone yet") : pt_.note) : tr("Update: %1 polygons").arg(pt_.F.size()), 1200);
+}
+}  // namespace hm
+
+namespace hm {
+// ---------- Symmetry ----------
+// Symmetry on: the preview made symmetric before it is made real (the mirror Enter made afterwards paired each point with
+// the nearest vertex there — two points onto one left a triangle's hole on the other side). All of it on one side of the
+// mesh's X = 0: mirrored here — a point on the plane shared, a point on the built mesh's rim given the other side's rim
+// vertex there, one each, nearest first; across the plane: each point and its mirror's partner met halfway
+void Viewport::patchSym() {
+  auto& S = pt_; if (!tset.sym || room() != "topo" || S.F.empty() || S.P.empty() || S.vOf.size() != S.P.size()) return;
+  const int tm = patchTarget(); const Item* ti = tm >= 0 ? scene_->item(tm) : nullptr;
+  const Affine M = ti ? meshmods::meshMatrix(*scene_, *ti) : Affine(), Mi = M.inverse();   // (the mesh's own X = 0 — a new mesh's: the world's)
+  std::vector<Vec3> Q(S.P.size()); for (size_t i = 0; i < S.P.size(); i++) Q[i] = Mi.apply(S.P[i]);
+  double L = 0; int ne = 0; for (auto& f : S.F) for (size_t k = 0; k < f.size(); k++) { L += Q[size_t(f[k])].distanceTo(Q[size_t(f[(k + 1) % f.size()])]); ne++; }
+  L = std::max(1e-9, ne ? L / ne : 1.0); const double plane = L / 6;
+  auto mir = [](const Vec3& p) { return Vec3(-p.x, p.y, p.z); };
+  auto setQ = [&](size_t i, const Vec3& q) { if (S.vOf[i] >= 0) return; Q[i] = q; S.P[i] = M.apply(q); };
+  std::vector<signed char> side(S.F.size(), 0); bool pos = false, neg = false;
+  for (size_t fi = 0; fi < S.F.size(); fi++) { bool p = false, q = false; for (int v : S.F[fi]) { if (Q[size_t(v)].x > plane) p = true; if (Q[size_t(v)].x < -plane) q = true; }
+    if (p != q) { side[fi] = p ? 1 : -1; (p ? pos : neg) = true; } }
+  if (!pos && !neg) return;
+  for (size_t i = 0; i < Q.size(); i++) if (std::abs(Q[i].x) <= plane) setQ(i, Vec3(0, Q[i].y, Q[i].z));   // (onto the plane)
+  // (the nearest of a list to a point: a grid of cells an edge wide)
+  const double cs = L; auto cellOf = [&](const Vec3& p, int dx, int dy, int dz) { return std::array<long long, 3>{(long long)std::floor(p.x / cs) + dx, (long long)std::floor(p.y / cs) + dy, (long long)std::floor(p.z / cs) + dz}; };
+  if (pos && neg) {                                                // across the plane: halfway between each side and the other's mirror
+    std::map<std::array<long long, 3>, std::vector<int>> grid; for (size_t i = 0; i < Q.size(); i++) if (Q[i].x < -plane) grid[cellOf(Q[i], 0, 0, 0)].push_back(int(i));
+    auto nearNeg = [&](const Vec3& q, double lim) { int b = -1; double bd = lim; for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) { auto g = grid.find(cellOf(q, dx, dy, dz)); if (g == grid.end()) continue;
+        for (int w : g->second) if (const double d = Q[size_t(w)].distanceTo(q); d < bd) { bd = d; b = w; } } return b; };
+    std::vector<int> posPts; for (size_t i = 0; i < Q.size(); i++) if (Q[i].x > plane) posPts.push_back(int(i));
+    std::vector<std::pair<int, int>> pairs; std::map<int, int> taken;   // (each one's nearest — the other one's nearest it too, else left as it is)
+    for (int i : posPts) { const int j = nearNeg(mir(Q[size_t(i)]), L * 0.35); if (j < 0) continue; int bi = -1; double bd = L * 0.35;
+      for (int k : posPts) if (const double d = mir(Q[size_t(k)]).distanceTo(Q[size_t(j)]); d < bd) { bd = d; bi = k; }
+      if (bi == i && !taken.count(j)) { taken[j] = i; pairs.push_back({i, j}); } }
+    for (auto [i, j] : pairs) { const bool ri = S.vOf[size_t(i)] >= 0, rj = S.vOf[size_t(j)] >= 0; if (ri && rj) continue;
+      if (ri) setQ(size_t(j), mir(Q[size_t(i)])); else if (rj) setQ(size_t(i), mir(Q[size_t(j)]));
+      else { const Vec3 m = (Q[size_t(i)] + mir(Q[size_t(j)])) * 0.5; setQ(size_t(i), m); setQ(size_t(j), mir(m)); } }
+    return; }
+  // all on one side: mirrored
+  const int sg = pos ? 1 : -1;
+  std::vector<Vec3> W; std::vector<int> rimVs; if (ti) { W = ttWorld(tm); for (const auto& ch : patchRimChains(tm)) for (int v : ch.v) rimVs.push_back(v); }
+  std::sort(rimVs.begin(), rimVs.end()); rimVs.erase(std::unique(rimVs.begin(), rimVs.end()), rimVs.end());
+  std::map<int, int> inPrev; for (size_t i = 0; i < S.vOf.size(); i++) if (S.vOf[i] >= 0) inPrev.emplace(S.vOf[i], int(i));
+  std::vector<char> used(S.P.size(), 0); for (size_t fi = 0; fi < S.F.size(); fi++) if (side[fi]) for (int v : S.F[fi]) used[size_t(v)] = 1;
+  std::vector<int> twin(S.P.size(), -1);
+  // (the points to mirror off the plane and the other side's rim vertices near their mirrors: paired nearest first, one each)
+  struct Cand { double d; int i, v; }; std::vector<Cand> cand;
+  std::map<std::array<long long, 3>, std::vector<int>> rg; for (int v : rimVs) { const Vec3 q = Mi.apply(W[size_t(v)]); if (q.x * sg < -plane) rg[cellOf(q, 0, 0, 0)].push_back(v); }
+  for (size_t i = 0; i < S.P.size(); i++) { if (!used[i]) continue; if (std::abs(Q[i].x) <= plane) { twin[i] = int(i); continue; }   // (on the plane: its own mirror)
+   
+    const Vec3 m = mir(Q[i]); const double lim = S.vOf[i] >= 0 ? L * 0.75 : L * 0.3;
+    for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) { auto g = rg.find(cellOf(m, dx, dy, dz)); if (g == rg.end()) continue;
+      for (int v : g->second) if (const double d = Mi.apply(W[size_t(v)]).distanceTo(m); d <= lim) cand.push_back({d, int(i), v}); } }
+  std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
+  std::set<int> vTaken; for (auto& c : cand) { if (twin[size_t(c.i)] >= 0 || vTaken.count(c.v)) continue; vTaken.insert(c.v);
+    auto f = inPrev.find(c.v); if (f != inPrev.end()) twin[size_t(c.i)] = f->second;
+    else { S.P.push_back(W[size_t(c.v)]); S.vOf.push_back(c.v); inPrev[c.v] = int(S.P.size()) - 1; twin[size_t(c.i)] = int(S.P.size()) - 1; } }
+  const size_t np0 = used.size();
+  for (size_t i = 0; i < np0; i++) if (used[i] && twin[i] < 0) { S.P.push_back(M.apply(mir(Q[i]))); S.vOf.push_back(-1); twin[i] = int(S.P.size()) - 1; }
+  // (the mirrored polygons, wound the other way; none that is the polygon itself, falls to a line, or is in the mesh already)
+  std::set<std::vector<int>> have; for (auto& f : S.F) { auto k = f; std::sort(k.begin(), k.end()); have.insert(k); }
+  std::set<std::vector<int>> meshF; bool meshFDone = false;
+  const size_t nf0 = S.F.size(); const bool spans = S.spanOf.size() == nf0;
+  for (size_t fi = 0; fi < nf0; fi++) { if (!side[fi]) continue;
+    std::vector<int> m; for (int v : S.F[fi]) m.push_back(twin[size_t(v)]); std::reverse(m.begin(), m.end());
+    std::vector<int> k = m; std::sort(k.begin(), k.end()); if (std::unique(k.begin(), k.end()) != k.end() || have.count(k)) continue;
+    bool allMesh = true; std::vector<int> mv; for (int x : m) { if (S.vOf[size_t(x)] < 0) { allMesh = false; break; } mv.push_back(S.vOf[size_t(x)]); }
+    if (allMesh && ti) { if (!meshFDone) { const PolyMesh& B = *baseOf(*ti); for (int f = 0; f < B.faceCount(); f++) { std::vector<int> q(B.faceVerts.begin() + B.faceStart[size_t(f)], B.faceVerts.begin() + B.faceStart[size_t(f) + 1]); std::sort(q.begin(), q.end()); meshF.insert(q); } meshFDone = true; }
+      std::sort(mv.begin(), mv.end()); if (meshF.count(mv)) continue; }
+    have.insert(k); S.F.push_back(m); if (spans) S.spanOf.push_back(S.spanOf[fi]); }
+}
+
+// ---------- Tube ----------
+// Tube (PatchTool's fourth kind): two rings round a limb or a lock (closed curves — Shift + drag across it), a seam from
+// ring to ring (where the edge along the tube runs — each loop's first point), guides beside it; loops between the rings,
+// each the reference's cross-section there: rays from an axis through the rings' middles, out round it in the loop's
+// plane — a ray through a hole in the reference or past it the loop's neighbours' reach instead. The loops' planes tilt
+// as the seam and the guides go (Loops follow the guides) or stand square to the axis (Even loops). A ring on the built
+// mesh's open rim — or a curve from a ring to that rim — joins the tube to the mesh there: its vertices taken
+void Viewport::patchTube() {
+  PatchSt& S = pt_; S.P.clear(); S.vOf.clear(); S.F.clear(); S.zone.clear(); S.spanOf.clear(); S.patches = 0; S.zoneChoice = false; S.note.clear(); S.tubeSeam.clear();
+  S.role.assign(S.c.size(), 0);
+  const int tm = patchTarget(); const Item* ti = tm >= 0 ? scene_->item(tm) : nullptr;
+  const std::vector<Vec3> W = ti ? ttWorld(tm) : std::vector<Vec3>{}; std::vector<std::vector<int>> rimLoops; for (const auto& ch : patchRimChains(tm)) if (ch.closed) rimLoops.push_back(ch.v);
+  double rimEdge = 0; { int k = 0; for (auto& R : rimLoops) for (size_t i = 0; i < R.size(); i++) { rimEdge += W[size_t(R[i])].distanceTo(W[size_t(R[(i + 1) % R.size()])]); k++; } if (k) rimEdge /= k; }
+  struct Ring { int ci = -1; std::vector<Vec3> L; std::vector<int> rim; Vec3 c, n; double len = 0, rad = 0; int div = 3; };
+  auto distL = [](const std::vector<Vec3>& B, const Vec3& q) { double bd = 1e300; for (size_t b = 0; b + 1 < B.size(); b++) { const Vec3 d = B[b + 1] - B[b]; const double l2 = d.dot(d), t = l2 > 0 ? std::clamp((q - B[b]).dot(d) / l2, 0.0, 1.0) : 0.0; bd = std::min(bd, (B[b] + d * t).distanceTo(q)); } return bd; };
+  auto fill = [](Ring& R) { const size_t n = R.L.size() - 1; for (size_t k = 0; k < n; k++) R.c += R.L[k]; R.c = R.c * (1.0 / double(n));
+    for (size_t k = 0; k < n; k++) { const Vec3& a = R.L[k]; const Vec3& b = R.L[k + 1]; R.n.x += (a.y - b.y) * (a.z + b.z); R.n.y += (a.z - b.z) * (a.x + b.x); R.n.z += (a.x - b.x) * (a.y + b.y); R.len += a.distanceTo(b); }
+    for (size_t k = 0; k < n; k++) R.rad += R.L[k].distanceTo(R.c); R.rad /= double(n); R.n = R.n.lengthSq() > 0 ? R.n.normalized() : Vec3(0, 1, 0); };
+  std::vector<Ring> rings;
+  for (size_t i = 0; i < S.c.size() && i < S.sampled.size(); i++) { const auto& C = S.c[i];
+    if (!C.vids.empty()) { if (C.vids.size() >= 4 && C.vids.front() == C.vids.back()) { Ring R; R.ci = int(i); R.rim.assign(C.vids.begin(), C.vids.end() - 1); for (int v : C.vids) R.L.push_back(W[size_t(v)]); R.div = int(R.rim.size()); fill(R); rings.push_back(R); } continue; }   // (an edge curve round the rim: that rim)
+    if (C.a.size() < 4 || C.a.front().distanceTo(C.a.back()) > 1e-9 || S.sampled[i].size() < 4) continue;
+    Ring R; R.ci = int(i); R.L = S.sampled[i]; R.L.back() = R.L.front(); R.div = std::max(3, C.div); fill(R);
+    // (drawn by the built mesh's open rim — along it all round, about as long: that rim's vertices)
+    for (auto& RL : rimLoops) { std::vector<Vec3> P; for (int v : RL) P.push_back(W[size_t(v)]); P.push_back(P.front()); const double pl = cumOf(P).back(); if (pl < R.len * 0.7 || pl > R.len * 1.3) continue;
+      double md = 0; for (int k = 0; k < 24; k++) md += distL(P, atFrac(R.L, k / 24.0)); md /= 24;
+      if (md <= std::max(R.rad * 0.2, rimEdge * 0.75)) { R.rim = RL; R.div = int(RL.size()); break; } }
+    rings.push_back(R); }
+  double edge = 0; for (auto& R : rings) edge += R.len / R.div; edge = rings.empty() ? std::max(rimEdge, 1e-6) : edge / double(rings.size());
+  auto nearRing = [&](const Ring& R, const Vec3& q) { return distL(R.L, q) <= std::max(R.rad * 0.3, edge * 1.2); };
+  // (a curve from a ring to the mesh's open rim — no ring drawn there: that rim the second ring)
+  std::vector<size_t> open; for (size_t i = 0; i < S.c.size() && i < S.sampled.size(); i++) { const auto& C = S.c[i]; if (S.sampled[i].size() >= 2 && C.a.size() >= 2 && C.a.front().distanceTo(C.a.back()) > 1e-9 && (C.vids.empty() || C.vids.front() != C.vids.back())) open.push_back(i); }
+  const size_t drawn = rings.size();
+  for (size_t i : open) { const auto& K = S.sampled[i];
+    for (int e = 0; e < 2; e++) { const Vec3 a = e ? K.back() : K.front(), b = e ? K.front() : K.back(); bool onRing = false; for (size_t r = 0; r < drawn; r++) onRing = onRing || nearRing(rings[r], a); if (!onRing) continue;
+      bool atRing = false; for (auto& R : rings) atRing = atRing || nearRing(R, b); if (atRing) continue;
+      for (size_t li = 0; li < rimLoops.size(); li++) { std::vector<Vec3> P; for (int v : rimLoops[li]) P.push_back(W[size_t(v)]); P.push_back(P.front()); if (distL(P, b) > std::max(rimEdge * 0.6, edge * 0.6)) continue;
+        Ring R; R.ci = -1 - int(li); R.L = P; R.rim = rimLoops[li]; R.div = int(R.rim.size()); fill(R); rings.push_back(R); break; } } }
+  for (size_t r = 0; r < rings.size(); r++) if (rings[r].ci >= 0) S.role[size_t(rings[r].ci)] = 'r';
+  if (rings.size() < 2) { S.note = tr("Tube: two rings round the part (Shift + drag across it) — or a ring and a curve from it to the mesh's open rim"); return; }
+  // the pairs: a curve's two ends on two rings — those two; the rest joined by the nearest middles, as a chain (Kruskal's)
+  std::vector<int> comp(rings.size()); std::iota(comp.begin(), comp.end(), 0); std::function<int(int)> root = [&](int x) { return comp[size_t(x)] == x ? x : comp[size_t(x)] = root(comp[size_t(x)]); };
+  std::vector<std::pair<int, int>> pairs; std::map<std::pair<int, int>, std::vector<int>> shapes;   // (shapes: the curves from ring to ring of a pair, as drawn — the first its seam)
+  auto ringAt = [&](const Vec3& q) { int b = -1; double bd = 1e300; for (size_t r = 0; r < rings.size(); r++) if (nearRing(rings[r], q)) { const double d = distL(rings[r].L, q); if (d < bd) { bd = d; b = int(r); } } return b; };
+  for (size_t i : open) { const int a = ringAt(S.sampled[i].front()), b = ringAt(S.sampled[i].back()); if (a < 0 || b < 0 || a == b) continue;
+    const std::pair<int, int> k{std::min(a, b), std::max(a, b)}; shapes[k].push_back(int(i)); if (root(a) != root(b)) { comp[size_t(root(a))] = root(b); pairs.push_back(k); } }
+  { std::vector<std::tuple<double, int, int>> ed; for (size_t a = 0; a < drawn; a++) for (size_t b = a + 1; b < drawn; b++) ed.emplace_back(rings[a].c.distanceTo(rings[b].c), int(a), int(b));
+    std::sort(ed.begin(), ed.end()); for (auto& [d, a, b] : ed) if (root(a) != root(b)) { comp[size_t(root(a))] = root(b); pairs.push_back({a, b}); } }
+  std::map<int, int> byVid; auto add = [&](const Vec3& p, int vid) { if (vid >= 0) { auto f = byVid.find(vid); if (f != byVid.end()) return f->second; }
+    S.P.push_back(p); S.vOf.push_back(vid); if (vid >= 0) byVid[vid] = int(S.P.size()) - 1; return int(S.P.size()) - 1; };
+  std::map<int, std::vector<int>> ringRow;                         // (a ring's points once made — a ring between two tubes shared)
+  // (a ring's row: its points from the one nearest `from`, round the way the loops go — anticlockwise about `Nn`, by the
+  // whole ring: a stepped rim of the mesh turns back on itself here and there)
+  auto rowOf = [&](int r, const Vec3& from, const Vec3& Nn, int n) {
+    const Ring& R = rings[size_t(r)]; std::vector<int> row;
+    if (auto f = ringRow.find(r); f != ringRow.end()) { row = f->second; }
+    else if (!R.rim.empty()) { for (int v : R.rim) row.push_back(add(W[size_t(v)], v)); }
+    else { const auto cr = cumOf(R.L); const double T = cr.back(); for (int k = 0; k < n; k++) row.push_back(add(atLen(R.L, cr, T * k / n), -1)); }
+    ringRow[r] = row; const size_t m = row.size(); if (m < 3) return row;
+    size_t s0 = 0; double bd = 1e300; for (size_t k = 0; k < m; k++) if (const double d = S.P[size_t(row[k])].distanceTo(from); d < bd) { bd = d; s0 = k; }
+    Vec3 c; for (int x : row) c += S.P[size_t(x)]; c = c * (1.0 / double(m)); Vec3 turn; for (size_t k = 0; k < m; k++) turn += (S.P[size_t(row[k])] - c).cross(S.P[size_t(row[(k + 1) % m])] - c);
+    std::vector<int> out; const bool fwd = turn.dot(Nn) >= 0;
+    for (size_t k = 0; k < m; k++) out.push_back(row[fwd ? (s0 + k) % m : (s0 + m - k) % m]); return out; };
+  // (the loops between two rows of different counts: zipped — each step the pairing keeping both sides' places nearest)
+  auto zip = [&](const std::vector<int>& X, const std::vector<int>& Y, std::pair<int, int> key) {
+    const size_t a = X.size(), b = Y.size();
+    if (a == b) { for (size_t k = 0; k < a; k++) { S.F.push_back({X[k], X[(k + 1) % a], Y[(k + 1) % a], Y[k]}); S.spanOf.push_back(key); } return; }
+    auto par = [&](const std::vector<int>& R) { std::vector<double> u(R.size() + 1, 0.0); for (size_t k = 0; k < R.size(); k++) u[k + 1] = u[k] + S.P[size_t(R[k])].distanceTo(S.P[size_t(R[(k + 1) % R.size()])]);
+      for (auto& x : u) x /= std::max(1e-12, u.back()); return u; };   // (by length round the row: a stepped rim's vertices lie unevenly)
+    const auto px = par(X), py = par(Y); size_t i = 0, j = 0;
+    while (i < a || j < b) { const double cq = i < a && j < b ? std::abs(px[i + 1] - py[j + 1]) : 1e300, cx = i < a ? std::abs(px[i + 1] - py[j]) : 1e300, cy = j < b ? std::abs(px[i] - py[j + 1]) : 1e300;
+      if (cq <= cx && cq <= cy) { S.F.push_back({X[i % a], X[(i + 1) % a], Y[(j + 1) % b], Y[j % b]}); i++; j++; }
+      else if (cx <= cy) { S.F.push_back({X[i % a], X[(i + 1) % a], Y[j % b]}); i++; }
+      else { S.F.push_back({X[i % a], Y[(j + 1) % b], Y[j % b]}); j++; }
+      S.spanOf.push_back(key); } };
+  for (auto [ra, rb] : pairs) {
+    const Ring& R1 = rings[size_t(ra)]; const Ring& R2 = rings[size_t(rb)]; const std::pair<int, int> key{std::min(R1.ci, R2.ci), std::max(R1.ci, R2.ci)};
+    // (its seam and guides: from R1 to R2)
+    std::vector<std::vector<Vec3>> shp; int seam = -1;
+    if (auto f = shapes.find({std::min(ra, rb), std::max(ra, rb)}); f != shapes.end()) for (int i : f->second) { std::vector<Vec3> K = S.sampled[size_t(i)];
+      if (distL(R1.L, K.front()) > distL(R1.L, K.back())) std::reverse(K.begin(), K.end());
+      if (seam < 0) { seam = i; S.role[size_t(i)] = 's'; } else S.role[size_t(i)] = 'g'; shp.push_back(K); }
+    S.tubeSeam[key] = seam;
+    const Vec3 c1 = R1.c, c2 = R2.c; const Vec3 ax = c2 - c1; Vec3 n1 = R1.n, n2 = R2.n; if (n1.dot(ax) < 0) n1 = n1 * -1.0; if (n2.dot(ax) < 0) n2 = n2 * -1.0;
+    double along = ax.length(); if (!shp.empty()) { along = 0; for (auto& K : shp) along += cumOf(K).back(); along /= double(shp.size()); }
+    int m = 1; if (seam >= 0) m = std::clamp(S.c[size_t(seam)].div, 1, 200);
+    else { auto f = S.loftRows.find(key); m = f != S.loftRows.end() ? f->second : std::clamp(int(std::lround(along / std::max(1e-12, edge))), 1, 200); S.loftRows[key] = m; }
+    const int na = R1.rim.empty() ? R1.div : int(R1.rim.size()), nb = R2.rim.empty() ? R2.div : int(R2.rim.size());
+    // the axis: the rings' middles joined, bent as the seam and guides bend — then each loop's middle
+    std::vector<Vec3> O(size_t(m) + 1);
+    for (int j = 0; j <= m; j++) { const double t = double(j) / m; Vec3 o = c1 + ax * t;
+      if (!shp.empty() && j > 0 && j < m) { Vec3 off; for (auto& K : shp) off += atFrac(K, t) - (K.front() + (K.back() - K.front()) * t); o += off * (1.0 / double(shp.size())); }
+      O[size_t(j)] = o; }
+    std::vector<Vec3> N(size_t(m) + 1), U(size_t(m) + 1);
+    const std::vector<Vec3>* seamL = seam >= 0 ? &shp[0] : nullptr;
+    auto frames = [&]() {
+      for (int j = 0; j <= m; j++) { const double t = double(j) / m;
+        Vec3 T = O[size_t(std::min(j + 1, m))] - O[size_t(std::max(j - 1, 0))]; T = T.lengthSq() > 0 ? T.normalized() : ax.normalized();
+        const double wEnd = std::clamp(1.0 - std::min(t, 1.0 - t) * 4.0, 0.0, 1.0); Vec3 n = T * (1 - wEnd) + (t < 0.5 ? n1 : n2) * wEnd;   // (square to the axis — the ends turned as the rings lie)
+        if (j == 0) n = n1; else if (j == m) n = n2;
+        n = n.lengthSq() > 0 ? n.normalized() : T;
+        if (S.tubeFollow && !shp.empty() && j > 0 && j < m)        // (Loops follow the guides: tilted till the seam's and every guide's point at this share of them lies in it)
+          for (int it = 0; it < 12; it++) for (auto& K : shp) { const Vec3 d = atFrac(K, t) - O[size_t(j)]; const double l2 = d.dot(d); if (l2 > 0) { n = n - d * (n.dot(d) / l2); if (n.lengthSq() > 0) n = n.normalized(); } }
+        N[size_t(j)] = n; } };
+    auto seamAt = [&](int j) -> Vec3 {                             // (the seam where loop j starts: at its share of the seam — or, even loops, where its plane cuts the seam)
+      const double t = double(j) / m; const auto& K = *seamL; if (S.tubeFollow || j == 0 || j == m) return atFrac(K, t);
+      const auto cK = cumOf(K); double best = 1e300; Vec3 hit = atFrac(K, t);
+      for (size_t k = 0; k + 1 < K.size(); k++) { const double da = N[size_t(j)].dot(K[k] - O[size_t(j)]), db = N[size_t(j)].dot(K[k + 1] - O[size_t(j)]); if ((da > 0) == (db > 0)) continue;
+        const double u = da / (da - db), f = (cK[k] + (cK[k + 1] - cK[k]) * u) / std::max(1e-12, cK.back()); if (std::abs(f - t) < best) { best = std::abs(f - t); hit = K[k] + (K[k + 1] - K[k]) * u; } }
+      return hit; };
+    auto axes = [&]() {                                            // (each loop's first direction: towards the seam — none, the first ring's start carried along)
+      Vec3 u0 = (seamL ? seamL->front() : (R1.rim.empty() ? R1.L.front() : W[size_t(R1.rim[0])])) - c1;
+      for (int j = 0; j <= m; j++) { const Vec3& n = N[size_t(j)]; Vec3 u = seamL ? seamAt(j) - O[size_t(j)] : (j ? U[size_t(j - 1)] : u0); u = u - n * n.dot(u);
+        if (u.lengthSq() < 1e-24) { u = n.cross(std::abs(n.x) < 0.9 ? Vec3(1, 0, 0) : Vec3(0, 1, 0)); } U[size_t(j)] = u.normalized(); } };
+    // (a loop's section: 64 rays out from its middle — each kept where it meets the reference not too near nor far; the rest
+    // — through a hole, past the part — as far as the kept ones round it reach)
+    auto section = [&](int j, std::vector<Vec3>& pts) -> int {
+      const double t = double(j) / m, rf = std::max(1e-6, R1.rad + (R2.rad - R1.rad) * t); const Vec3 o = O[size_t(j)], u = U[size_t(j)], v = N[size_t(j)].cross(u);
+      const int K = 64; std::vector<double> r(K, -1.0); std::vector<Vec3> dir(K); pts.assign(K, o);
+      for (int k = 0; k < K; k++) { const double a = 2 * M_PI * k / K; dir[size_t(k)] = u * std::cos(a) + v * std::sin(a);
+        if (auto h = patchRayRefs(o, dir[size_t(k)], rf * 2.5)) { const double d = h->first.distanceTo(o); if (d >= rf * 0.15) { r[size_t(k)] = d; pts[size_t(k)] = h->first; } } }
+      std::vector<double> ok; for (double x : r) if (x > 0) ok.push_back(x); double med = rf;
+      if (ok.size() >= 3) { std::nth_element(ok.begin(), ok.begin() + ok.size() / 2, ok.end()); med = ok[ok.size() / 2]; }
+      for (auto& x : r) if (x > 0 && (x > med * 1.8 || x < med * 0.45)) x = -1;
+      const bool any = std::any_of(r.begin(), r.end(), [](double x) { return x > 0; });
+      for (int k = 0; k < K; k++) { if (r[size_t(k)] > 0) continue; double rr = med;
+        if (any) { int a = k, b = k; do a = (a + K - 1) % K; while (r[size_t(a)] <= 0); do b = (b + 1) % K; while (r[size_t(b)] <= 0); const int da = (k - a + K) % K, db = (b - k + K) % K; rr = (r[size_t(a)] * db + r[size_t(b)] * da) / std::max(1, da + db); }
+        const Vec3 p = o + dir[size_t(k)] * rr; const Vec3 q = patchOnRefs(p); pts[size_t(k)] = q.distanceTo(p) <= rr * 0.3 ? q : p; }
+      return int(std::count_if(r.begin(), r.end(), [](double x) { return x > 0; })); };
+    frames(); axes();
+    // (the middles: the sections' — the axis through the part. The seam's bend taken for the axis's only where the rays from
+    // there meet the part all round: a seam that winds round the part bends nothing — its middle off the part, the chord's kept)
+    for (int pass = 0; pass < 2; pass++) { std::vector<Vec3> pts, alt;
+      for (int j = 1; j < m; j++) { const Vec3 o = O[size_t(j)]; int h = section(j, pts);
+        if (pass == 0 && !shp.empty()) { O[size_t(j)] = c1 + ax * (double(j) / m); const int h2 = section(j, alt); if (h2 > h) { h = h2; pts = alt; } else O[size_t(j)] = o; }
+        Vec3 c; for (auto& p : pts) c += p; O[size_t(j)] = c * (1.0 / double(pts.size())); }
+      if (m > 2) { std::vector<Vec3> sm = O; for (int j = 1; j < m; j++) sm[size_t(j)] = O[size_t(j)] * 0.5 + (O[size_t(j - 1)] + O[size_t(j + 1)]) * 0.25; O = sm; }
+      frames(); axes(); }
+    // the rows: the rings at the ends, the sections between — each resampled from its seam point by length
+    std::vector<std::vector<int>> rows(size_t(m) + 1);
+    const Vec3 s1 = seamL ? seamL->front() : c1 + U[0] * R1.rad, s2 = seamL ? seamL->back() : c2 + U[size_t(m)] * R2.rad;
+    rows[0] = rowOf(ra, s1, N[0], na); rows[size_t(m)] = rowOf(rb, s2, N[size_t(m)], nb);
+    for (int j = 1; j < m; j++) { std::vector<Vec3> pts; section(j, pts); pts.push_back(pts.front());
+      const int nj = std::max(3, int(std::lround(double(rows[0].size()) + (double(rows[size_t(m)].size()) - double(rows[0].size())) * j / m)));
+      if (seamL) { const Vec3 sp = seamAt(j); if (sp.distanceTo(pts[0]) < (R1.rad + (R2.rad - R1.rad) * double(j) / m) * 0.5) { pts.front() = sp; pts.back() = sp; } }   // (its first point on the seam drawn)
+      const auto cp = cumOf(pts); std::vector<int> row; for (int k = 0; k < nj; k++) row.push_back(add(atLen(pts, cp, cp.back() * k / nj), -1)); rows[size_t(j)] = row; }
+    const size_t f0 = S.F.size(); for (int j = 0; j < m; j++) zip(rows[size_t(j)], rows[size_t(j + 1)], key);
+    // (its polygons facing out — away from the axis — by most of them)
+    double vote = 0; for (size_t i = f0; i < S.F.size(); i++) { const auto& f = S.F[i]; Vec3 nrm, c; for (size_t k = 0; k < f.size(); k++) { nrm += S.P[size_t(f[k])].cross(S.P[size_t(f[(k + 1) % f.size()])]); c += S.P[size_t(f[k])]; } c = c * (1.0 / f.size());
+      size_t bj = 0; double bd = 1e300; for (size_t j = 0; j < O.size(); j++) if (const double d = O[j].distanceTo(c); d < bd) { bd = d; bj = j; } vote += nrm.dot(c - O[bj]); }
+    if (vote < 0) for (size_t i = f0; i < S.F.size(); i++) std::reverse(S.F[i].begin(), S.F[i].end());
+    if (seamL) S.zone.push_back(*seamL); S.patches++; }
 }
 }  // namespace hm

@@ -122,13 +122,25 @@ QString Viewport::weldNow(const QPointF* at) {
       // when it lies as close as the pairs do)
       std::vector<int> vs; { std::set<int> s; for (auto& e : es) { s.insert(e.first); s.insert(e.second); } vs.assign(s.begin(), s.end()); }
       const size_t n = vs.size(); std::vector<int> nn(n, -1);
-      for (size_t i = 0; i < n; i++) { double bd = 1e300; for (size_t j = 0; j < n; j++) if (j != i) { const double d = E.pos[size_t(vs[i])].distanceTo(E.pos[size_t(vs[j])]); if (d < bd) { bd = d; nn[i] = int(j); } } }
+      // (07.12 rec: the picked edges' pieces — two chains, or more: a vertex paired only with one of another piece; the
+      //  nearest at all was often its own chain's next vertex — an edge shorter than the gap — and the chain was welded
+      //  onto itself, not onto the other side)
+      std::map<int, int> piece; { std::map<int, std::vector<int>> adj; for (auto& e : es) { adj[e.first].push_back(e.second); adj[e.second].push_back(e.first); }
+        int c = 0; for (auto& [v, a0] : adj) if (!piece.count(v)) { std::vector<int> st{v}; piece[v] = c; while (!st.empty()) { const int x = st.back(); st.pop_back(); for (int w : adj[x]) if (!piece.count(w)) { piece[w] = c; st.push_back(w); } } c++; } }
+      std::set<int> pieces; for (auto& [v, c] : piece) pieces.insert(c);
+      // (and with Symmetry the selection is mirrored — two chains each side: a chain not paired with its own mirror across
+      //  the middle — the two on one side are welded, the mirror does the same on the other)
+      std::vector<int> tw; if (tset.sym) tw = symFirstPairs(m, B.pos);
+      auto twinPiece = [&](int v) { if (size_t(v) >= tw.size() || tw[size_t(v)] < 0) return -1; auto f = piece.find(tw[size_t(v)]); return f == piece.end() ? -1 : f->second; };
+      auto apart = [&](size_t i, size_t j) { if (pieces.size() < 2) return true; const int pi = piece[vs[i]], pj = piece[vs[j]]; if (pi == pj) return false;
+        const int ti = twinPiece(vs[i]); return !(pieces.size() >= 4 && ti >= 0 && ti != pi && pj == ti); };
+      for (size_t i = 0; i < n; i++) { double bd = 1e300; for (size_t j = 0; j < n; j++) if (j != i && apart(i, j)) { const double d = E.pos[size_t(vs[i])].distanceTo(E.pos[size_t(vs[j])]); if (d < bd) { bd = d; nn[i] = int(j); } } }
       std::vector<char> used(n, 0); std::vector<double> ds;
       for (size_t i = 0; i < n; i++) { const int j = nn[i]; if (j > int(i) && nn[size_t(j)] == int(i)) { pr.push_back({vs[i], vs[size_t(j)]}); used[i] = used[size_t(j)] = 1; ds.push_back(E.pos[size_t(vs[i])].distanceTo(E.pos[size_t(vs[size_t(j)])])); } }
       if (pr.empty()) { ui::toast(tr("Pairs: no two picked vertices face each other — pick the two edge chains to weld")); return "!"; }
       std::sort(ds.begin(), ds.end()); const double lim = ds[ds.size() / 2] * 1.75 + 1e-9;
       for (size_t i = 0; i < n; i++) if (!used[i]) { double bd = lim; int bj = -1;
-        for (size_t j = 0; j < n; j++) if (used[j]) { const double d = E.pos[size_t(vs[i])].distanceTo(E.pos[size_t(vs[j])]); if (d < bd) { bd = d; bj = int(j); } }
+        for (size_t j = 0; j < n; j++) if (used[j] && apart(i, j)) { const double d = E.pos[size_t(vs[i])].distanceTo(E.pos[size_t(vs[j])]); if (d < bd) { bd = d; bj = int(j); } }
         if (bj >= 0) pr.push_back({vs[i], vs[size_t(bj)]}); }
     }
     // (the two sides: the picked edges left once those across the band are dropped, gathered into pieces; Onto a side —
@@ -228,7 +240,7 @@ QString Viewport::planeApply(int m, const Vec3& o, const Vec3& n, const Vec3& al
 // ---------- Bevel / Extrude, Inset ----------
 QString Viewport::bevelApply(int m, double offset, bool inset) {
   Item* it = m >= 0 ? scene_->item(m) : nullptr; if (!it) return "!";
-  if (!inset && (bool(tt_.before) ? tt_.bevEdges : (tKey() == 'e' && tsel_.id == m && !tsel_.e.empty()))) return bevelEdgesApply(m, offset);   // (edges: a chamfer)
+  if (!inset && (bool(tt_.before) ? tt_.bevEdges : (tKey() == 'e' && tsel_.id == m && !tsel_.e.empty()))) return bevelEdgesApply(m, bool(tt_.before) ? offset : ttools.bevBevel);   // (edges: a chamfer, as wide as the Bevel slider — 07.12)
   const bool live = bool(tt_.before); if (!live) tt_.lastSel = tsel_;
   std::shared_ptr<PolyMesh> src = live ? tt_.before : baseSp(*it);
   std::vector<int> faces = live ? tt_.verts : tSelFaces(m);
@@ -283,6 +295,10 @@ QString Viewport::bevelEdgesApply(int m, double offset) {
   for (int e : eids) { if (e < 0 || e >= T->ne) return "!"; sel.insert(ek(T->ea[size_t(e)], T->eb[size_t(e)])); verts.insert(T->ea[size_t(e)]); verts.insert(T->eb[size_t(e)]); }
   if (sel.empty()) { ui::toast(tr("Select edges to bevel")); return "!"; }
   const double off = std::max(0.0, offset);
+  if (off <= 1e-9) {                                               // (width 0: nothing made — a drag back to 0 shows the mesh as it was)
+    if (!live || !tt_.moved) { ui::toast(tr("Bevel is 0 — set the new loop's width with the Bevel slider, or drag in the view")); return "!"; }
+    std::vector<std::pair<int, int>> keepE; for (int e : eids) keepE.push_back({T->ea[size_t(e)], T->eb[size_t(e)]});
+    return ttDone(m, E, *src, QString(), 'e', {}, keepE, false); }
   // (the polygons round each vertex of the picked edges — found once: the mesh's every polygon looked through per
   // vertex, per new polygon and per its turn made a drag on a loop of a big mesh crawl)
   std::map<int, std::vector<int>> vf; for (size_t fi = 0; fi < E.f.size(); fi++) for (int v : E.f[fi].v) if (verts.count(v)) vf[v].push_back(int(fi));
@@ -314,24 +330,43 @@ QString Viewport::bevelEdgesApply(int m, double offset) {
   }
   if (side.empty()) { ui::toast(tr("The picked edges part no polygons — pick an edge loop (or edges between polygons)")); return "!"; }
   for (auto& [v, byF] : side) for (auto& [fi, nv] : byF) for (int& x : E.f[size_t(fi)].v) if (x == v) x = nv;
-  std::vector<std::pair<int, int>> selE; int made = 0;
+  std::vector<std::pair<int, int>> selE; int made = 0, madeF = 0;
+  // (07.12: on edges the Bevel slider is the new loop's width and Subdivision splits that loop into even strips —
+  //  flat, no rounding)
+  const int R = std::max(1, ttools.bevSeg);
+  std::map<std::tuple<int, int, int>, std::vector<int>> mids;     // (vertex, its two copies → the strip's inner vertices, copy-low to copy-high)
+  auto chainOf = [&](int v, int c0, int c1) {                      // (c0 … c1: the copies with the inner vertices between, one per strip line)
+    std::vector<int> out{c0}; if (R > 1 && c0 != c1) { const auto key = std::make_tuple(v, std::min(c0, c1), std::max(c0, c1)); auto f = mids.find(key);
+      if (f == mids.end()) { const int lo = std::min(c0, c1), hi = std::max(c0, c1); std::vector<int> ins; const Vec3 P0 = E.pos[size_t(lo)], P1 = E.pos[size_t(hi)];
+        for (int k = 1; k < R; k++) { const double t = double(k) / R; ins.push_back(E.addVert(P0 + (P1 - P0) * t)); }
+        f = mids.emplace(key, ins).first; }
+      std::vector<int> ins = f->second; if (c0 > c1) std::reverse(ins.begin(), ins.end()); out.insert(out.end(), ins.begin(), ins.end()); }
+    out.push_back(c1); return out; };
   for (int e : eids) {
     const int a = T->ea[size_t(e)], b = T->eb[size_t(e)], f0 = T->ef0[size_t(e)], f1 = T->ef1[size_t(e)]; if (f0 < 0 || f1 < 0) continue;
     auto cp = [&](int v, int f) { auto s = side.find(v); if (s == side.end()) return v; auto q = s->second.find(f); return q == s->second.end() ? v : q->second; };
     const int a0 = cp(a, f0), b0 = cp(b, f0), a1 = cp(a, f1), b1 = cp(b, f1);
-    std::vector<int> q{a0, b0, b1, a1}, u; for (int x : q) if (std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x);
-    if (u.size() < 3) continue;
-    // (the chamfer's polygon: its attributes from the polygon beside it, turned to run against its neighbours' edges —
-    // no look through the whole mesh)
-    MeshEd::F N; const MeshEd::F& F0 = E.f[size_t(f0)]; N.v = u; N.g = F0.g; N.mat = F0.mat; N.sets = F0.sets; N.live = F0.live;
-    if (E.hasUV) for (int x : u) { tedit::UVx w{}; for (int ff : {f0, f1}) { const int c = cornerOf(ff, x); if (c >= 0 && size_t(c) < E.f[size_t(ff)].uv.size()) { w = E.f[size_t(ff)].uv[size_t(c)]; break; } } N.uv.push_back(w); }
-    if (E.hasN) N.n.assign(u.size(), {0, 0, 0});
-    bool flip = false;
-    for (size_t k = 0; k < u.size() && !flip; k++) { const int x = u[k], y = u[(k + 1) % u.size()];
-      for (int ff : {f0, f1}) { const auto& V = E.f[size_t(ff)].v; for (size_t j = 0; j < V.size(); j++) if (V[j] == x && V[(j + 1) % V.size()] == y) flip = true; } }
-    if (flip) { std::reverse(N.v.begin(), N.v.end()); std::reverse(N.uv.begin(), N.uv.end()); }
-    E.f.push_back(std::move(N)); made++;
-    if (a0 != b0) selE.push_back({a0, b0}); if (a1 != b1) selE.push_back({a1, b1});
+    { std::vector<int> q{a0, b0, b1, a1}, u; for (int x : q) if (std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x); if (u.size() < 3) continue; }
+    // (the turn: as the whole chamfer's polygon a0 b0 b1 a1 would run against its neighbours' edges)
+    bool flip = false; { const std::vector<int> q{a0, b0, b1, a1};
+      for (size_t k = 0; k < q.size() && !flip; k++) { const int x = q[k], y = q[(k + 1) % q.size()]; if (x == y) continue;
+        for (int ff : {f0, f1}) { const auto& V = E.f[size_t(ff)].v; for (size_t j = 0; j < V.size(); j++) if (V[j] == x && V[(j + 1) % V.size()] == y) flip = true; } } }
+    std::vector<int> A = a0 == a1 ? std::vector<int>(size_t(R) + 1, a0) : chainOf(a, a0, a1), Bc = b0 == b1 ? std::vector<int>(size_t(R) + 1, b0) : chainOf(b, b0, b1);
+    if (A.size() != Bc.size()) continue;
+    // (each strip's polygon: its attributes from the polygon beside it — no look through the whole mesh)
+    const MeshEd::F F0 = E.f[size_t(f0)];
+    for (size_t k = 0; k + 1 < A.size(); k++) {
+      std::vector<int> q{A[k], Bc[k], Bc[k + 1], A[k + 1]}, u; for (int x : q) if (std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x);
+      if (u.size() < 3) continue;
+      MeshEd::F N; N.v = u; N.g = F0.g; N.mat = F0.mat; N.sets = F0.sets; N.live = F0.live;
+      if (E.hasUV) for (int x : u) { tedit::UVx w{}; bool got = false;
+        for (int ff : {f0, f1}) { const int c = cornerOf(ff, x); if (c >= 0 && size_t(c) < E.f[size_t(ff)].uv.size()) { w = E.f[size_t(ff)].uv[size_t(c)]; got = true; break; } }
+        if (!got) { const int y = std::find(A.begin(), A.end(), x) != A.end() ? a0 : b0; const int c = cornerOf(f0, y); if (c >= 0 && size_t(c) < E.f[size_t(f0)].uv.size()) w = E.f[size_t(f0)].uv[size_t(c)]; }
+        N.uv.push_back(w); }
+      if (E.hasN) N.n.assign(u.size(), {0, 0, 0});
+      if (flip) { std::reverse(N.v.begin(), N.v.end()); std::reverse(N.uv.begin(), N.uv.end()); }
+      E.f.push_back(std::move(N)); madeF++; }
+    made++; if (a0 != b0) selE.push_back({a0, b0}); if (a1 != b1) selE.push_back({a1, b1});
   }
   if (!live) { tt_.lastSel = tsel_; tt_.lastOp = "bevel"; }
   return ttDone(m, E, *src, live ? QString() : tr("Bevel: %1 edge%2 — a loop each side").arg(made).arg(made == 1 ? "" : hm::pl("s")), 'e', {}, selE, !live);

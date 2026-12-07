@@ -1,4 +1,5 @@
 #include "app/Language.h"
+#include "app/HoverTranslate.h"
 #include "app/MainWindow.h"
 #include "app/ZBrushSend.h"
 #include "ui/MenuSearch.h"
@@ -75,6 +76,7 @@ int main(int argc, char** argv) {
   }
 
   hm::MainWindow w(&inst);
+  hm::hovertr::install(&w);        // (F1: what is under the pointer translated — after the window's own key filter, so it sees the key first)
   w.resize(1500, 900);
   // (a check — --shot — never takes the user's focus: it is shown without being activated and put under the other windows.
   // A check run while the author painted in 3D-Coat came to the front and took the keyboard for 4 s — recording 20261116-190407,

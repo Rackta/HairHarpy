@@ -65,6 +65,7 @@ Keymap::Keymap() {
     {"isolatePie", "Hiding / isolating pie (as H held)", "", false, "Pie menus"},
     {"topoOpsPie", "Topology: the edits pie (as Ctrl + RMB)", "", false, "Pie menus"},
     {"camMenu", "Camera menu + split screen (double press — the active window alone)", "Tab", false, "View"},
+    {"hoverTranslate", "Translate what is under the pointer into your language (turned on in ⚙ Interface ▾)", "F1", false, "View"},
     {"frame", "Frame selection (over the outliner: reveal it there)", "KeyF", false, "View"},
     {"hide", "Hide — Paint, Topology: the selection, else what is under the pointer · Hair: the selected hidden / shown", "KeyH", false, "Selection & visibility"}, {"isolate", "Paint, Topology: hide the whole object · Hair: isolate the selection (again — all)", "Ctrl+KeyH", false, "Selection & visibility"},
     {"isolateHead", "Paint, Topology: show only the selection, else what is under the pointer · Hair: isolate the selection + the meshes tagged HEAD", "Shift+KeyH", false, "Selection & visibility"}, {"isolateGroup", "Paint, Topology: show only the whole object · Hair: isolate the working group", "Ctrl+Shift+KeyH", false, "Selection & visibility"},

@@ -1199,7 +1199,7 @@ void TopoTools::buildOptions() {
                       + S.brushKind + vp_->ttools.weldMode + vp_->ttools.weldPos + vp_->ttools.planeMode + QString::number(vp_->penAnchorCount() > 0) + QString::number(vp_->chainActive()) + vp_->topoMode
                       + QString::number(vp_->ttools.loopCuts) + QString::number(vp_->ttools.loopParallel) + QString::number(vp_->ttools.chainEqual) + vp_->ttools.fillMode + vp_->ttools.mirType + QString::number(vp_->ttools.mirAxis) + QString::number(vp_->ttools.mirLocal) + vp_->ttools.penBrush + QString::number(int(vp_->ttools.penSmooth));
   QString psig; if (tool == "tpatch") { vp_->patchBuild(); const auto& P = vp_->pt_; psig = QString("|p%1,%2,%3,%4%5%6,%7,%8,%9").arg(P.selC).arg(P.selC >= 0 && size_t(P.selC) < P.c.size() ? P.c[size_t(P.selC)].div : 0)
-      .arg(P.selC >= 0 && size_t(P.selC) < P.c.size() ? QChar(P.c[size_t(P.selC)].mode) : QChar(0x2d)).arg(P.c.size()).arg(P.toDense).arg(P.triFan).arg(P.zoneChoice).arg(P.F.size()).arg(P.note) + QChar(P.kind) + QString::number(P.stripAcross) + QString("|o%1,%2").arg(P.ordering).arg(P.order.size()); }
+      .arg(P.selC >= 0 && size_t(P.selC) < P.c.size() ? QChar(P.c[size_t(P.selC)].mode) : QChar(0x2d)).arg(P.c.size()).arg(P.toDense).arg(P.triFan).arg(P.zoneChoice).arg(P.F.size()).arg(P.note) + QChar(P.kind) + QString::number(P.stripAcross) + QString("|o%1,%2").arg(P.ordering).arg(P.order.size()) + (P.tubeFollow ? "F" : "E"); }
   if (tool == "tlobe") { const int m = vp_->lobeTarget(); psig = QString("|l%1,%2,%3").arg(m).arg(m >= 0 ? vp_->lobeActive(m) : 0).arg(m >= 0 ? vp_->scene()->item(m)->raw.value("lobeF").toString().size() : 0); if (m >= 0) for (const QString& n : vp_->lobeNames(m)) psig += "," + n; if (m >= 0) { psig += vp_->lobeGhostInfo() + QString("|%1").arg(int(vp_->lb_.gh.size())); for (const QJsonValue& x : vp_->scene()->item(m)->raw.value("lobeFlip").toArray()) psig += "f" + QString::number(x.toInt()); } psig += vp_->lb_.ghost ? "G" : "-"; }
   if (tool == "tnormals") psig += "|n" + vp_->ttools.normMode;      // (Face: the Nose slider in place of Smoothness)
   if (tool == "tchain") psig += "|a" + vp_->ttools.chainAnchor;       // (the anchor-move choice lit)
@@ -1283,14 +1283,17 @@ void TopoTools::buildOptions() {
     connect(rs, &QCheckBox::toggled, this, [vp, saved](bool x) { vp->tset.relaxStars = x; saved(); }); L->addWidget(rs);
     auto* ba = check(tr("All meshes"), S.brushAll, tr("Off — only the active mesh is touched; on — every visible mesh under the brush"));
     connect(ba, &QCheckBox::toggled, this, [vp, saved](bool x) { vp->tset.brushAll = x; saved(); }); L->addWidget(ba);
+    auto* bc = check(tr("Connected only"), S.brushConn, tr("Only what is joined by edges to the point under the brush's centre, within the circle — a finger next to a finger, a lip over a lip stay where they are (as ZBrush's Move Topological)"));
+    connect(bc, &QCheckBox::toggled, this, [vp, saved](bool x) { vp->tset.brushConn = x; saved(); }); L->addWidget(bc);
     head(tr("LMB does"));
-    choices({{"move", tr("Move")}, {"smooth", tr("Smooth")}, {"relax", tr("Relax")}, {"inflate", tr("Inflate")}, {"shrink", tr("Shrink")}}, S.brushKind, [vp, saved](const QString& k) { vp->tset.brushKind = k; saved(); },
-            tr("What LMB does; RMB — the same along the normals"));
+    choices({{"move", tr("Move")}, {"movetopo", tr("Move Topological")}, {"smooth", tr("Smooth")}, {"relax", tr("Relax")}, {"inflate", tr("Inflate")}, {"shrink", tr("Shrink")}, {"pinch", tr("Pinch")},
+             {"standard", tr("Standard")}, {"dam", tr("DamStandard")}, {"anchors", tr("Anchors")}}, S.brushKind, [vp, saved](const QString& k) { vp->tset.brushKind = k; saved(); },
+            tr("What LMB does; RMB — the same along the normals. Move Topological — only what is joined to the point under the centre. Standard — raises the patch, DamStandard — a crease. Anchors — a click puts the point, a drag turns what is under the circle round it (a finger at its knuckle)"));
     // (the mode a held key gives lit while it is held — Shift: Smooth, Shift+Ctrl: Relax, Ctrl: Move (along the normals) —
     //  one button, the picked one back when it is let go. The keys read from the system itself: Ctrl+Shift is Windows' layout
     //  switch — Qt's own reading missed the Shift then, and Ctrl's two buttons were left lit)
     if (QWidget* kw = L->itemAt(L->count() - 1)->widget()) {
-      const auto bs = kw->findChildren<QPushButton*>(QString(), Qt::FindDirectChildrenOnly); const QStringList keys{"move", "smooth", "relax", "inflate", "shrink"};
+      const auto bs = kw->findChildren<QPushButton*>(QString(), Qt::FindDirectChildrenOnly); const QStringList keys{"move", "movetopo", "smooth", "relax", "inflate", "shrink", "pinch", "standard", "dam", "anchors"};
       if (bs.size() == keys.size()) { auto* tm = new QTimer(kw); tm->setInterval(60);
         connect(tm, &QTimer::timeout, kw, [bs, keys, vp] {
 #ifdef Q_OS_WIN
@@ -1434,8 +1437,16 @@ void TopoTools::buildModelOptions(QVBoxLayout* L) {
   if (tool == "tpatch") {
     auto& P = vp->pt_; vp->patchBuild();
     head(tr("PatchTool"));
-    choices({{"p", tr("Patch")}, {"l", tr("Loft")}, {"s", tr("Strip")}}, QString(QChar(P.kind)), [vp](const QString& k) { vp->pt_.kind = k.at(0).toLatin1(); vp->patchChanged(); }, false,
-            tr("Patch — the zones the curves close (with each other or the mesh's rim) filled; Loft — a surface through the curves in turn (a curve drawn between two — a section between them; the wheel over a span — its rows); Strip — each curve the middle of a band"));
+    choices({{"p", tr("Patch")}, {"l", tr("Loft")}, {"s", tr("Strip")}, {"t", tr("Tube")}}, QString(QChar(P.kind)), [vp](const QString& k) { vp->pt_.kind = k.at(0).toLatin1(); vp->patchChanged(); }, false,
+            tr("Patch — the zones the curves close (with each other or the mesh's rim) filled; Loft — a surface through the curves in turn (a curve drawn between two — a section between them; the wheel over a span — its rows); Strip — each curve the middle of a band; "
+               "Tube — loops round a limb or a lock between two rings (Shift + drag across it — a ring; a ring on the mesh's open rim joins it): a curve from ring to ring — the seam, where each loop starts, its edges the loops along; more such curves — guides. The wheel over a ring — the edges round, over the tube — the loops along"));
+    if (P.kind == 't') {   // (how the loops lie: a dropdown — the explanation in its tooltip)
+      auto* fm = new QComboBox; fm->setFocusPolicy(Qt::NoFocus); fm->addItem(tr("Loops follow the guides")); fm->addItem(tr("Even loops, shape only")); fm->setCurrentIndex(P.tubeFollow ? 0 : 1);
+      fm->setItemData(0, tr("Each loop tilted to pass through the seam and the guides at its share of their length — they set how the loops run"), Qt::ToolTipRole);
+      fm->setItemData(1, tr("The loops square to the tube's axis, evenly along it — the seam and the guides only bend the axis"), Qt::ToolTipRole);
+      fm->setToolTip(tr("How the loops between the rings lie"));
+      connect(fm, &QComboBox::activated, this, [vp](int i) { vp->pt_.tubeFollow = i == 0; vp->patchChanged(); }); L->addWidget(fm);
+    }
     if (P.kind == 's') {
       slider(tr("Strip width, cm"), 0.01, 50, 0.01, P.stripW, [](double x) { return QString::number(x, 'g', 3); }, [vp](double x) { vp->pt_.stripW = x; vp->patchTouch(); }, false, tr("How wide the band is — the curve its middle"));
       slider(tr("Across"), 1, 16, 1, P.stripAcross, whole, [vp](double x) { vp->pt_.stripAcross = int(std::lround(x)); vp->patchTouch(); }, false, tr("Polygons across the band"));
@@ -1545,7 +1556,7 @@ void TopoTools::buildModelOptions(QVBoxLayout* L) {
   } else if (tool == "tbevel") {
     head(tr("Bevel / Extrude"));
     slider(tr("Offset"), -50, 50, 0.01, T.bevOffset, num, [vp](double x) { vp->ttools.bevOffset = x; }, true, tr("How far the polygons go out — below 0: in (a pocket); drag sideways in the viewport too"));
-    slider(tr("Bevel"), 0, 20, 0.01, T.bevBevel, num, [vp](double x) { vp->ttools.bevBevel = x; }, true, tr("The top's rim rounded off by this much"));
+    slider(tr("Bevel"), 0, 20, 0.01, T.bevBevel, num, [vp](double x) { vp->ttools.bevBevel = x; }, true, tr("Polygons: the top's rim rounded off by this much · Edges: the width of the new loop (Subdivision splits it)"));
     slider(tr("Subdivision"), 1, 16, 1, T.bevSeg, whole, [vp](double x) { vp->ttools.bevSeg = int(std::lround(x)); }, true);
     head(tr("Caps"));
     box(tr("Top cap"), T.bevTop, [vp](bool x) { vp->ttools.bevTop = x; }, true, tr("The moved polygons kept (off: an open tube)"));
@@ -2479,15 +2490,17 @@ void topoMeshProps(QVBoxLayout* v, Viewport* vp, Scene* sc, int id) {
   if (foldSec(v, vp, "disp", QObject::tr("Display"))) {
     const std::vector<int> D = meshTargets(vp, id);   // (every selected mesh, when this one is among them)
 
-    const bool wireOn = (m->raw.contains("twire") ? m->raw.value("twire").toBool(false) : (!m->raw.value("tref").toBool() && (!baseOf(*m) || baseOf(*m)->faceCount() < 300000))), hasUV = looks::hasUV(*m);
+    // (07.12: the mesh's own wire — lit only when switched on here, in every room; off, the views' and the Display's Wire decide. The
+    //  button lit by a default "on" showed a wire that was never drawn)
+    const bool wireOn = m->raw.value("twire").toBool(false), hasUV = looks::hasUV(*m);
     const bool texOn = hasUV && looks::lookOf(*m).value("tex").toBool(), matOn = m->raw.value("mat").isObject() && !m->raw.value("matOff").toBool();
     { auto* tr = new SliderRow(QObject::tr("Transparency"), 0, (wireOn || vp->showWire) ? 1.0 : 0.9, 0.05, 1 - std::clamp(m->raw.value("meshOp").toDouble(1.0), (wireOn || vp->showWire) ? 0.0 : 0.1, 1.0), [](double x) { return QString::number(int(std::lround(x * 100))) + "%"; });   // (the high-poly seen through while the retopology is built — never all the way)
-      tr->setTip(QObject::tr("See through this mesh (the Topology room) — up to 90%, so it never disappears; with its wireframe on — all the way: only the wire stays")); tr->setReset(0);
+      tr->setTip(QObject::tr("See through this mesh — up to 90%, so it never disappears; with its wireframe on — all the way: only the wire stays")); tr->setReset(0);
       QObject::connect(tr, &SliderRow::changed, vp, [vp, D](double x) { for (int t : D) if (Item* it = vp->scene()->item(t)) { if (x < 0.005) it->raw.remove("meshOp"); else it->raw.insert("meshOp", 1 - std::clamp(x, 0.0, 1.0)); } vp->requestUpdate(); });
       QObject::connect(tr, &SliderRow::released, vp, [vp](double) { vp->runEdit([](Scene&, Selection&, const CurveCache&) { return QString(); }, false); });
       v->addWidget(tr); }
-    auto* wb = picBtn(ui::icon("disp_wire"), QObject::tr("Wireframe: the mesh's edges over it (👁 Display → Wire switches all of them)"), wireOn);
-    QObject::connect(wb, &QPushButton::clicked, vp, [vp, D, wireOn] { rawEditAll(vp, D, [wireOn](QJsonObject& r) { r.insert("twire", !wireOn); }); });   // (its own switch either way: on by default)
+    auto* wb = picBtn(ui::icon("disp_wire"), QObject::tr("Wireframe: this mesh's edges over it, in every room and view — off, the views' and the Display's Wire decide"), wireOn);
+    QObject::connect(wb, &QPushButton::clicked, vp, [vp, D, wireOn] { rawEditAll(vp, D, [wireOn](QJsonObject& r) { if (wireOn) r.remove("twire"); else r.insert("twire", true); }); });   // (on — its own; off — the views decide)
     auto* tb = picBtn(ui::icon("disp_tex"), hasUV ? QObject::tr("Textures: the mesh's texture maps — double click or RMB: the textures' manager (colour / opacity maps of every material, the folder)")
                                                   : QObject::tr("Textures — no UVs in the file, no textures"), texOn);
     tb->setEnabled(hasUV);

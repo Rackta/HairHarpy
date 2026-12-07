@@ -1,6 +1,9 @@
 #version 450
 // HairHarpy Toon's outline (the inverted hull): the mesh pushed out along its normals by the width in screen pixels (times the Outline
 // width map), its back faces drawn in the line's colour (front faces culled). pc.params.yz — the pane's size in pixels.
+// (06.12: the video's "silhouette hull" — only the silhouette's vertices moved, front faces, so the line runs into the joins — was tried
+//  over this hull on Miku and taken out the same day: moved or not vertex by vertex, its band changed width from one vertex to the next
+//  on a lock — thick torn pieces next to the hull's thin line; the author, on a flat grey picture: "the outline must not be torn")
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inUV;
@@ -19,7 +22,9 @@ layout(push_constant) uniform PC {
 void main() {
   float w = PB.v[17].w;
   if (PB.v[16].y > 0.5) w *= textureLod(tOutline, inUV, 0.0).r;
-  if (PB.v[18].x < 0.5 || w <= 0.0 || (dot(inNormal, inNormal) < 1e-12 && dot(inOutline, inOutline) < 1e-12)) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }   // (off: behind the far plane — nothing drawn)
+  // (06.12: a part switched to the screen outline (P[13].w) is drawn by outline_comp.frag where it runs — pc.params.w's 128 — not here)
+  const bool screenHere = mod(floor(pc.params.w / 128.0), 2.0) > 0.5 && PB.v[13].w > 0.5;
+  if (PB.v[18].x < 0.5 || screenHere || w <= 0.0 || (dot(inNormal, inNormal) < 1e-12 && dot(inOutline, inOutline) < 1e-12)) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }   // (off: behind the far plane — nothing drawn)
   // (the hull a little farther from the eye than the surface — 0.2 % of the distance, about the line's own width: pushed on the screen
   //  only, it lay at the surface's very depth, and on an open mesh seen from inside — a sleeve — its back faces fought the cloth there
   //  triangle by triangle in the line's dark colour. Behind it now; past the silhouette the line is seen as before)

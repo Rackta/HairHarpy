@@ -72,6 +72,7 @@ public:
     if (e != exact_.end()) return *e;
     const auto a = any_.find(src); return a != any_.end() ? *a : QString();   // (the same English in another context: its translation)
   }
+  const QHash<QString, QString>& bySource() const { return any_; }   // (the English → its translation, whatever the context)
 private:
   QHash<QString, QString> exact_, any_;
 };
@@ -92,6 +93,16 @@ QString nativeName(const QString& code) {
   return n.left(1).toUpper() + n.mid(1);
 }
 }  // namespace
+
+// (07.12) the English strings of the program and their translation into a language: the volunteer's .ts, else the built-in one
+QHash<QString, QString> phrases(const QString& code) {
+  if (code.isEmpty() || code == "en") return {};
+  for (const QString& path : {userFile(code, "ts"), QString(":/i18n/src/hairharpy_%1.ts").arg(code)}) {
+    if (!QFile::exists(path)) continue;
+    TsTranslator t; if (t.read(path)) return t.bySource();
+  }
+  return {};
+}
 
 QString userDir() {   // (HM_TRANSLATIONS_DIR: another folder for one run — checks that must not touch the user's Documents)
   if (qEnvironmentVariableIsSet("HM_TRANSLATIONS_DIR")) return qEnvironmentVariable("HM_TRANSLATIONS_DIR");

@@ -42,6 +42,7 @@ public static class HHToonImporter
                 if (i >= 22 && i <= 24) v.x = -v.x;   // (the head's forward / right / up: Unity's FBX import mirrors X, the vectors with it)
                 m.SetVector("_P" + i.ToString("00"), v);
             }
+            m.SetFloat("_HHObjectId", p.objectId + 1);   // (the screen outline tells the objects apart: a strand lying on the head gets its line)
             setMaps.TryGetValue(string.IsNullOrEmpty(p.maps) ? p.set : p.maps, out var maps);
             for (int s = 0; s < lib.slots.Length && s < Props.Length; s++)
             {

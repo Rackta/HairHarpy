@@ -586,7 +586,7 @@ QString Viewport::tRelaxMesh() {
   if (!eachBusy_ && uvMulti()) return tEachMesh([&] { return tRelaxMesh(); }, true);   // (several meshes picked: done on each — on its own picks, or on the whole of it)
   const int m = topoMesh(); Item* it = m >= 0 ? scene_->item(m) : nullptr; if (!it) return "!";
   const PolyMesh& B = *baseOf(*it); auto T = topo::ttopo(baseSp(*it)); std::vector<int> vs = topoMode == "object" ? std::vector<int>{} : tSelVerts(m);
-  if (vs.empty()) { vs.resize(B.pos.size()); std::iota(vs.begin(), vs.end(), 0); }
+  if (vs.empty()) { vs = tShownVerts(*it, B); if (vs.empty()) { ui::toast(tr("Every polygon is hidden — nothing to relax")); return "!"; } }   // (06.12 rec: nothing picked — the polygons shown; the hidden hands stay)
   topo::Bvh surf; std::vector<uint32_t> tris; for (int f = 0; f < B.faceCount(); f++) { const int s = B.faceStart[size_t(f)]; for (int k = s + 1; k + 1 < B.faceStart[size_t(f) + 1]; k++) { tris.push_back(uint32_t(B.faceVerts[size_t(s)])); tris.push_back(uint32_t(B.faceVerts[size_t(k)])); tris.push_back(uint32_t(B.faceVerts[size_t(k + 1)])); } }
   surf.build(B.pos, tris);
   std::vector<char> rim(B.pos.size(), 0); for (int e = 0; e < T->ne; e++) if (T->ef1[size_t(e)] < 0) rim[size_t(T->ea[size_t(e)])] = rim[size_t(T->eb[size_t(e)])] = 1;
@@ -597,11 +597,29 @@ QString Viewport::tRelaxMesh() {
   if (topoMode == "edge" || topoMode == "vert") { std::set<int> s(vs.begin(), vs.end());
     for (int v : vs) if (rim[size_t(v)] && rimNb[size_t(v)].size() == 2 && s.count(rimNb[size_t(v)][0]) && s.count(rimNb[size_t(v)][1])) rimMove[size_t(v)] = 1; }
   const auto A = adjOf(B); std::vector<Vec3> P = B.pos;
+  // (06.12 rec, the author: "why after Relax did it stop sticking to the reference mesh?" — each Relax laid the vertices back on the
+  //  mesh's own surface, which sinks a little every time; with Snap on and references shown they go onto the references, as the
+  //  Snap button puts them)
+  std::vector<std::shared_ptr<const topo::Bvh>> refs;
+  if (tset.snap) for (auto& [id, t] : scene_->items) if (id != m && t.type == ItemType::IMesh && t.poly && scene_->isVisible(t) && !t.headTag) if (auto b = bvhSurf(id)) refs.push_back(b);
+  const Affine RM = meshmods::meshMatrix(*scene_, *it), RMi = RM.inverse();
+  auto onSurf = [&](Vec3 p) { if (!refs.empty()) { const Vec3 w = RM.apply(p); double bd = 1e300; Vec3 best = w;
+      for (auto& b : refs) { double d; auto q = b->closest(w, nullptr, &d); if (q && d < bd) { bd = d; best = *q; } } return RMi.apply(best); }
+    double d; if (auto q = surf.closest(p, nullptr, &d)) p = *q; return p; };
   for (int it2 = 0; it2 < 12; it2++) { std::vector<Vec3> Q = P;
-    for (int v : vs) if (rimMove[size_t(v)]) { const Vec3 c = (P[size_t(rimNb[size_t(v)][0])] + P[size_t(rimNb[size_t(v)][1])]) * 0.5; Vec3 p = P[size_t(v)] + (c - P[size_t(v)]) * 0.5; double d; if (auto q = surf.closest(p, nullptr, &d)) p = *q; Q[size_t(v)] = p; }
+    for (int v : vs) if (rimMove[size_t(v)]) { const Vec3 c = (P[size_t(rimNb[size_t(v)][0])] + P[size_t(rimNb[size_t(v)][1])]) * 0.5; Q[size_t(v)] = onSurf(P[size_t(v)] + (c - P[size_t(v)]) * 0.5); }
     for (int v : vs) { if (rim[size_t(v)] || A[size_t(v)].empty()) continue; Vec3 c; for (int w : A[size_t(v)]) c += P[size_t(w)]; c = c * (1.0 / double(A[size_t(v)].size()));
-      Vec3 p = P[size_t(v)] + (c - P[size_t(v)]) * 0.5; double d; if (auto q = surf.closest(p, nullptr, &d)) p = *q; Q[size_t(v)] = p; }
+      Q[size_t(v)] = onSurf(P[size_t(v)] + (c - P[size_t(v)]) * 0.5); }
     P = Q; }
+  // (06.12 rec: every Ctrl+R with Symmetry on made the halves differ more — each side relaxed onto its own side of the reference; now
+  //  one of each twin pair relaxed, the other its mirror, a point on the plane kept on it)
+  if (tset.sym) { const SymSet S = symSet(m, B.pos); const std::vector<int> tw = S.pr.empty() ? std::vector<int>(B.pos.size(), -1) : S.pr.front(); std::vector<int> half;
+    for (int v : vs) { const int w = size_t(v) < tw.size() ? tw[size_t(v)] : -1; if (w < 0 || w == v || v < w) half.push_back(v); }
+    symApply(S, P, half, B.pos);
+    // (a vertex on the plane — the middle line: kept on it; relaxed it drifted off to one side, and the polygons along the middle lost their twins)
+    if (!S.radial) for (int v : vs) { bool on = size_t(v) < tw.size() && tw[size_t(v)] == v;
+        if (!on) for (auto& [c, n] : S.planes) if (std::abs((B.pos[size_t(v)] - c).dot(n)) < S.tol) on = true;
+        if (on) for (auto& [c, n] : S.planes) if (std::abs((B.pos[size_t(v)] - c).dot(n)) < S.tol) P[size_t(v)] = P[size_t(v)] - n * (P[size_t(v)] - c).dot(n); } }
   topoLive(m, P); topoWrite(m, baseSp(*it)); scene_->revision++; commit(false); emit topoState();
   const QString msg = tr("Relaxed: %1 vert%2").arg(vs.size()).arg(vs.size() == 1 ? "ex" : "ices"); ui::toast(msg); return msg;
 }
@@ -632,6 +650,16 @@ QString Viewport::tCollapseEdges() {
   return ttDone(m, E, B, tr("Collapsed: %1 edge%2 → %3 vert%4").arg(es.size()).arg(es.size() == 1 ? "" : hm::pl("s")).arg(grp.size()).arg(grp.size() == 1 ? "ex" : "ices"), tKey() == 'v' ? 'v' : 0, keep);   // (the mode stays: from edges or polygons — no switch to vertices)
 }
 
+// the vertices of the polygons shown — a hidden polygroup's own ones left out (a command with nothing picked works on what is seen)
+std::vector<int> Viewport::tShownVerts(const Item& it, const PolyMesh& B) const {
+  std::vector<int> vs; const std::vector<char> hidF = meshmods::hiddenFaces(it, B);
+  if (hidF.empty()) { vs.resize(B.pos.size()); std::iota(vs.begin(), vs.end(), 0); return vs; }
+  std::vector<char> on(B.pos.size(), 0);
+  for (int f = 0; f < B.faceCount(); f++) if (size_t(f) >= hidF.size() || !hidF[size_t(f)]) for (int k = B.faceStart[size_t(f)]; k < B.faceStart[size_t(f) + 1]; k++) on[size_t(B.faceVerts[size_t(k)])] = 1;
+  for (size_t v = 0; v < on.size(); v++) if (on[v]) vs.push_back(int(v));
+  return vs;
+}
+
 QString Viewport::tSnapToGeom() {
   if (!eachBusy_ && uvMulti()) return tEachMesh([&] { return tSnapToGeom(); }, true);   // (several meshes picked: done on each — on its own picks, or on the whole of it)
   const int m = topoMesh(); Item* it = m >= 0 ? scene_->item(m) : nullptr; if (!it) return "!";
@@ -642,7 +670,7 @@ QString Viewport::tSnapToGeom() {
   if (!refs) for (auto& [id, t] : scene_->items) if (id != m && t.type == ItemType::IMesh && t.poly && scene_->isVisible(t)) if (auto b = bvhSurf(id)) tg.push_back(b);
   if (tg.empty()) { ui::toast(tr("No reference geometry to snap to — mark a mesh as a reference (its settings)")); return "!"; }
   std::vector<int> vs = topoMode == "object" ? std::vector<int>{} : tSelVerts(m); const PolyMesh& B = *baseOf(*it);
-  if (vs.empty()) { vs.resize(B.pos.size()); std::iota(vs.begin(), vs.end(), 0); }
+  if (vs.empty()) { vs = tShownVerts(*it, B); if (vs.empty()) { ui::toast(tr("Every polygon is hidden — nothing to snap")); return "!"; } }   // (06.12 rec: nothing picked — the polygons shown; the hidden hands stay as they are)
   const Affine M = meshmods::meshMatrix(*scene_, *it), Mi = M.inverse(); std::vector<Vec3> P = B.pos;
   // (a vertex in sight — on the screen, the references' first surface along its ray turned to the camera and not well in
   // front of it (within about an edge): onto that surface, as the view sees it; any other — the back, hidden by the

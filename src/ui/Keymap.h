@@ -112,6 +112,7 @@ class HotkeyDialog : public QDialog {
   Q_OBJECT
 public:
   explicit HotkeyDialog(QWidget* parent);
+  bool capturing() const { return !capture_.isEmpty(); }   // (a new key being pressed: no other use takes it — F1's translation)
 signals:
   void message(const QString& text);
 protected:

@@ -40,8 +40,8 @@ void Viewport::loadTopoPrefs() {
   tset.gzFree = s.value("gzFree").toBool(); tset.gzStep = std::clamp(s.value("gzStep").toDouble(1), 0.001, 1000.0); tset.gzWhat = s.value("gzWhat").toString() == "each" ? "each" : "all"; tset.gzSlide = s.value("gzSlide").toBool(); { QString x = s.value("alAxis").toString("x"); tset.alAxis = QStringList{"x", "y", "z", "xy", "yz", "xz"}.contains(x) ? x : "x"; }
   { QString x = s.value("alTo").toString("sel"); tset.alTo = QStringList{"sel", "normal", "view", "world"}.contains(x) ? x : "sel"; }   // (the old To the vertex / Along the edges — The selection)
   { QString b = s.value("brushMode").toString("screen"); tset.brushMode = b == "surface" || b == "topo" ? b : "screen"; }
-  tset.brushStr = std::clamp(s.value("brushStr").toDouble(0.5), 0.02, 1.0); tset.relaxStars = s.value("relaxStars").toBool(true); tset.brushAll = s.value("brushAll").toBool();
-  { QString k = s.value("brushKind").toString("move"); tset.brushKind = k == "smooth" || k == "relax" || k == "inflate" || k == "shrink" ? k : "move"; }
+  tset.brushStr = std::clamp(s.value("brushStr").toDouble(0.5), 0.02, 1.0); tset.relaxStars = s.value("relaxStars").toBool(true); tset.brushAll = s.value("brushAll").toBool(); tset.brushConn = s.value("brushConn").toBool();
+  { QString k = s.value("brushKind").toString("move"); tset.brushKind = QStringList{"smooth", "relax", "inflate", "shrink", "movetopo", "pinch", "standard", "dam", "anchors"}.contains(k) ? k : "move"; }
   tset.soft = s.value("soft").toBool(); tset.softR = std::clamp(s.value("softR").toDouble(2), 0.01, 1e5); tset.softMode = s.value("softMode").toString() == "volume" ? "volume" : "surface";
   symo.fromJson(QJsonDocument::fromJson(QSettings().value("topo/symmetry").toByteArray()).object());
   QJsonObject uo = QJsonDocument::fromJson(st.value("topo/uv").toByteArray()).object();
@@ -57,7 +57,7 @@ void Viewport::saveTopoPrefs() const {
   QSettings st;
   st.setValue("topo/set", QJsonDocument(QJsonObject{{"fillMode", tset.fillMode}, {"snap", tset.snap}, {"esnap", tset.esnap}, {"esnapMode", tset.esnapMode}, {"esnapPx", tset.esnapPx}, {"sym", tset.sym}, {"uv", tset.uv}, {"keepUv", tset.keepUv}, {"selThrough", tset.selThrough}, {"selTool", tset.selTool},
                                                        {"loopStopSel", tset.loopStopSel}, {"loopStopNgon", tset.loopStopNgon}, {"loopStopTri", tset.loopStopTri}, {"loopStopSeam", tset.loopStopSeam}, {"loopStopCrease", tset.loopStopCrease}, {"soft", tset.soft}, {"softR", tset.softR}, {"softMode", tset.softMode},
-                                                       {"gzOrient", tset.gzOrient == "custom" ? QString("world") : tset.gzOrient}, {"gzFree", tset.gzFree}, {"gzStep", tset.gzStep}, {"gzWhat", tset.gzWhat}, {"gzSlide", tset.gzSlide}, {"alAxis", tset.alAxis}, {"alTo", tset.alTo}, {"brushMode", tset.brushMode}, {"brushStr", tset.brushStr}, {"relaxStars", tset.relaxStars}, {"brushAll", tset.brushAll}, {"brushKind", tset.brushKind}}).toJson(QJsonDocument::Compact));
+                                                       {"gzOrient", tset.gzOrient == "custom" ? QString("world") : tset.gzOrient}, {"gzFree", tset.gzFree}, {"gzStep", tset.gzStep}, {"gzWhat", tset.gzWhat}, {"gzSlide", tset.gzSlide}, {"alAxis", tset.alAxis}, {"alTo", tset.alTo}, {"brushMode", tset.brushMode}, {"brushStr", tset.brushStr}, {"relaxStars", tset.relaxStars}, {"brushAll", tset.brushAll}, {"brushConn", tset.brushConn}, {"brushKind", tset.brushKind}}).toJson(QJsonDocument::Compact));
   st.setValue("topo/symmetry", QJsonDocument(symo.toJson()).toJson(QJsonDocument::Compact));   // (Symmetry's settings — both rooms)
   st.setValue("topo/disp", QJsonDocument(QJsonObject{{"unlit", tdisp.unlit}, {"noTex", tdisp.noTex}, {"op", tdisp.op}, {"pdo", tdisp.pdo}, {"pdoOn", tdisp.pdoOn}}).toJson(QJsonDocument::Compact));
   st.setValue("topo/snapMask", QJsonDocument(QJsonObject{{"cover", smo.cover}, {"show", smo.show}, {"thru", smo.thru}, {"lasso", smo.lasso}, {"dist", smo.dist}}).toJson(QJsonDocument::Compact));
@@ -685,8 +685,10 @@ void Viewport::ttSet(TtTarget& t, int r, int c, double v) {
     if (tlocal) { const Affine G = meshFrame(t.m), Gi = G.inverse(); M = Affine::mul(Gi, M); Mi = Affine::mul(Mi, G); }   // (Local: worked in the gizmo's frame — then back)
     if (r == 2) {
       // the size: the selection scaled along that world axis about its box's middle (0 — flattened onto that plane)
-      double lo = 1e300, hi = -1e300; for (int vv : t.verts) { double x = M.apply(t.cbase[size_t(vv)])[c]; lo = std::min(lo, x); hi = std::max(hi, x); }
-      double size = hi - lo, mid = (lo + hi) / 2; if (size < 1e-9) return;   // (already flat: there's nothing to stretch)
+      // (07.12 rec: about the selection's centre the P cells show — the vertices' middle —, not its box's middle: P = 0, then
+      //  S = 0 left the loop flat a hair off 0, the two cells' points apart)
+      double lo = 1e300, hi = -1e300, sum = 0; for (int vv : t.verts) { double x = M.apply(t.cbase[size_t(vv)])[c]; lo = std::min(lo, x); hi = std::max(hi, x); sum += x; }
+      double size = hi - lo, mid = sum / double(t.verts.size()); if (size < 1e-9) return;   // (already flat: there's nothing to stretch)
       double f = std::max(0.0, v * k) / size;
       for (int vv : t.verts) { Vec3 w = M.apply(P[size_t(vv)]), wb = M.apply(t.cbase[size_t(vv)]); double nx = mid + (wb[c] - mid) * f; w = Vec3(c == 0 ? nx : w.x, c == 1 ? nx : w.y, c == 2 ? nx : w.z); P[size_t(vv)] = Mi.apply(w); }
     } else {

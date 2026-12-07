@@ -607,16 +607,17 @@ public:
     QJsonObject toJson() const; void fromJson(const QJsonObject& o); } symo;
   struct SymSet { std::vector<Affine> T; std::vector<std::vector<int>> pr; std::vector<std::pair<Vec3, Vec3>> planes; bool radial = false; Vec3 axC, axN; double tol = 1; };   // (each mirror / turn, each vertex's twin under it; the planes: point, normal — the mesh's own space)
   SymSet symSet(int m, const std::vector<Vec3>& base) const;
-  std::vector<int> symFirstPairs(int m, const std::vector<Vec3>& base) const;   // (the first mirror's twins — one partner)
+  std::vector<int> symFirstPairs(int m, const std::vector<Vec3>& base) const;
+  std::vector<int> tShownVerts(const Item& it, const PolyMesh& B) const;   // (the shown polygons' vertices — nothing picked: what a command works on)   // (the first mirror's twins — one partner)
   void symApply(const SymSet& S, std::vector<Vec3>& P, const std::vector<int>& moved, const std::vector<Vec3>& base) const;
-  struct SymCache { QByteArray key; SymSet S; }; mutable SymCache symCache_;
+  struct SymCache { QByteArray key, keyDrag; SymSet S; }; mutable SymCache symCache_;   // (keyDrag: the mesh, its size, the settings — held through a drag)
   void symChanged();                                     // (a setting changed: found again, drawn again, kept)
   struct TSet { bool snap = false, sym = false, uv = false, keepUv = false, selThrough = false; QString selTool = "cursor"; QString fillMode = "normal";   /* "normal" or a mix joined by +: shell hard crease group */
                 bool esnap = false; QString esnapMode = "vert"; double esnapPx = 14;   // (the element snap: what is dragged — the element taken hold of — onto a vertex / an edge / a polygon / the view's grid within esnapPx)
                 bool loopStopSel = false, loopStopNgon = false, loopStopTri = false, loopStopSeam = false, loopStopCrease = false, soft = false; double softR = 2; QString softMode = "surface";
                 // (the gizmo's axes: world, local, normal, camera, custom; the move brush: screen, surface, topo — the
                 // object under its centre / the selection only; its smoothing strength; relax: the stars kept even)
-                QString gzOrient = "world", brushMode = "screen"; double brushStr = 0.5; bool relaxStars = true; bool brushAll = false;   // (brushAll: every visible mesh under it — else only the active one)
+                QString gzOrient = "world", brushMode = "screen"; double brushStr = 0.5; bool relaxStars = true; bool brushAll = false; bool brushConn = false;   // (brushAll: every visible mesh under it — else only the active one)
                 bool gzFree = false; double gzStep = 1; QString alAxis = "x", alTo = "sel";   // (the gizmo: a drag moves the gizmo itself; gzStep: its Shift step when moving, cm; Align: which axis / plane, to what)
                 QString gzWhat = "all"; bool gzSlide = false;   // (the gizmo moves the selection as one / each component about its own centre (and normal); Move slides along the edges — in parallel)
                 QString brushKind = "move"; } tset;                // (what LMB does with the brush: move / smooth / relax / inflate / shrink)
@@ -636,7 +637,7 @@ public:
                 bool any() const { return ngons || open || nonPlanar || nonManifold || interior || hard || doubles || asym; } } insp;
   void loadInspect();
   void inspChanged();                                    // (kept, drawn anew)
-  struct InspC { const PolyMesh* key = nullptr; const PolyMesh* shown = nullptr; double tol = -1; int heavy = 0;   // (heavy: which slow checks were made — 1 the double walls, 2 the interior)
+  struct InspC { const PolyMesh* key = nullptr; const PolyMesh* shown = nullptr; double tol = -1; int heavy = 0; bool heavyStale = false; int nf = -1, nv = -1;   // (heavy: which slow checks were made — 1 the double walls, 2 the interior; heavyStale: kept from before a drag, made again once it ends)
                 std::vector<int> ngons, nonPlanar, open, nonMan, interior, hard, doubles, asym; std::vector<Vec3> interiorPts, asymPts; };
   mutable std::map<int, InspC> inspC_;
   const InspC& inspOf(int m) const;
@@ -654,7 +655,9 @@ public:
   // (side: Symmetry on — the side of X the stroke is on; a vertex across it with a pair is left to the mirror)
   struct TBM { std::vector<Vec3> base, nrm; Affine M, Mi; std::vector<int> vs; std::vector<double> w; std::shared_ptr<const topo::Bvh> surf; std::vector<int> pairs; std::vector<std::array<float, 2>> uv0; int side = 0;
                bool offSide(int v) const { return side && size_t(v) < pairs.size() && pairs[size_t(v)] >= 0 && pairs[size_t(v)] != v && base[size_t(v)].x * side < -1e-9; } };
-  struct TBrushDrag { int kind = 0; Vec3 hit0, n, nC; QPointF p0; double Rw = 0; std::map<int, TBM> meshes; bool moved = false; bool alongN = false; } tb_;
+  struct TBrushDrag { int kind = 0; Vec3 hit0, n, nC; QPointF p0; double Rw = 0; std::map<int, TBM> meshes; bool moved = false; bool alongN = false; bool conn = false; int hitM = -1; } tb_;
+  // the Anchors mode's point: a click puts it, a drag turns what is under the circle round it
+  std::optional<Vec3> tbAnchor_;
   // (kind / radius / mesh forced: PolyPen's RMB smoothing; alongN — RMB: the stroke's moves along the normals: Move — each vertex
   // along its own normal, Smooth / Relax — only the part along the normal: the bumps flattened, nothing slides along the surface)
   void tbPress(const QPointF& mp, bool shift, bool ctrl, int kind = -1, double radPx = 0, int only = -1, bool alongN = false);
@@ -725,6 +728,11 @@ public:
     struct Step { std::vector<PatchCurve> c; int draw = -1, selC = -1, selA = -1; }; std::vector<Step> undo, redo; bool dragPushed = false;   // (Ctrl+Z / Ctrl+Y while it is in use: the curves' own steps)
     bool show = true; double fillOp = 0.14;                            // (the preview shown; its polygons' opacity — kept past a project opened)
     bool ordering = false; std::vector<int> order;                     // (Loft: the curves' order as clicked — ordering: the clicks set it now)
+    std::vector<Vec3> loose; bool looseNear = false;                  // (the curves' ends that meet nothing — no rim, no other curve: shown red; looseNear — one of them by the rim)
+    bool tubeFollow = true;                                            // (Tube: the loops tilted as the guides go — else even along the axis, across it)
+    std::vector<char> role;                                            // (Tube: each curve's part — r ring, s seam, g guide, 0 none)
+    std::map<std::pair<int, int>, int> tubeSeam;                       // (Tube: the seam of a pair of rings — the wheel over that tube sets its rows)
+    QString wheelTxt; int wheelRun = 0;                                // (the wheel's count shown by the pointer; the notches in quick succession — a bigger step)
   } pt_;
   void patchOrderClick(int c);                           // (Loft's order: curve c next — clicked again: it and the ones after it out)
   struct ViewLabel { QPointF p; QString text; QColor c; };   // (a word on the active window — logical px of the pane)
@@ -732,6 +740,7 @@ public:
   void patchChanged() { pt_.key.clear(); ttTouch(); emit topoState(); }
   void patchTouch() { pt_.key.clear(); ttTouch(); } void patchBuild(); void patchLoftStrip(); void patchLift(); bool patchSpanWheel(int steps);
   void setMouseAt(const QPointF& p) { mouse_ = p; }      // (the harness: where the pointer is taken to be)
+  bool patchWheelAt(const QPointF& p, int steps) { mouse_ = p; return patchWheel(steps); }   // (the harness: the wheel there)
   void patchRedetect();                                 // (Update: the zones found anew — Switch zone and the curves' picked modes back to automatic)
   QString patchCommit();                                 // (the preview made real: into the mesh being built, none — a new one)
   void patchDeleteCurve(); void patchDeleteAll();
@@ -764,7 +773,7 @@ public:
   int lobeSource() const;                                // (the mesh being built: the picked one, not the high-poly; else the last)
   bool lobeFlipped(int m, int k) const; void lobeFlip(int k);   // (lobe k's copy turned round)
   void lobeGhostBuild(); QString lobeGhostInfo(); QString lobeApply();
-  QString testShell(); QString testUvSelfSym(double du, double dv); QString testLobeCrev(double q); QString testLobeTemplate(int src, int k); QString testNearVerts(int m, double px); QString testMirrorNormals(int m); QString testMirrorHalf(); QString testPenSym(const QString& what, int a, int b); QString testReplace(double x, double r); QString testMoveSel(const Vec3& d); QString lastReplaceInfo_; QString testPenFill(const Vec3& a, const Vec3& at); QString testFreePoint(const QPointF& mp);   // (tests: screen points)
+  QString testShell(); QString testUvSelfSym(double du, double dv); QString testLobeCrev(double q); QString testLobeTemplate(int src, int k); QString testNearVerts(int m, double px); QString testVertScreen(int m, int v); QString lastDropInfo_; QString testMirrorNormals(int m); QString testMirrorHalf(); QString testPenSym(const QString& what, int a, int b); QString testReplace(double x, double r); QString testReplaceHalf(int sign); QString testMoveSel(const Vec3& d); QString lastReplaceInfo_; QString testPenFill(const Vec3& a, const Vec3& at); QString testFreePoint(const QPointF& mp);   // (tests: screen points)
   struct TTPt { int v = -1, ea = -1, eb = -1, anchor = -1; double t = 0; Vec3 w; };   // (a vertex / on the edge ea–eb at t / an anchor / free at w)
   void loadModelPrefs();
   void saveModelPrefs() const;
@@ -1355,6 +1364,10 @@ public:
   // icon by the wire's, "paneCull"), or the mesh's own ("cull" — its Display block); either culls it)
   std::array<bool, 4> paneCulls{};
   bool backCull(int itemId, int pane) const;
+  // (06.12: the silhouette — each view's own switch (the frame's icon by Flat, "paneSil"): every mesh one black, no light, no
+  // textures' colours, on a light ground; no grid, floor, axes, wire, reference planes, halos or outlines — the shape alone)
+  std::array<bool, 4> paneSils{};
+  bool paneSil(int i) const { return paneSils[size_t(i & 3)]; }
   int framesDrawn = 0, lodFrames = 0;                    // (checks: frames made, of them with a LOD shown)
   // the frame counter (the overlay's, top right): when the last frames were made, how long the last one took
   void noteFrame(double ms) { lastFrameMs = ms; frameAt_[size_t(frameHead_++ % frameAt_.size())] = QDateTime::currentMSecsSinceEpoch(); if (frameHook) frameHook(ms); }
@@ -1459,6 +1472,7 @@ private:
   SegBrush sb_;
   int segBraidSel() const;                               // the braid of segments whose braid / folder is selected (−1)
 public:
+  QString gzInfo();                                      // (checks: the gizmo's pivot / handle mode and the picked vertices' centre, world)
   std::vector<int> gizmoObjectsForCheck() const;   // (checks: the objects a move of the selection takes)
   struct SegSel { int braid = -1; std::vector<int> segs; };   // a braid's picked segments (the first — the one a shape is copied from)
   const SegSel& segSel() const { return segSel_; }
@@ -1643,6 +1657,18 @@ private:
   void patchDraw(TopoDraw& D); void patchOverlay(std::vector<Overlay>& out) const;
   std::optional<Vec3> patchSnap(const QPointF& mp, int skipCurve) const;   // (where a click puts an anchor: another curve's anchor, the built mesh's rim vertex, a curve, the surface)
   Vec3 patchOnRefs(const Vec3& p) const;                 // (onto the references' surface — the nearest point)
+  struct PatchRef { std::shared_ptr<const topo::Bvh> b, near; Affine M, Mi; bool space = false; };   // (a reference's hierarchy — space: a high-poly one's, in its file's space (M); near: a double one's outer wall)
+  std::vector<PatchRef> patchRefList() const;
+  mutable const std::vector<PatchRef>* ptRefs_ = nullptr;   // (while a build runs: its references' list, made once)
+  Vec3 patchNearRefs(const Vec3& p, Vec3& nrm) const;    // (the nearest point and the surface's normal there)
+  std::optional<std::pair<Vec3, Vec3>> patchRayRefs(const Vec3& o, const Vec3& d, double tmax) const;   // (a ray against the references only: the hit, its normal)
+  std::optional<std::pair<Vec3, Vec3>> patchSeen(const Vec3& p) const;   // (what the view sees of the references at p's place on the screen)
+  bool patchHidden(const Vec3& p, double tol) const;     // (a reference in front of p, more than tol before it)
+  struct RimChain { std::vector<int> v; bool closed = false; };
+  std::vector<RimChain> patchRimChains(int tm) const;    // (the built mesh's open rim, walked into chains — closed loops and open runs)
+  void patchTube();                                      // (Tube: rings, a seam, guides — loops between the rings)
+  int patchWheelStep(int steps);                         // (a wheel notch's step: bigger in a quick run of them)
+  void patchSym();                                       // (Symmetry on: the preview made symmetric — across the plane, or mirrored onto the other side)
   std::vector<Vec3> patchSample(const std::vector<Vec3>& anchors, const std::vector<Vec3>& prevA = {}, const std::vector<Vec3>& prevL = {}) const;   // (a curve laid on what the view sees under it; the spans whose anchors are as they were (prevA, laid prevL) kept as laid then)
   int patchTarget() const;                               // (the mesh being built: picked, not a reference)
   void patchJoinAsk(int c);                              // (an end of curve c on another's end: one curve of them, or kept apart)

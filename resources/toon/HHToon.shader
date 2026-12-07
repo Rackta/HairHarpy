@@ -32,6 +32,7 @@ Shader "HairHarpy/Toon"
     _P28 ("P28", Vector) = (1,1,1,0) _P29 ("P29", Vector) = (1,1,1,0) _P30 ("P30", Vector) = (1,1,1,0) _P31 ("P31", Vector) = (1,1,1,0)
     _P32 ("P32", Vector) = (1,1,1,0) _P33 ("P33", Vector) = (500,0.45,0.5,0.6) _P34 ("P34", Vector) = (0.7,0,0.25,0) _P35 ("P35", Vector) = (0,0,0,0)
     [HideInInspector] _OverPass ("Over pass", Float) = 0
+    [HideInInspector] _HHObjectId ("Object number (the screen outline)", Float) = 1
     [HideInInspector] _UseAlpha ("Use the map's alpha (see-through sets)", Float) = 0
     [HideInInspector] _StencilRef ("Stencil ref", Float) = 0
     [HideInInspector] _StencilComp ("Stencil comp", Float) = 8
@@ -55,7 +56,11 @@ Shader "HairHarpy/Toon"
     float4 _P00,_P01,_P02,_P03,_P04,_P05,_P06,_P07,_P08,_P09,_P10,_P11,_P12,_P13,_P14,_P15,_P16,_P17,_P18,_P19,_P20,_P21,_P22,_P23,_P24,_P25,_P26,_P27,_P28,_P29,_P30,_P31,_P32,_P33,_P34,_P35;
     float _OverPass;
     float _UseAlpha;
+    float _HHObjectId;
   CBUFFER_END
+  // (1 while the HHToonScreenOutline renderer feature runs for this camera: the parts with Outline → Lines at the joins get their line
+  //  from it, not from the hull)
+  float _HHScreenOutline;
   #define HH_P float4 P[36] = {_P00,_P01,_P02,_P03,_P04,_P05,_P06,_P07,_P08,_P09,_P10,_P11,_P12,_P13,_P14,_P15,_P16,_P17,_P18,_P19,_P20,_P21,_P22,_P23,_P24,_P25,_P26,_P27,_P28,_P29,_P30,_P31,_P32,_P33,_P34,_P35};
   #include "hh_toon_core.hlsl"
   // (the maps as imported: Unity's v runs up the picture as the model's UV does — sampled at the mesh's UV as it is; the shader works with
@@ -139,6 +144,7 @@ Shader "HairHarpy/Toon"
         HH_P
         V o; float w = P[17].w; if (P[16].y > 0.5) w *= SAMPLE_TEXTURE2D_LOD(_OutlineTex, sampler_linear_repeat, hhUV(a.uv), 0).r;
         if (P[18].x < 0.5 || _OverPass > 0.5) w = 0.0;
+        if (w <= 0.0 || (P[13].w > 0.5 && _HHScreenOutline > 0.5)) { o.cs = float4(0, 0, 2, 1); return o; }   // (no hull: beyond the clip)
         // (the hull 0.2 % of the distance behind the surface: on an open mesh seen from inside it must not fight the cloth at the same depth)
         float3 pw = TransformObjectToWorld(a.pos.xyz); float3 back = (pw - _WorldSpaceCameraPos) * 0.002;
         float4 c = TransformWorldToHClip(pw + back); float4 cn = TransformWorldToHClip(TransformObjectToWorld(a.pos.xyz + normalize(a.n) * 0.01) + back);
@@ -149,6 +155,39 @@ Shader "HairHarpy/Toon"
         else { d = dot(d, d) > 1e-14 ? normalize(d) : float2(0, 0); c.xy += d * w * 2.0 / _ScreenParams.xy * c.w; }
         o.cs = c; return o; }
       half4 frag(V i) : SV_Target { return half4(_P17.rgb, 1.0); }
+      ENDHLSL
+    }
+
+    // The screen outline's buffer (Outline → Lines at the joins; drawn only by the HHToonScreenOutline renderer feature, into a float
+    // target of its own): x the depth from the camera, y the object's number * 256 + the line's width * 8 (pixels), z the depth's slope
+    // on the screen, w the line's colour (sRGB, 8 bits a channel). Its second pass (HHToonScreenOutline.shader) draws the line round
+    // each part from it — the same width everywhere, into the joins of the parts.
+    Pass
+    {
+      Name "HHToonId"
+      Tags { "LightMode"="HHToonId" }
+      Cull Off ZWrite On ZTest LEqual
+      HLSLPROGRAM
+      #pragma target 3.5
+      #pragma vertex vert
+      #pragma fragment frag
+      struct A { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+      struct V { float4 cs : SV_POSITION; float2 uv : TEXCOORD0; float3 ws : TEXCOORD1; };
+      V vert(A a) { V o; o.ws = TransformObjectToWorld(a.pos.xyz); o.cs = TransformWorldToHClip(o.ws); o.uv = hhUV(a.uv); return o; }
+      float4 frag(V i) : SV_Target {
+        HH_P
+        if (_UseAlpha > 0.5 || _OverPass > 0.5) discard;   // (the solid parts only, as HairHarpy)
+        float d = -TransformWorldToView(i.ws).z;
+        float w = 0.0;
+        if (P[18].x > 0.5 && P[13].w > 0.5) {
+          w = P[17].w; if (P[16].y > 0.5) w *= HHS(_OutlineTex, i.uv).r;
+          // (Fixed on the model: 1.24 mm a "pixel" as HairHarpy — the pixels it makes at this depth; else screen pixels as the hull)
+          float kpx = abs(UNITY_MATRIX_P[1][1]) * _ScreenParams.y * 0.5;
+          if (P[35].z > 0.5) w *= 0.00124 * kpx / (unity_OrthoParams.w > 0.5 ? 1.0 : max(d, 1e-6));
+        }
+        float3 c = floor(pow(saturate(P[17].rgb), 1.0 / 2.2) * 255.0 + 0.5);
+        return float4(d, max(_HHObjectId, 1.0) * 256.0 + clamp(floor(w * 8.0 + 0.5), 0.0, 255.0), max(abs(ddx(d)), abs(ddy(d))), c.r * 65536.0 + c.g * 256.0 + c.b);
+      }
       ENDHLSL
     }
   }

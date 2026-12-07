@@ -60,8 +60,8 @@ QColor Viewport::stretchColor(double q) {
   return q < 1 ? QColor::fromRgbF(0.45 + 0.5 * w, 0.45 * (1 - w) + 0.2, 0.45 * (1 - w) + 0.2) : QColor::fromRgbF(0.45 * (1 - w) + 0.2, 0.45 * (1 - w) + 0.35, 0.45 + 0.5 * w);
 }
 bool Viewport::uvDispShown(int id) const {
-  if (room() != "topo") return false; const Item* it = scene_->item(id);
-  return it && it->type == ItemType::IMesh && it->poly && scene_->isVisible(*it) && (id == topoMesh() || sel_.hasItem(id));
+  if (room() != "topo" && room() != "hair") return false; const Item* it = scene_->item(id);   // (07.12: the Hair room's selected meshes too — the Display block is the same there)
+  return it && it->type == ItemType::IMesh && it->poly && scene_->isVisible(*it) && ((room() == "topo" && id == topoMesh()) || sel_.hasItem(id));
 }
 bool Viewport::uvPaneShown() const { for (int i : shownPanes()) if (paneCamera(i).view == "uv") return true; return false; }
 

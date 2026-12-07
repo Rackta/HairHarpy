@@ -86,6 +86,7 @@ void DockPanel::foldHelp() {
     if (s.size() < 90) { int digits = 0; for (QChar c : s) digits += c.isDigit(); if (digits * 8 > s.size() || !(s.contains(QString::fromUtf8(" — ")) || s.endsWith('.'))) continue; }
     help_ << s; l->hide();
   }
+  helpBtn_->setProperty("helpText", help_.join("\n\n")); helpBtn_->setProperty("helpTitle", title_ ? title_->text() : QString());   // (07.12: what F1's translation reads over the ?)
   helpBtn_->setVisible(!help_.isEmpty()); if (help_.isEmpty()) { helpBtn_->setChecked(false); showHelp(false); }
   else if (helpBtn_->isChecked()) showHelp(true);
 }

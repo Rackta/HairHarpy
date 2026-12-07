@@ -27,7 +27,7 @@ constexpr int kHoldMs = 500, kAwayMs = 250;   // (held on her this long — the 
 
 class FBtn : public QWidget {
 public:
-  enum Kind { WireOnly, MeshWire, Cull, Grid, Axes, Display, Pdo, Vis, LightDir, LightHeight, LightBright, FlatLight, Chimera };
+  enum Kind { WireOnly, MeshWire, Cull, Grid, Axes, Display, Pdo, Vis, LightDir, LightHeight, LightBright, FlatLight, Silhouette, Chimera };
   FBtn(QWidget* parent, Kind k) : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus | Qt::NoDropShadowWindowHint), kind(k) {
     setAttribute(Qt::WA_TranslucentBackground); setAttribute(Qt::WA_ShowWithoutActivating); setMouseTracking(true);
     setFixedSize(kSize, kSize); setCursor(Qt::PointingHandCursor);
@@ -49,6 +49,15 @@ protected:
       p.setRenderHint(QPainter::SmoothPixmapTransform); static const QPixmap pm = ui::image("disp_silhouette");
       QPainterPath clip; clip.addRoundedRect(QRectF(rect()).adjusted(3, 3, -3, -3), 4, 4); p.setClipPath(clip);
       p.setOpacity(on ? 1.0 : 0.8); p.drawPixmap(QRectF(rect()).adjusted(3, 3, -3, -3), pm, QRectF(pm.rect())); return; }
+    if (kind == Silhouette) {                                  // (06.12: a light sheet, on it a head with its hair all one black — the bangs' spikes, a lock down each side)
+      const QRectF sh = QRectF(rect()).adjusted(5, 5, -5, -5); p.setPen(Qt::NoPen);
+      p.setBrush(QColor(0xec, 0xe8, 0xe0, on ? 255 : 200)); p.drawRoundedRect(sh, 3, 3);
+      const QPointF c(kSize / 2.0, kSize / 2.0 + 0.5);
+      QPainterPath h; h.addEllipse(c + QPointF(0, -1.5), 6.2, 6.4);
+      QPainterPath f; f.moveTo(c + QPointF(-6.4, 0)); f.lineTo(c + QPointF(-7.2, 8.5)); f.lineTo(c + QPointF(-4.6, 4.5)); f.lineTo(c + QPointF(-3.2, 7.5));
+      f.lineTo(c + QPointF(-1.6, 3.2)); f.lineTo(c + QPointF(0.4, 6.2)); f.lineTo(c + QPointF(1.8, 3.2)); f.lineTo(c + QPointF(3.6, 7.5));
+      f.lineTo(c + QPointF(4.8, 4.5)); f.lineTo(c + QPointF(7.2, 8.5)); f.lineTo(c + QPointF(6.4, 0)); f.closeSubpath();
+      p.setClipRect(sh); p.setBrush(QColor(0x14, 0x14, 0x14, on ? 255 : 215)); p.drawPath(h.united(f)); return; }
     p.setBrush(Qt::NoBrush); QPen pen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin); p.setPen(pen);
     const QPointF c(kSize / 2.0, kSize / 2.0);
     switch (kind) {
@@ -134,7 +143,7 @@ private:
 
 // (each pane of the viewport has its own set of controls at its top right corner, and its own grid and axes settings)
 struct ViewFrame::Impl {
-  struct Set { FBtn *wireOnly = nullptr, *meshWire = nullptr, *cull = nullptr, *grid = nullptr, *axes = nullptr, *room = nullptr, *vis = nullptr, *lDir = nullptr, *lHeight = nullptr, *lBright = nullptr, *flat = nullptr;
+  struct Set { FBtn *wireOnly = nullptr, *meshWire = nullptr, *cull = nullptr, *grid = nullptr, *axes = nullptr, *room = nullptr, *vis = nullptr, *lDir = nullptr, *lHeight = nullptr, *lBright = nullptr, *flat = nullptr, *sil = nullptr;
     std::vector<FBtn*> all; std::vector<double> alpha; double lastFloorOp = 1, lastAxOp = 0.6; };
   QWidget* host; Viewport* vp; Hooks h;
   toon::Sun ls; double raw = 0;   // (the light being dragged: as at the press, and the drag's unsnapped value)
@@ -162,6 +171,9 @@ struct ViewFrame::Impl {
   // (each view's backface culling — GitHub #6: "paneCull" [bool × 4], off by default)
   std::array<bool, 4> culls() const { const QJsonArray a = h.view().value("paneCull").toArray(); std::array<bool, 4> o{}; for (int p = 0; p < 4; p++) o[size_t(p)] = a.at(p).toBool(false); return o; }
   void setCull(int p, bool on) { auto o = culls(); o[size_t(p & 3)] = on; QJsonArray a; for (bool b : o) a.append(b); h.setView("paneCull", a); }
+  // (each view's silhouette — "paneSil" [bool × 4], off by default)
+  std::array<bool, 4> sils() const { const QJsonArray a = h.view().value("paneSil").toArray(); std::array<bool, 4> o{}; for (int p = 0; p < 4; p++) o[size_t(p)] = a.at(p).toBool(false); return o; }
+  void setSil(int p, bool on) { auto o = sils(); o[size_t(p & 3)] = on; QJsonArray a; for (bool b : o) a.append(b); h.setView("paneSil", a); }
   void sync() {
     QWidget* w = host->window();
     const bool vis = host->isVisible() && w->isVisible() && !w->isMinimized() && QApplication::activeWindow() != nullptr && !QApplication::activeModalWidget();   // (a modal window open — the reference canvas, a dialog: nothing of the viewport's frame over it, it could not be clicked)
@@ -170,6 +182,7 @@ struct ViewFrame::Impl {
     (void)v; const auto pw = wires();
     if (pw != vp->paneWires) { vp->paneWires = pw; vp->requestUpdate(); }
     if (const auto pc = culls(); pc != vp->paneCulls) { vp->paneCulls = pc; vp->requestUpdate(); }
+    if (const auto ps = sils(); ps != vp->paneSils) { vp->paneSils = ps; vp->requestUpdate(); }
     const bool showRoom = topo, paintRoom = room_ == "paint";
     const QPoint cur = QCursor::pos(); const auto shown = vp->shownPanes();
     const toon::Sun sun = h.light ? h.light() : toon::Sun{};
@@ -185,6 +198,7 @@ struct ViewFrame::Impl {
       s.room->on = topo && vp->tdisp.pdoOn;
       s.vis->on = paintRoom && (vp->paneHid(p) || (vp->paneVis(p).sync && p != vp->mainPane()));
       s.flat->on = !sun.on || (paintRoom && vp->paintDisp == "flat") || (topo && vp->tdisp.unlit);
+      s.sil->on = vp->paneSils[size_t(p)];
       const QRect pr = vp->paneRect(p); const QRect g(host->mapToGlobal(pr.topLeft()), pr.size());
       int x = g.right() - kMargin - kSize + 1;
       for (size_t i = 0; i < s.all.size(); i++) {
@@ -264,11 +278,12 @@ struct ViewFrame::Impl {
 };
 
 QImage ViewFrame::lightIcons(const toon::Sun& s) {
-  QImage img(4 * (kSize + kGap) * 2, kSize * 2, QImage::Format_ARGB32_Premultiplied); img.fill(QColor(0x3a, 0x3a, 0x3a));
+  QImage img(6 * (kSize + kGap) * 2, kSize * 2, QImage::Format_ARGB32_Premultiplied); img.fill(QColor(0x3a, 0x3a, 0x3a));
   QPainter p(&img); p.scale(2, 2); int x = 0;
-  for (FBtn::Kind k : {FBtn::LightDir, FBtn::LightHeight, FBtn::LightBright, FBtn::FlatLight}) {
+  for (FBtn::Kind k : {FBtn::LightDir, FBtn::LightHeight, FBtn::LightBright, FBtn::Silhouette, FBtn::FlatLight}) {   // (left to right, as they stand; then the silhouette on)
     FBtn b(nullptr, k); b.on = k == FBtn::FlatLight; b.lYaw = s.yaw; b.lPitch = s.pitch; b.lBright = s.bright; b.lOn = s.on; b.lMode = s.mode;
     b.render(&p, QPoint(x, 0), QRegion(), QWidget::DrawChildren); x += kSize + kGap; }
+  { FBtn b(nullptr, FBtn::Silhouette); b.on = true; b.render(&p, QPoint(x, 0), QRegion(), QWidget::DrawChildren); }
   return img;
 }
 
@@ -306,6 +321,9 @@ ViewFrame::ViewFrame(QWidget* host, Viewport* vp, Hooks hooks) : QObject(host), 
       else if (d->h.setLight) { L.on = false; d->h.setLight(L, true); }
       vp->requestUpdate();
       ui::hud(isFlat ? QObject::tr("Light on") : QObject::tr("Flat light — no light"), 800); };
+    s.sil = mk(FBtn::Silhouette, tr("Silhouette — this view only: everything one black on a light ground, no light, no textures, no grid, wire or reference pictures — "
+                                    "how the shape reads at a glance. Handy in a second view while you work in the main one. Again — back"));
+    s.sil->click = [d, p] { const bool on = !d->sils()[size_t(p)]; d->setSil(p, on); ui::hud(on ? QObject::tr("Silhouette on (this view)") : QObject::tr("Silhouette off (this view)"), 900); };
     // (the light: left of the view's own controls — its turn round the model, its height, its brightness)
     s.lBright = mk(FBtn::LightBright, tr("Light brightness: hold and drag up / down (or left / right), Shift — by 25%. Double click — the lighting on / off. RMB — reset"));
     s.lHeight = mk(FBtn::LightHeight, tr("Light height: hold and drag up / down (or left / right) — the light rises over the model or sinks under it, Shift — by 45°. RMB — reset"));
