@@ -18,6 +18,10 @@ Windows SmartScreen warns on the first run. **[TRUST.md](TRUST.md)** explains wh
 installer and the program do on your computer and how to check every word of it yourself — from comparing a hash to
 building the program from this source code.
 
+## Manual
+
+How the program works and how to work in it: **[docs/manual](docs/manual/README.md)**.
+
 ## Source code
 
 This repository is the complete source of the program and its installer. You may read it, build it and use your build
