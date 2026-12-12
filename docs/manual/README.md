@@ -231,7 +231,7 @@ A hairstyle is assembled from groups. A group is a lock or part of the hairstyle
 - **Lock** — a flat lock. The curve becomes its centre line, and the circle at the cursor sets the width at each point; width is changed with Ctrl+wheel or Ctrl+RMB drag. If before drawing you select (Cursor, Shift + click) two anchors of other curves, the lock starts between them with a width equal to the distance between them. If you select three or more anchors — across a volume lock — a volume branch starts through all those anchors, and their ring becomes its cross-section.
 - **Edges** (V) — curves from the edges of a mesh, imported or converted. Details below.
 
-<!-- VIDEO: 10-drawing-curves.webm -->
+[10_2026-11-01 16-40-46-edit.webm](https://github.com/user-attachments/assets/bf0ec6a7-d534-4eb1-9e03-45e0a0819425)
 
 *Drawing curves*
 
@@ -316,7 +316,7 @@ Each wall has its own settings. At the top it says which curves it is stretched 
 - **Bulge** — bend the wall to give the lock volume (0 — flat), **Bulge to the other side** — bend it the other way;
 - **Second surface** — a second wall between the same curves with its own settings: together they make a closed lock. Available when Bulge is not 0.
 
-<!-- VIDEO: 12-walls-between-curves.webm -->
+[12_2026-11-01 17-18-15-edit.webm](https://github.com/user-attachments/assets/664397c0-2903-4d25-bc63-85ce7bf0fff9)
 
 *Walls between curves*
 
@@ -326,7 +326,7 @@ Each wall has its own settings. At the top it says which curves it is stretched 
 - **NURBS surface** — cut a wall in two. Click one of its curves where the cut begins, place anchors across the wall and finish on the second curve; an end not brought to the edge is completed by the program. **✂ Cut** (Enter) cuts, **Cancel** (Esc) cancels.
 - **Split ends** — a click on a curve splits it from that point to the tip into two branches in a Y shape. How far the ends spread is set by **Spread** (or Ctrl+RMB drag).
 
-<!-- VIDEO: 13-scissors.webm -->
+[13_2026-11-01 18-43-30-edit.webm](https://github.com/user-attachments/assets/40824a45-7985-47ca-a152-5f93a69ea46f)
 
 *Scissors*
 
@@ -342,7 +342,7 @@ The tool has two tabs: **Profile** — the modifier itself, **Extra** — additi
 - You can draw a profile yourself in the editor under the list: the left button moves a point (with Shift — with snapping), the right button adds one, a double click deletes. A profile must have at least three points.
 - **Save preset** saves the profile as your preset, **Delete preset** deletes one of yours (built-in ones remain).
 
-<!-- VIDEO: 14-curve-modifiers.webm -->
+[14_2026-11-01 19-00-31-edit.webm](https://github.com/user-attachments/assets/af73d640-b67d-487c-842d-190beba36038)
 
 **Modifier settings.** The modifier appears in the outliner. When it is selected, the Settings panel shows its settings. If you edit the source curve, the surface follows it.
 
@@ -363,7 +363,7 @@ The tool has two tabs: **Profile** — the modifier itself, **Extra** — additi
 
 Mask, thickness and twist are painted with a brush: the 🖌 button appears on the Extra tab and in the modifier settings. The left button paints, Ctrl — the opposite value (for the mask — erases), Ctrl+Alt — returns to 0, Shift — smooths. In **Add** mode strokes accumulate; in **Absolute** mode the weight immediately becomes the brush value. Below are the brush strength and radius. If modifiers are selected, the brush paints only on them. The eye in the outliner turns off an additional modifier without deleting it.
 
-<!-- VIDEO: 15-curve-modifiers.webm -->
+[15-curve-modifiers.webm](https://github.com/user-attachments/assets/b8913cff-6a97-4633-93af-aa98b22eb810)
 
 ## Crown
 
@@ -401,7 +401,7 @@ The lower-line anchor settings have the **Sharp corner on the lower connector** 
 
 **Continuation.** **＋ Continuation** drops curves from each lower-line anchor and stretches walls between them: you get a skirt around the head growing from the crown. Anchors that a lock already starts from are skipped. The length is set by the **Continuation** slider (in crown heights). Then the skirt is cut into locks with scissors in **NURBS surface** mode.
 
-<!-- VIDEO: 17-crown.webm -->
+[17-crown.webm](https://github.com/user-attachments/assets/d425e0ea-b0df-4674-9876-00c71fc0d6fb)
 
 ## Lock extrude
 
@@ -419,7 +419,7 @@ While the tool is chosen and the selection has not changed, each new drag edits 
 
 A volume lock, a ring of curves, cannot be extruded: it is already volumetric. Neither can a fork of walls: you need a simple row of curves.
 
-<!-- VIDEO: 18-lock-extrude.webm -->
+[18-lock-extrude.webm](https://github.com/user-attachments/assets/4360e2cb-5768-4a18-b8da-d081faff4e08)
 
 ## Welding, zipping and snapping curves
 
@@ -445,7 +445,7 @@ Ctrl + click on a welded anchor of a selected curve detaches it at this spot: th
 
 Part of the curve lies on the path, and its anchors are linked in pairs with the path's anchors: move either one of a pair and the other follows. The anchors are not welded; each lock keeps its own. You can unlink anchors with the **⇶ Unglue from the curve** item in the anchor's Shift+RMB menu: after that they move on their own.
 
-<!-- VIDEO: 19-welding-zipping-and-snapping-curves.webm -->
+[19-welding-zipping-and-snapping-curves.webm](https://github.com/user-attachments/assets/cf0f5f67-c770-4023-b65f-4f495a23d65f)
 
 Welding locks into one mesh on conversion is turned on by the **Weld locks** setting. It is described in the conversion section.
 
@@ -500,7 +500,7 @@ A cocoon is a semi-transparent shell around a lock that follows its shape. Rings
 
 **Creating.** Select a lock — its group, curves or walls — and click the **Cocoon** button. The cocoon follows the lock's shape: edit the curves and the cocoon rebuilds. Branches added to the lock later are not part of the cocoon — they get a cocoon of their own.
 
-<!-- VIDEO: 20-cocoons.webm -->
+[20-cocoons.webm](https://github.com/user-attachments/assets/e227dd7f-4244-4800-9de9-1bc99d40a17d)
 
 **Rings.** The ring spacing is taken from the lock group's loop step and Deviation. Settings of the selected cocoon:
 
@@ -529,7 +529,7 @@ Both brushes have **Radius** and **Strength**; the modifier has **Strength** (ho
 
 Where a cocoon takes loops from its parent or a linked cocoon, guides and discs give way to them.
 
-<!-- VIDEO: 21-shell-modifiers.webm -->
+[21-shell-modifiers.webm](https://github.com/user-attachments/assets/42fd3596-55d1-436b-8419-b2ef6bb3031b)
 
 ## Checking and preparing for conversion
 
@@ -607,7 +607,7 @@ In the Topology room the inspector (the button with Mara's portrait) highlights 
 
 The **WINDOWS** block is the same as in the Hair room (see "Inspector"), except that the model stats show the polygon, triangle and vertex counts of the model itself.
 
-<!-- VIDEO: 24-inspector-window.webm -->
+[24-inspector-window.webm](https://github.com/user-attachments/assets/6a673861-e297-479c-8141-2673335c0c5c)
 
 ## Selection in the Topology room
 
@@ -676,15 +676,15 @@ A high-poly model is marked as a reference (mesh settings → Snapping → refer
 
 - **Reveal Brush** — brush over the ghost: its polygons under the stroke become real and weld to what is already built (if no mesh is chosen, a new RetopoMesh is created). Size — wheel over geometry, Ctrl+wheel or [ and ];
 
-<!-- VIDEO: 25-retopology.webm -->
+[25-retopology.webm](https://github.com/user-attachments/assets/fe58adb4-0ca8-428a-a3e0-2b243fcc8af8)
 
 - PolyPen — it catches on the ghost's vertices and edges; Shift+RMB — the ghost polygon under the cursor.
 
 **PatchTool** — patches from curves. LMB places a curve's control points on the reference (a double click or Enter finishes), RMB — grab a point and drag or add a point on the curve, Ctrl+RMB — delete. Shift + drag along an open border — a curve along it. Crossing curves (or an open mesh border) close outlines, which are shown filled; Enter creates the patch. Modes: **Patch**, **Loft** (curve order — automatic or by clicks), **Strip** (a strip along the curve, its width and number of polygons across). A curve has an edge count and edge layout (Equal ↔ Match, Adaptive); a patch has **Detail to the denser side**, the three-sided patch type (**Three quads** or **Converging**), **Switch zone**.
 
-<!-- VIDEO: 26-retopology.webm -->
+[26-retopology.webm](https://github.com/user-attachments/assets/3192a637-80e9-4887-967a-d6551b5945df)
 
-<!-- VIDEO: 27-retopology.webm -->
+[27-retopology.webm](https://github.com/user-attachments/assets/0f10f14b-8aac-4dfd-9122-baf1affefd4e)
 
 **Lobe Brush** — for braids. The tool is in development: in version 2.0 its capabilities are still limited.
 
@@ -698,7 +698,7 @@ A high-poly model is marked as a reference (mesh settings → Snapping → refer
 - **Turn the normals…** — the next drag in the viewport turns the normals; **Copy from a mesh…** — take normals from the mesh you click;
 - **Reset to standard smoothing** — return standard smoothing (hard edges remain).
 
-<!-- VIDEO: 28-normals-and-mesh-cleanup.webm -->
+[28-normals-and-mesh-cleanup.webm](https://github.com/user-attachments/assets/4d97485f-b192-4cab-bb42-ed6e0b72ed46)
 
 **Optimize** — cleanup of the selection (or the whole mesh): weld points at one spot (distance — in the settings or by dragging), remove unused points and polygons of one or two points, merge duplicated polygons. **Merge** also removes points in the middle of a straight side.
 
@@ -741,7 +741,7 @@ The hotkey manager opens with a button in the top right corner, next to the insp
 
 **Pie menus of my own** — your own pie menus: up to eight actions under a key of your own (hold — release toward an action, or click it). **＋ New pie** creates a menu. A click on a slot in the ring — choose an action for it, RMB — clear, dragging around the ring — swap places. While the window is open, you can drag any program button straight from its interface onto a slot. **Its key** — the menu's key, **Delete this pie** — delete.
 
-<!-- VIDEO: 29-hotkeys-and-pie-menus.webm -->
+[29-hotkeys-and-pie-menus.webm](https://github.com/user-attachments/assets/0cf56c88-d381-435e-bf27-1589b51b4f7b)
 
 **Mouse & camera** — camera control: the program's standard scheme (Alt + LMB / MMB / RMB, MMB — pan), as in Blender, Maya or 3ds Max, or your own — with separate buttons for orbit, pan and zoom. Shift while orbiting snaps the camera to the nearest standard view; the wheel always zooms. Orbit — **Turntable** (up stays up) or **Trackball** (free, with roll). Here too are the mouse buttons for pie menus.
 
